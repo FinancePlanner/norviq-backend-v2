@@ -25,4 +25,4 @@ WHERE currency IS NOT NULL AND currency <> ''
 ORDER BY currency;
 
 -- name: OldestSnapshotDay :one
-SELECT captured_on FROM portfolio_value_snapshots ORDER BY captured_on LIMIT 1;
+SELECT min(captured_on) AS day FROM portfolio_value_snapshots;

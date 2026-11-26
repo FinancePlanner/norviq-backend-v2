@@ -67,14 +67,14 @@ func (q *Queries) InsertECBRate(ctx context.Context, arg InsertECBRateParams) (i
 }
 
 const oldestSnapshotDay = `-- name: OldestSnapshotDay :one
-SELECT captured_on FROM portfolio_value_snapshots ORDER BY captured_on LIMIT 1
+SELECT min(captured_on) AS day FROM portfolio_value_snapshots
 `
 
-func (q *Queries) OldestSnapshotDay(ctx context.Context) (time.Time, error) {
+func (q *Queries) OldestSnapshotDay(ctx context.Context) (interface{}, error) {
 	row := q.db.QueryRow(ctx, oldestSnapshotDay)
-	var captured_on time.Time
-	err := row.Scan(&captured_on)
-	return captured_on, err
+	var day interface{}
+	err := row.Scan(&day)
+	return day, err
 }
 
 const ratesOnOrBefore = `-- name: RatesOnOrBefore :many

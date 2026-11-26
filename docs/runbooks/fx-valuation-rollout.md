@@ -99,7 +99,7 @@ Do these before the flip. Production must not be flipped until every one is done
 read-only checks above are recorded.
 
 1. ECB history. Load it with `norviq-api fx-backfill --from <oldest snapshot day - 7 days>`
-   (optional `--to`, default today UTC; it prints `inserted=N` and is safe to re-run). The
+   (optional `--to`, default today UTC; it prints `inserted=N failed=<list or none>`, exits non-zero if a fetch failed, and is safe to re-run). The
    daily job also extends itself: a currency with no stored rate on or before the oldest
    snapshot day is fetched from a week before that day on the next tick, so a newly used
    currency fills in without the command. The command is still the way to load a range ahead

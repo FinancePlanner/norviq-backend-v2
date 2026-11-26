@@ -13,8 +13,6 @@ import (
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/fxdb"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // JobName is both the Job name (V2_JOBS) and the advisory-lock name.
@@ -102,7 +100,7 @@ func RunECBTick(ctx context.Context, db fxdb.DBTX, client *http.Client, baseURL 
 				from = oldest.AddDate(0, 0, -rateLookbackDays)
 			}
 		}
-		n, err := fetchAndStore(ctx, q, client, baseURL, c, from, now, logger)
+		n, _, err := fetchAndStore(ctx, q, client, baseURL, c, from, now, logger)
 		inserted += n
 		if err != nil {
 			return inserted, err
@@ -137,8 +135,9 @@ func currenciesToFetch(ctx context.Context, q *fxdb.Queries) ([]string, error) {
 
 // fetchAndStore fetches c over [from, to] and stores new rows, logging a
 // currency that fails, is dropped or is not published. Only a database error is
-// returned.
-func fetchAndStore(ctx context.Context, q *fxdb.Queries, client *http.Client, baseURL, c string, from, to time.Time, logger *slog.Logger) (int, error) {
+// returned. failed is true when the fetch itself failed (not a 404 or empty
+// answer), for callers that must tell that apart from "nothing new".
+func fetchAndStore(ctx context.Context, q *fxdb.Queries, client *http.Client, baseURL, c string, from, to time.Time, logger *slog.Logger) (inserted int, failed bool, err error) {
 	rates, err := fx.FetchECB(ctx, client, baseURL, c, from, to)
 	if err != nil {
 		var se *fx.StatusError
@@ -147,55 +146,52 @@ func fetchAndStore(ctx context.Context, q *fxdb.Queries, client *http.Client, ba
 			// dropped it: warn. One never published (e.g. TWD) is unsupported.
 			latest, known, kerr := ratesOnOrBefore(ctx, q, c, to)
 			if kerr != nil {
-				return 0, kerr
+				return 0, false, kerr
 			}
 			if known {
 				logger.Warn("fx_ecb_daily no new fixings", "currency", c, "latest", latest, "status", se.Status)
 			} else {
 				logger.Info("fx_ecb_daily unsupported currency", "currency", c)
 			}
-		} else {
-			logger.Warn("fx_ecb_daily fetch failed", "currency", c, "error", err)
+			return 0, false, nil
 		}
-		return 0, nil
+		logger.Warn("fx_ecb_daily fetch failed", "currency", c, "error", err)
+		return 0, true, nil
 	}
 	if len(rates) == 0 {
 		// A currency we already hold rows for that suddenly returns none
 		// means the fixings stopped (or the format changed): say so loudly.
 		// One never published at all (e.g. TWD) is just unsupported.
-		latest, known, err := ratesOnOrBefore(ctx, q, c, to)
-		if err != nil {
-			return 0, err
+		latest, known, kerr := ratesOnOrBefore(ctx, q, c, to)
+		if kerr != nil {
+			return 0, false, kerr
 		}
 		if known {
 			logger.Warn("fx_ecb_daily no new fixings", "currency", c, "latest", latest)
 		} else {
 			logger.Info("fx_ecb_daily unsupported currency", "currency", c)
 		}
-		return 0, nil
+		return 0, false, nil
 	}
-	inserted := 0
 	for _, r := range rates {
 		n, err := q.InsertECBRate(ctx, fxdb.InsertECBRateParams{Date: r.Date, Quote: c, Rate: r.Rate})
 		if err != nil {
-			return inserted, err
+			return inserted, false, err
 		}
 		inserted += int(n)
 	}
-	return inserted, nil
+	return inserted, false, nil
 }
 
 // oldestSnapshotDay returns the earliest portfolio_value_snapshots.captured_on,
 // and false when there are no snapshots.
 func oldestSnapshotDay(ctx context.Context, q *fxdb.Queries) (time.Time, bool, error) {
-	day, err := q.OldestSnapshotDay(ctx)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
+	v, err := q.OldestSnapshotDay(ctx)
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	return day, true, nil
+	day, ok := v.(time.Time) // min() is NULL when there are no snapshots
+	return day, ok, nil
 }
 
 // ratesOnOrBefore reports whether we already hold any ECB rate for c on or

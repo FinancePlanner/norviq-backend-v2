@@ -365,11 +365,18 @@ func runFxBackfill(ctx context.Context, cfg config.Base, logger *slog.Logger, fr
 	}
 	defer pool.Close()
 	client := &http.Client{Timeout: 30 * time.Second}
-	n, err := fxrates.Backfill(ctx, pool, client, fx.ECBBaseURL, from, to, logger)
+	n, failed, err := fxrates.Backfill(ctx, pool, client, fx.ECBBaseURL, from, to, logger)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("inserted=%d\n", n)
+	list := "none"
+	if len(failed) > 0 {
+		list = strings.Join(failed, ",")
+	}
+	fmt.Printf("inserted=%d failed=%s\n", n, list)
+	if len(failed) > 0 {
+		return fmt.Errorf("fx-backfill: fetch failed for %s", list)
+	}
 	return nil
 }
 

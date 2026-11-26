@@ -23,3 +23,13 @@ func TestOptionalString(t *testing.T) {
 		t.Fatal("a number must be rejected")
 	}
 }
+
+func TestOptionalStringMarshal(t *testing.T) {
+	v := "CHF"
+	for in, want := range map[string]OptionalString{`null`: {}, `"CHF"`: {Set: true, Value: &v}} {
+		b, err := json.Marshal(want)
+		if err != nil || string(b) != in {
+			t.Fatalf("%+v -> %s %v, want %s", want, b, err, in)
+		}
+	}
+}

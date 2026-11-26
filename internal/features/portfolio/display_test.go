@@ -41,6 +41,8 @@ func TestResolveDisplayCurrency(t *testing.T) {
 		{"empty header skips locale", "", nil, "", "EUR", "default"},
 		{"no default list: earliest created", "", []list{{"USD", false, 1, "actual", false}, {"CHF", false, 5, "actual", false}}, "", "CHF", "portfolio"},
 		{"default flag beats age", "", []list{{"USD", true, 1, "actual", false}, {"CHF", false, 5, "actual", false}}, "", "USD", "portfolio"},
+		{"unsupported base falls to locale", "", []list{{"TWD", true, 1, "actual", false}}, "en-CA", "CAD", "locale"},
+		{"lowercase base falls to default", "", []list{{"gbp", true, 1, "actual", false}}, "", "EUR", "default"},
 		{"scenario and archived lists ignored", "", []list{{"GBP", true, 5, "scenario", false}, {"CHF", true, 4, "actual", true}}, "en-CA", "CAD", "locale"},
 	}
 	for _, c := range cases {

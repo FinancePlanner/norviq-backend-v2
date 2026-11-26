@@ -26,3 +26,13 @@ func (o *OptionalString) UnmarshalJSON(b []byte) error {
 	o.Value = &s
 	return nil
 }
+
+// MarshalJSON writes the value, or null when there is none, so a response can
+// carry the stored value of an optional setting and a client that PUTs the
+// whole object back sends the same thing it read.
+func (o OptionalString) MarshalJSON() ([]byte, error) {
+	if o.Value == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(*o.Value)
+}

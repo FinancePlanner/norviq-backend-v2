@@ -15,7 +15,7 @@ func TestProfileReadAndUpdate(t *testing.T) {
 	h := newHarness(t)
 	a := h.register("profiler", "profile@example.com")
 	id := a.UserID.String()
-	want := `{"userProfile":{"id":"` + id + `","email":"profile@example.com","username":"profiler","displayCurrency":"EUR","displayCurrencySource":"default"}}`
+	want := `{"userProfile":{"id":"` + id + `","email":"profile@example.com","username":"profiler","displayCurrency":null,"effectiveDisplayCurrency":"EUR","displayCurrencySource":"default"}}`
 	for _, path := range []string{"/v1/users", "/v1/users/" + id, "/v1/users/" + strings.ToLower(id)} {
 		if r := h.Do("GET", path, a.Token, nil); r.Status != 200 || string(r.Body) != want {
 			t.Fatalf("%s: %d %s", path, r.Status, r.Body)
@@ -30,7 +30,7 @@ func TestProfileReadAndUpdate(t *testing.T) {
 		"avatarURL": "https://cdn.example/a.png", "bannerAvatarURL": "https://cdn.example/b.png",
 	}}
 	r := h.Do("PUT", "/v1/users", a.Token, update)
-	if r.Status != 200 || string(r.Body) != `{"userProfile":{"id":"`+id+`","email":"profile@example.com","bio":"Investor","avatarURL":"https://cdn.example/a.png","bannerAvatarURL":"https://cdn.example/b.png","username":"newname","displayCurrency":"EUR","displayCurrencySource":"default"}}` {
+	if r.Status != 200 || string(r.Body) != `{"userProfile":{"id":"`+id+`","email":"profile@example.com","bio":"Investor","avatarURL":"https://cdn.example/a.png","bannerAvatarURL":"https://cdn.example/b.png","username":"newname","displayCurrency":null,"effectiveDisplayCurrency":"EUR","displayCurrencySource":"default"}}` {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
 	// The bio is PII: encrypted at rest, plaintext column cleared.
@@ -158,12 +158,12 @@ func displayCurrencyOf(t *testing.T, h *harness, token string) (string, string) 
 	t.Helper()
 	var env struct {
 		UserProfile struct {
-			DisplayCurrency       string `json:"displayCurrency"`
+			Effective             string `json:"effectiveDisplayCurrency"`
 			DisplayCurrencySource string `json:"displayCurrencySource"`
 		} `json:"userProfile"`
 	}
 	h.Do("GET", "/v1/users", token, nil).JSON(t, &env)
-	return env.UserProfile.DisplayCurrency, env.UserProfile.DisplayCurrencySource
+	return env.UserProfile.Effective, env.UserProfile.DisplayCurrencySource
 }
 
 func TestUpdateProfileDisplayCurrency(t *testing.T) {
@@ -177,7 +177,7 @@ func TestUpdateProfileDisplayCurrency(t *testing.T) {
 		}
 		return h.Do("PUT", "/v1/users", a.Token, map[string]any{"userProfile": p})
 	}
-	if r := put(map[string]any{"displayCurrency": "CHF"}); r.Status != 200 || !strings.Contains(string(r.Body), `"displayCurrency":"CHF","displayCurrencySource":"user"`) {
+	if r := put(map[string]any{"displayCurrency": "CHF"}); r.Status != 200 || !strings.Contains(string(r.Body), `"displayCurrency":"CHF","effectiveDisplayCurrency":"CHF","displayCurrencySource":"user"`) {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
 	if c, src := displayCurrencyOf(t, h, a.Token); c != "CHF" || src != "user" {
@@ -239,4 +239,48 @@ func TestOnboardingPatchDisplayCurrency(t *testing.T) {
 	if _, src := displayCurrencyOf(t, h, a.Token); src == "user" {
 		t.Fatal("null did not clear")
 	}
+}
+
+// iOS PUTs the whole userProfile object back: with display currency unset, the
+// round trip must not turn the resolved fallback into a stored choice.
+func TestProfileRoundTripKeepsDisplayCurrencyUnset(t *testing.T) {
+	h := newHarness(t)
+	a := h.register("roundtrip", "rt@example.com")
+	var env map[string]any
+	h.Do("GET", "/v1/users", a.Token, nil).JSON(t, &env)
+	if v, ok := env["userProfile"].(map[string]any)["displayCurrency"]; !ok || v != nil {
+		t.Fatalf("unset must read as null, got %v (present=%v)", v, ok)
+	}
+	if r := h.Do("PUT", "/v1/users", a.Token, env); r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	var stored *string
+	_ = h.Deps.DB.QueryRow(context.Background(), `SELECT display_currency FROM users WHERE id=$1`, a.UserID.Std()).Scan(&stored)
+	if stored != nil {
+		t.Fatalf("round trip stored %q", *stored)
+	}
+	if _, src := displayCurrencyOf(t, h, a.Token); src == "user" {
+		t.Fatal("source became user")
+	}
+	// A stored choice round-trips as itself.
+	h.Do("PUT", "/v1/users", a.Token, map[string]any{"userProfile": map[string]any{"id": a.UserID.String(), "email": "rt@example.com", "displayCurrency": "CHF"}})
+	env = nil
+	h.Do("GET", "/v1/users", a.Token, nil).JSON(t, &env)
+	if env["userProfile"].(map[string]any)["displayCurrency"] != "CHF" {
+		t.Fatalf("%v", env)
+	}
+	if r := h.Do("PUT", "/v1/users", a.Token, env); r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	if c, src := displayCurrencyOf(t, h, a.Token); c != "CHF" || src != "user" {
+		t.Fatalf("%s/%s", c, src)
+	}
+}
+
+func TestProfileUpdateBodyErrors(t *testing.T) {
+	h := newHarness(t)
+	a := h.register("badbody", "bb@example.com")
+	expect(t, h.Do("PUT", "/v1/users", a.Token, []byte(`{"userProfile":`)), 400, "")
+	expect(t, h.Do("PUT", "/v1/users", a.Token, []byte(``)), 400, "Request body is empty.")
+	expect(t, h.Do("PUT", "/v1/users", a.Token, map[string]any{"userProfile": map[string]any{"id": a.UserID.String(), "email": "bb@example.com", "displayCurrency": 5}}), 400, "")
 }

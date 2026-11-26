@@ -2,8 +2,6 @@ package identity
 
 import (
 	"context"
-	"errors"
-	"io"
 	"strings"
 	"time"
 
@@ -29,19 +27,14 @@ type userProfile struct {
 	AvatarURL       *string `json:"avatarURL,omitempty"`
 	BannerAvatarURL *string `json:"bannerAvatarURL,omitempty"`
 	Username        *string `json:"username,omitempty"`
-	// DisplayCurrency is the RESOLVED display currency and its source
-	// ("user", "portfolio", "locale", "default"). They are response-only: a
-	// client sets the choice through displayCurrencyPatch.
-	DisplayCurrency       *string `json:"displayCurrency,omitempty"`
-	DisplayCurrencySource *string `json:"displayCurrencySource,omitempty"`
-}
-
-// displayCurrencyPatch reads the optional displayCurrency of a profile update:
-// absent leaves it unchanged, null clears it, a code sets it.
-type displayCurrencyPatch struct {
-	UserProfile *struct {
-		DisplayCurrency jsonx.OptionalString `json:"displayCurrency"`
-	} `json:"userProfile"`
+	// DisplayCurrency is the STORED choice (null when unset) and round-trips:
+	// clients PUT the whole userProfile back. EffectiveDisplayCurrency is the
+	// resolved code and DisplayCurrencySource where it came from ("user",
+	// "portfolio", "locale", "default"); both are response-only. On a request,
+	// absent leaves the choice unchanged, null clears it, a code sets it.
+	DisplayCurrency          jsonx.OptionalString `json:"displayCurrency"`
+	EffectiveDisplayCurrency *string              `json:"effectiveDisplayCurrency,omitempty"`
+	DisplayCurrencySource    *string              `json:"displayCurrencySource,omitempty"`
 }
 
 // validateDisplayCurrency accepts an unset patch, a clear, or an ECB-published
@@ -68,7 +61,7 @@ func (s *service) profileResponse(c *echo.Context, u *users.User) (profileEnvelo
 	if err != nil {
 		return env, err
 	}
-	env.UserProfile.DisplayCurrency, env.UserProfile.DisplayCurrencySource = &code, &source
+	env.UserProfile.EffectiveDisplayCurrency, env.UserProfile.DisplayCurrencySource = &code, &source
 	return env, nil
 }
 
@@ -88,8 +81,9 @@ func normalizeOptional(p *string) *string { return trimmedNonEmpty(p) }
 
 func makeProfile(u *users.User) profileEnvelope {
 	id, email := apijson.FormatUUID(u.ID), u.Email
+	dc := jsonx.OptionalString{Set: true, Value: u.DisplayCurrency}
 	return profileEnvelope{UserProfile: &userProfile{
-		ID: &id, Email: &email, Bio: normalizeOptional(u.Bio),
+		DisplayCurrency: dc, ID: &id, Email: &email, Bio: normalizeOptional(u.Bio),
 		AvatarURL: u.AvatarUrl, BannerAvatarURL: u.BannerAvatarUrl, Username: normalizeOptional(u.Username),
 	}}
 }
@@ -173,18 +167,8 @@ func (s *service) updateProfile(c *echo.Context) error {
 
 func (s *service) update(c *echo.Context, userID uuid.UUID) error {
 	var p profileEnvelope
-	var dcp displayCurrencyPatch
-	raw, err := io.ReadAll(c.Request().Body)
-	if err != nil {
+	if err := httpx.Decode(c, &p); err != nil {
 		return err
-	}
-	for _, target := range []any{&p, &dcp} {
-		if err := apijson.Unmarshal(raw, target); err != nil {
-			if errors.Is(err, io.EOF) {
-				return httpx.BadRequest("Request body is empty.")
-			}
-			return httpx.BadRequest(err.Error())
-		}
 	}
 	if p.UserProfile == nil {
 		return keyNotFound("userProfile")
@@ -217,10 +201,7 @@ func (s *service) update(c *echo.Context, userID uuid.UUID) error {
 	if err := s.ensureUsernameFree(ctx, username, u.ID); err != nil {
 		return err
 	}
-	var dc jsonx.OptionalString
-	if dcp.UserProfile != nil {
-		dc = dcp.UserProfile.DisplayCurrency
-	}
+	dc := p.UserProfile.DisplayCurrency
 	if err := validateDisplayCurrency(dc); err != nil {
 		return err
 	}
@@ -230,6 +211,9 @@ func (s *service) update(c *echo.Context, userID uuid.UUID) error {
 	u.BannerAvatarUrl = p.UserProfile.BannerAvatarURL
 	if err := s.saveProfile(ctx, u, dc); err != nil {
 		return err
+	}
+	if dc.Set {
+		u.DisplayCurrency = dc.Value
 	}
 	return s.okProfile(c, u)
 }

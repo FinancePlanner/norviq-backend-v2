@@ -12864,17 +12864,23 @@ components:
           type: string
           nullable: true
           description: >-
-            Request: the currency cross-portfolio totals are shown in, an ECB-published
-            reference-rate currency or EUR (uppercase). Omit to leave it unchanged, send null to clear
-            it, send an unsupported code for a 400. Response: the resolved currency (the user's choice,
-            else the default portfolio's base currency, else the Accept-Language region's currency,
-            else EUR). Setting it never fetches rates.
+            The user's stored display-currency choice (an ECB-published reference-rate currency or
+            EUR, uppercase), null when unset. It round-trips: send the object back unchanged and nothing
+            changes. On update, omit to leave it unchanged, send null to clear it, send an unsupported
+            code for a 400. Setting it never fetches rates.
           example: CHF
+        effectiveDisplayCurrency:
+          type: string
+          readOnly: true
+          description: >-
+            Response only. The currency totals are shown in: the stored choice, else the default
+            portfolio's base currency, else the Accept-Language region's currency, else EUR.
+          example: EUR
         displayCurrencySource:
           type: string
           enum: [user, portfolio, locale, default]
           readOnly: true
-          description: Response only. Where the resolved displayCurrency came from.
+          description: Response only. Where effectiveDisplayCurrency came from.
       required: [id, email]
     GetUserProfileRequest:
       type: object

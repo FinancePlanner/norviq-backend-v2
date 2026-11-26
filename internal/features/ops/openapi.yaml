@@ -8002,7 +8002,12 @@ paths:
       operationId: getPnl
       tags: [Portfolio]
       summary: Profit and loss by symbol
-      description: Per-symbol P&L computed server-side from holdings joined with cached live quotes. Price-dependent fields are omitted when no quote is available.
+      description: >-
+        Per-symbol P&L computed server-side from holdings joined with cached
+        live quotes. Price-dependent fields are omitted when no quote is
+        available. While FX valuation is enabled a holding with no live quote
+        is priced at its latest stored close (at most 31 days old), and one
+        with neither has no row (the summary lists it in `unpriced`).
       security:
         - bearerAuth: []
       parameters:
@@ -18100,18 +18105,27 @@ components:
         currentPrice:
           type: number
           format: double
-          description: Last quote price. Omitted when no quote is available.
+          description: >-
+            Last quote price. Omitted when no quote is available. While FX
+            valuation is enabled, the latest stored close for a holding with no
+            live quote.
         marketValue:
           type: number
           format: double
-          description: shares x currentPrice; falls back to cost basis when no quote is available.
+          description: >-
+            shares x currentPrice; falls back to cost basis when no quote is
+            available while FX valuation is disabled (enabled, an unpriced
+            holding has no row).
         unrealizedPnlPercent:
           type: number
           format: double
         dayChange:
           type: number
           format: double
-          description: Position day change (quote day change x shares). Omitted when no quote is available.
+          description: >-
+            Position day change (quote day change x shares). Omitted when no
+            live quote is available, including for a holding priced at a
+            stored close.
         dayChangePercent:
           type: number
           format: double

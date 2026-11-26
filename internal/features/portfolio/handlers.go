@@ -249,8 +249,9 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 	}
 	// Vapor valued each stock row at cost (shares × buy price) and did not
 	// merge rows of the same symbol. v2 uses the portfolio valuation the
-	// summary uses: one position per symbol at its live price (cost when
-	// unpriced), in the base currency.
+	// summary uses: one position per symbol at its live price (unpriced: at
+	// cost while FX valuation is off; at the stored close, else left out,
+	// while it is on), in the base currency.
 	rates := RatesFor(h.d.DB)
 	v, cross, err := h.loadValuation(c, &filter, rates)
 	if err != nil {

@@ -59,13 +59,30 @@ var (
 	sp            = Instrument{"^GSPC", "🇺🇸", "S&P 500"}
 	dow           = Instrument{"^DJI", "🇺🇸", "Dow Jones"}
 
-	// contextInstruments are facts for the model only; never rendered as
-	// rows. ^TNX's price is the yield in percent.
+	// contextInstruments are fetched with every slot and are never group
+	// rows: they are edition instruments, drawn under "Across asset classes",
+	// and facts for the model. Order is Asia, rates, FX, commodities,
+	// volatility, crypto. ^TNX and ^FVX prices are the yield in percent.
+	// Flag is only used by the legacy group formatter, so new rows leave it
+	// empty.
 	contextInstruments = []Instrument{
 		{"^N225", "🇯🇵", "Nikkei 225"},
 		{"^HSI", "🇭🇰", "Hang Seng"},
-		{"BZ=F", "🛢️", "Brent crude"},
+		{"^KS11", "", "KOSPI"},
+		{"000300.SS", "", "CSI 300"},
+		{"^TWII", "", "Taiwan Weighted"},
 		{"^TNX", "🇺🇸", "US 10-year Treasury yield"},
+		{"^FVX", "", "US 5-year Treasury yield"},
+		{"DX-Y.NYB", "", "US dollar index"},
+		{"EURUSD=X", "", "EUR/USD"},
+		// Yahoo is asked for JPY=X but answers as USDJPY=X.
+		{"USDJPY=X", "", "USD/JPY"},
+		{"BZ=F", "🛢️", "Brent crude"},
+		{"CL=F", "", "WTI crude"},
+		{"GC=F", "", "Gold"},
+		{"HG=F", "", "Copper"},
+		{"^VIX", "", "VIX"},
+		{"BTC-USD", "", "Bitcoin"},
 	}
 )
 

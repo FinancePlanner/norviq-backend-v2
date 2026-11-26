@@ -15727,16 +15727,28 @@ components:
               example: { en: 1 }
             durationMs: { type: integer, format: int64, minimum: 0, description: Time from the start of generation to the winning draft }
           required: [attempts, durationMs]
+        curve:
+          type: object
+          description: >-
+            The US 5s10s curve: the 10-year yield (^TNX) minus the 5-year
+            (^FVX). Absent unless both are quoted and their exchange times are
+            within 60 minutes of each other.
+          properties:
+            name: { type: string, enum: ['5s10s'] }
+            bps: { type: number, example: 18.8, description: 'Basis points, one decimal: (10-year - 5-year) x 100' }
+            changeBps: { type: number, example: -0.4, description: 'The 10-year''s move minus the 5-year''s, in basis points, one decimal' }
+            asOf: { type: string, format: date-time, description: The later of the two quotes' exchange times }
+          required: [name, bps, changeBps, asOf]
       required: [schemaVersion, id, kind, revision, status, publishedAt, timezone, instruments, series, quality]
     MarketBriefEditionInstrument:
       type: object
       properties:
         symbol: { type: string, example: ^NDX }
         name: { type: string }
-        assetClass: { type: string, enum: [index, future, rate, commodity] }
+        assetClass: { type: string, enum: [index, future, rate, commodity, fx, volatility, crypto] }
         region: { type: string, description: 'ISO 3166 code, EU for euro-area aggregates, empty when global' }
         group: { type: string, nullable: true, description: 'Brief group shown in (eu_open, us_futures, eu_close, us_close); absent for context instruments' }
-        unit: { type: string, enum: [points, percent, usd_bbl] }
+        unit: { type: string, enum: [points, percent, usd_bbl, usd_oz, usd_lb, usd, fx] }
         currency: { type: string, nullable: true }
         precision: { type: integer, description: 'Decimals of last, previousClose and change' }
         last: { type: number }

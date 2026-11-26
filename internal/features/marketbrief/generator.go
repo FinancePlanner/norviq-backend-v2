@@ -83,7 +83,12 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	for _, in := range catalogInstruments(due.Slot) {
 		symbols = append(symbols, in.Symbol)
 	}
-	quotes, dropped := currentQuotes(g.Quotes.Quotes(ctx, symbols, at), due)
+	fetched := g.Quotes.Quotes(ctx, symbols, at)
+	if g.Logger == nil {
+		g.Logger = slog.New(slog.DiscardHandler)
+	}
+	g.Logger.Info("market_brief_quotes_fetched", "slot", due.Slot, "requested", len(symbols), "received", len(fetched))
+	quotes, dropped := currentQuotes(fetched, due)
 	sessions := sessionsFor(due.Slot, due.TradingDate)
 	for _, market := range calendarExpiring(due.TradingDate) {
 		g.Logger.Warn("market_brief_calendar_expiring", "market", market, "date", due.TradingDate)

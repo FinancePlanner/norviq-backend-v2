@@ -6,11 +6,13 @@ package fxdb
 
 import (
 	"context"
+	"time"
 )
 
 type Querier interface {
 	CurrenciesInUse(ctx context.Context) ([]string, error)
 	InsertECBRate(ctx context.Context, arg InsertECBRateParams) (int64, error)
+	OldestSnapshotDay(ctx context.Context) (time.Time, error)
 	RatesOnOrBefore(ctx context.Context, arg RatesOnOrBeforeParams) ([]RatesOnOrBeforeRow, error)
 }
 

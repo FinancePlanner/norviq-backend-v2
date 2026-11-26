@@ -98,12 +98,13 @@ Check (5) feeds pre-flip step 4 below.
 Do these before the flip. Production must not be flipped until every one is done and the
 read-only checks above are recorded.
 
-1. ECB history. There is no load mechanism for ECB history yet (`fx.FetchECB` already takes a
-   date range, so it is a small engineering task, not an owner decision). The daily job
-   fetches only the last 10 days, and nothing in the code reads days older than that window
-   today (`HistoricalSeries` has no production caller). Loading history therefore becomes
-   required before any consumer of historical conversion ships; until then older days would
-   report every foreign holding as missing.
+1. ECB history. Load it with `norviq-api fx-backfill --from <oldest snapshot day - 7 days>`
+   (optional `--to`, default today UTC; it prints `inserted=N` and is safe to re-run). The
+   daily job also extends itself: a currency with no stored rate on or before the oldest
+   snapshot day is fetched from a week before that day on the next tick, so a newly used
+   currency fills in without the command. The command is still the way to load a range ahead
+   of a tick or to check the result. Without history, older days report every foreign holding
+   as missing.
 2. Unsupported currencies. ECB does not publish every currency in use (TWD is not published,
    as of 2026-11-25). Holdings in such a currency stay in `fxMissing` with the flag on. List
    the currencies from the `unsupported currency` log line of the fxrates job, by code only.

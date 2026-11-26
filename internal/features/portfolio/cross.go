@@ -1,0 +1,207 @@
+package portfolio
+
+import (
+	"context"
+	"errors"
+	"math"
+	"slices"
+	"sort"
+	"time"
+
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/portfolios"
+	"norviq-api/internal/store/portfoliocoredb"
+	"norviq-api/internal/store/portfoliodb"
+
+	"github.com/google/uuid"
+)
+
+// Component kinds of a cross-portfolio valuation.
+const (
+	ComponentInvestments = "investments"
+	ComponentCash        = "cash"
+)
+
+// Component is one part of a cross-portfolio total, rounded to the cent and
+// in the display currency.
+type Component struct {
+	Kind     string
+	Value    float64
+	Currency string
+}
+
+// CrossValuation is the user's actual portfolios valued in their display
+// currency (BaseCurrency). TotalValue is computed once, as the sum of the
+// rounded Components; every cross-portfolio total reads it rather than
+// re-summing.
+type CrossValuation struct {
+	Valuation
+	DisplayCurrencySource string
+	// Components are investments then cash, each rounded; they sum exactly
+	// to TotalValue. Cash is the converted cash floored at zero.
+	Components []Component
+}
+
+// Investments is the investments component: the holdings' value in the
+// display currency, rounded.
+func (c CrossValuation) Investments() float64 {
+	for _, comp := range c.Components {
+		if comp.Kind == ComponentInvestments {
+			return comp.Value
+		}
+	}
+	return 0
+}
+
+// ValueAcross values the user's actual portfolios (the all-portfolios set)
+// into their display currency in one run. Each list is valued with its own
+// base as the fallback currency (an unpriced holding with no stored currency
+// counts at cost in it, and its cash is in it) and every amount converts once,
+// straight into the display currency, through one rate book shared by all
+// lists. Each list's cash is floored per account before conversion, as
+// TotalCashBalance always has; a list whose base has no rate leaves its cash
+// out and lists the base in FxMissing. The same symbol in the same currency
+// across lists is one holding.
+//
+// With rates not converting (the flag is off) the amounts are the raw sums,
+// with empty Fx and FxMissing.
+func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, acceptLanguage string, rates fx.Rates, asOf time.Time) (CrossValuation, error) {
+	if rates == nil {
+		rates = fx.Passthrough{}
+	}
+	display, source, err := ResolveDisplayCurrency(ctx, db, userID, acceptLanguage)
+	if err != nil {
+		return CrossValuation{}, err
+	}
+	core := portfoliocoredb.New(db)
+	ids, err := core.ActualPortfolioListIDs(ctx, userID)
+	if err != nil {
+		return CrossValuation{}, err
+	}
+	byList := map[uuid.UUID][]portfoliodb.Stock{}
+	if len(ids) > 0 {
+		stocks, err := portfoliodb.New(db).StocksForUserLists(ctx, portfoliodb.StocksForUserListsParams{UserID: userID, ListIds: ids})
+		if err != nil {
+			return CrossValuation{}, err
+		}
+		for i := range stocks {
+			byList[stocks[i].PortfolioListID] = append(byList[stocks[i].PortfolioListID], stocks[i])
+		}
+	}
+
+	book := newRateBook(rates, display, asOf)
+	var holdings []HoldingValuation
+	merged := map[string]int{} // symbol + currency → index in holdings
+	cash := 0.0
+	for _, id := range ids {
+		list, err := core.GetPortfolioList(ctx, id)
+		if err != nil {
+			return CrossValuation{}, err
+		}
+		listCash, err := portfolios.TotalCashBalance(ctx, db, userID, &id)
+		if err != nil {
+			return CrossValuation{}, err
+		}
+		v, err := s.valueWith(ctx, byList[id], listCash, list.BaseCurrency, book, asOf)
+		if err != nil {
+			return CrossValuation{}, err
+		}
+		cash += v.CashBalance
+		for j := range v.Holdings {
+			h := &v.Holdings[j]
+			key := h.Symbol + "\x00" + h.Currency
+			if i, ok := merged[key]; ok {
+				mergeHolding(&holdings[i], h)
+				continue
+			}
+			merged[key] = len(holdings)
+			holdings = append(holdings, *h)
+		}
+	}
+	if holdings == nil {
+		holdings = []HoldingValuation{}
+	}
+	sort.SliceStable(holdings, func(i, j int) bool { return lessInBase(holdings[i].MarketValueInBase, holdings[j].MarketValueInBase) })
+	if len(book.missing) > 0 {
+		if err := book.noteMissingTarget(ctx); err != nil {
+			return CrossValuation{}, err
+		}
+	}
+
+	investments := Component{Kind: ComponentInvestments, Currency: display}
+	cashComp := Component{Kind: ComponentCash, Value: round2(math.Max(0, cash)), Currency: display}
+	v := summed(holdings, cashComp.Value, asOf, book)
+	investments.Value = round2(v.HoldingsMarketValue)
+	v.TotalValue = investments.Value + cashComp.Value
+	v.DayChangePercent = nil
+	if prev := v.TotalValue - v.DayChange; prev > 0 {
+		p := (v.DayChange / prev) * 100
+		v.DayChangePercent = &p
+	}
+	return CrossValuation{Valuation: v, DisplayCurrencySource: source, Components: []Component{investments, cashComp}}, nil
+}
+
+// convertCash is a list's cash (already floored per account, in from) in the
+// book's base; zero when the rate is missing, which the book records.
+func convertCash(ctx context.Context, book *rateBook, from string, amount float64) (float64, error) {
+	r, ok, err := book.lookup(ctx, from)
+	if err != nil || !ok {
+		return 0, err
+	}
+	return amount * r.Value, nil
+}
+
+// noteMissingTarget lists the book's base itself in FxMissing when it has no
+// rate (a display currency the ECB job has not fetched yet): the lookups only
+// name the currency converted from, which hides that every other currency is
+// missing for the same reason.
+func (b *rateBook) noteMissingTarget(ctx context.Context) error {
+	if b.base == "EUR" || slices.Contains(b.missing, b.base) {
+		return nil
+	}
+	_, err := b.rates.Rate(ctx, "EUR", b.base, b.day)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fx.ErrMissing):
+		b.missing = append(b.missing, b.base)
+		return nil
+	}
+	return err
+}
+
+// mergeHolding adds h, the same symbol in the same currency from another
+// list, into into. Both share the quote and the rate, so the per-share and
+// quote fields stay as they are; amounts add up.
+func mergeHolding(into, h *HoldingValuation) {
+	into.Shares += h.Shares
+	into.CostBasis += h.CostBasis
+	into.MarketValue += h.MarketValue
+	into.UnrealizedPnl += h.UnrealizedPnl
+	into.costInBase += h.costInBase
+	into.AverageBuyPrice = into.CostBasis / into.Shares
+	into.UnrealizedPnlPercent = nil
+	if into.CostBasis > 0 {
+		p := (into.UnrealizedPnl / into.CostBasis) * 100
+		into.UnrealizedPnlPercent = &p
+	}
+	into.DayChange = addPtr(into.DayChange, h.DayChange)
+	into.MarketValueInBase = addPtr(into.MarketValueInBase, h.MarketValueInBase)
+	into.UnrealizedPnlInBase = addPtr(into.UnrealizedPnlInBase, h.UnrealizedPnlInBase)
+	into.DayChangeInBase = addPtr(into.DayChangeInBase, h.DayChangeInBase)
+}
+
+// addPtr is a + b, nil only when both are nil.
+func addPtr(a, b *float64) *float64 {
+	if a == nil && b == nil {
+		return nil
+	}
+	v := 0.0
+	if a != nil {
+		v += *a
+	}
+	if b != nil {
+		v += *b
+	}
+	return &v
+}

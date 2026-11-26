@@ -17848,7 +17848,14 @@ components:
             rate is never treated as 1:1. Omitted when empty.
       description: >-
         totalValue, totalCost, unrealizedPnl, realizedPnl and cashBalance are in
-        `baseCurrency`, summed over the holdings that have an FX rate.
+        `baseCurrency`, summed over the holdings that have an FX rate. For one
+        portfolio, `baseCurrency` is that portfolio's base currency. Across all
+        portfolios (no portfolio filter) it is the user's display currency while
+        FX valuation is enabled: each holding converts once into it, each
+        portfolio's cash converts from that portfolio's base, and totalValue is
+        the sum of the investments and cash amounts, each rounded to the cent
+        (cash floored at zero). While FX valuation is disabled the
+        all-portfolios `baseCurrency` stays `USD` and the amounts are raw sums.
       required: [baseCurrency, totalValue, totalCost, unrealizedPnl, realizedPnl, cashBalance, allocation, fx]
     PerformancePoint:
       type: object
@@ -18106,6 +18113,10 @@ components:
       properties:
         baseCurrency:
           type: string
+          description: >-
+            The portfolio's base currency. Across all portfolios (no portfolio
+            filter) it is the user's display currency while FX valuation is
+            enabled, and `USD` while it is disabled.
         items:
           type: array
           items:

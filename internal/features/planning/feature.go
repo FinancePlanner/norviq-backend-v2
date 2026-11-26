@@ -329,22 +329,26 @@ func (h *handler) prefill(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.prefillFor(c.Request().Context(), s.UserID)
+	out, err := h.prefillFor(c.Request().Context(), s.UserID, c.Request().Header.Get("Accept-Language"))
 	if err != nil {
 		return err
 	}
 	return httpx.OK(c, out)
 }
 
-// prefillFor is the body of GET /v1/planning/prefill.
-func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID) (Prefill, error) {
-	value, err := h.portfolioValue(ctx, userID)
+// prefillFor is the body of GET /v1/planning/prefill. acceptLanguage is the
+// request's header; callers outside a request pass "".
+func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID, acceptLanguage string) (Prefill, error) {
+	value, currency, err := h.portfolioValue(ctx, userID, acceptLanguage)
 	if err != nil {
 		return Prefill{}, err
 	}
 	out := Prefill{Currency: "EUR", PortfolioValue: value, MonthlyByPillar: map[string]float64{}, HasPortfolio: value > 0}
 	if err := h.budgetPrefill(ctx, userID, &out); err != nil {
 		return Prefill{}, err
+	}
+	if currency != "" {
+		out.Currency = currency // the value's currency wins over the budget's
 	}
 	if out.SuggestedRetirementAge, err = h.existingRetirementAge(ctx, userID); err != nil {
 		return Prefill{}, err
@@ -353,7 +357,23 @@ func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID) (Prefill, er
 	return out, nil
 }
 
-func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID) (float64, error) {
+// portfolioValue is what the user's portfolios are worth. While FX valuation
+// is enabled it is the cross-portfolio run's total and currency is the display
+// currency; otherwise it is the legacy sum and currency is "" (the prefill
+// keeps its existing label).
+func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID, acceptLanguage string) (value float64, currency string, err error) {
+	if portfolio.FxValuationEnabled() {
+		cv, err := h.valuation.ValueAcross(ctx, h.db, userID, acceptLanguage, portfolio.RatesFor(h.db), h.now())
+		if err != nil {
+			return 0, "", err
+		}
+		return math.Max(0, cv.TotalValue), cv.BaseCurrency, nil
+	}
+	value, err = h.legacyPortfolioValue(ctx, userID)
+	return value, "", err
+}
+
+func (h *handler) legacyPortfolioValue(ctx context.Context, userID uuid.UUID) (float64, error) {
 	rows, err := h.q.PlanningStocks(ctx, userID)
 	if err != nil {
 		return 0, err

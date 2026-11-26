@@ -82,3 +82,32 @@ func TestPrefillFlagOffLiteral(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// With the flag on the prefill reads the cross-portfolio run: the value and
+// its label are the display currency's.
+func TestPrefillFlagOn(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a, user := prefillFixture(t, "prefill-on@example.com")
+	exec(t, a, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, user)
+	if got := getPrefill(t, a, user); got.PortfolioValue != 1160 || got.Currency != "EUR" || !got.HasPortfolio {
+		t.Fatalf("EUR %+v", got)
+	}
+	exec(t, a, `UPDATE users SET display_currency = 'CHF' WHERE id = $1`, user)
+	// 1000 EUR of holdings and 160 EUR of cash at 0.95 CHF per EUR.
+	if got := getPrefill(t, a, user); got.Currency != "CHF" || got.PortfolioValue != 950+152 {
+		t.Fatalf("CHF %+v", got)
+	}
+}
+
+// A budget snapshot no longer relabels the prefill while the flag is on: the
+// portfolio value is in the display currency, so the label is too.
+func TestPrefillFlagOnKeepsDisplayCurrencyWithBudget(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a, user := prefillFixture(t, "prefill-budget@example.com")
+	exec(t, a, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, user)
+	exec(t, a, `INSERT INTO budget_snapshots (id, user_id, month_start, net_salary, target_shares, currency_code)
+		VALUES ($1,$2,'2026-09-01',3000,'{}','GBP')`, uuid.New(), user)
+	if got := getPrefill(t, a, user); got.Currency != "EUR" || got.PortfolioValue != 1160 {
+		t.Fatalf("%+v", got)
+	}
+}

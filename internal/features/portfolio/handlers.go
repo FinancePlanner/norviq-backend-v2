@@ -12,6 +12,7 @@ import (
 	"norviq-api/internal/auth"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/portfoliocoredb"
@@ -38,6 +39,25 @@ func (h *handlers) resolveFilter(c *echo.Context, userID uuid.UUID) (ResolvedFil
 		requested = httpx.QueryString(c, "portfolioListId")
 	}
 	return h.filters.Resolve(c.Request().Context(), h.d.DB, requested, userID, false)
+}
+
+// loadValuation is the filter's live valuation. While FX valuation is enabled
+// the all-portfolios filter reads the cross-portfolio run, in the display
+// currency, and takes that currency as its base (so realized P&L converts into
+// it too); cross reports that it did. Otherwise it is the filter's own
+// valuation, as before.
+func (h *handlers) loadValuation(c *echo.Context, filter *ResolvedFilter, rates fx.Rates) (v Valuation, cross bool, err error) {
+	ctx := c.Request().Context()
+	if filter.PortfolioID == nil && FxValuationEnabled() {
+		cv, err := h.valuation.ValueAcross(ctx, h.d.DB, filter.DataOwnerUserID, c.Request().Header.Get("Accept-Language"), rates, portfolios.Now())
+		if err != nil {
+			return Valuation{}, false, err
+		}
+		filter.BaseCurrency = cv.BaseCurrency
+		return cv.Valuation, true, nil
+	}
+	v, err = filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	return v, false, err
 }
 
 // MARK: - DTOs (StockPlanShared.PortfolioDTOs)
@@ -229,7 +249,7 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 	// summary uses: one position per symbol at its live price (cost when
 	// unpriced), in the base currency.
 	rates := RatesFor(h.d.DB)
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	v, cross, err := h.loadValuation(c, &filter, rates)
 	if err != nil {
 		return err
 	}
@@ -275,6 +295,9 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 		invested += sectorValues[sector]
 	}
 	total := invested + math.Max(0, cash)
+	if cross {
+		total = v.TotalValue // the run's one total
+	}
 
 	sectors := make([]sectorItem, 0, len(sectorOrder))
 	for _, sector := range sectorOrder {
@@ -373,7 +396,7 @@ func (h *handlers) summary(c *echo.Context) error {
 		return err
 	}
 	rates := RatesFor(h.d.DB)
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	v, _, err := h.loadValuation(c, &filter, rates)
 	if err != nil {
 		return err
 	}
@@ -567,7 +590,7 @@ func (h *handlers) pnl(c *echo.Context) error {
 		return err
 	}
 	rates := RatesFor(h.d.DB)
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	v, _, err := h.loadValuation(c, &filter, rates)
 	if err != nil {
 		return err
 	}

@@ -1,21 +1,48 @@
 package dashboard
 
 import (
+	"context"
+	"math"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"norviq-api/internal/apijson"
 	"norviq-api/internal/features/statistics"
+	"norviq-api/internal/platform/marketdata"
+	"norviq-api/internal/server"
+	"norviq-api/internal/testutil"
 
 	"github.com/google/uuid"
 )
 
 var fxNow = time.Date(2026, 3, 16, 15, 30, 0, 0, time.UTC)
 
+// fxQuotes are the live quotes the cross-portfolio run reads.
+type fxQuotes map[string]marketdata.QuoteResponse
+
+func (m fxQuotes) QuoteBatch(_ context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	out := marketdata.QuoteBatchResponse{Quotes: []marketdata.QuoteResponse{}}
+	for _, sym := range symbols {
+		if q, ok := m[strings.ToUpper(sym)]; ok {
+			out.Quotes = append(out.Quotes, q)
+		}
+	}
+	return out, nil
+}
+
+func liveQuote(symbol, currency string, price, change float64) marketdata.QuoteResponse {
+	pct := change / (price - change) * 100
+	return marketdata.QuoteResponse{Symbol: symbol, Currency: currency, CurrentPrice: price, Change: &change, PercentChange: &pct}
+}
+
 // fxSeed is the statistics brief's two-list user around fxNow: list A (the
 // default) holds AAPL 10 × 90 USD, list B holds NOVO 2 × 650 DKK. Cached
-// quotes AAPL 100 USD and NOVO 700 DKK, the day before's closes 98 and 686.
-// The display currency is EUR, with EUR→USD 1.25 and EUR→DKK 7.0 stored.
-func (a *dashApp) fxSeed(t *testing.T) (listA, listB uuid.UUID) {
+// quotes AAPL 100 USD and NOVO 700 DKK, the day before's closes 98 and 686;
+// live quotes the same with changes +2 USD and +14 DKK. The display currency
+// is EUR, with EUR→USD 1.25 and EUR→DKK 7.0 stored.
+func (a *fxDashApp) fxSeed(t *testing.T) (listA, listB uuid.UUID) {
 	t.Helper()
 	listA, listB = uuid.New(), uuid.New()
 	a.exec(t, `INSERT INTO portfolio_lists (id, user_id, name, is_default, created_at) VALUES ($1, $3, 'A', true, now()), ($2, $3, 'B', false, now())`, listA, listB, a.user)
@@ -30,6 +57,7 @@ func (a *dashApp) fxSeed(t *testing.T) (listA, listB uuid.UUID) {
 			uuid.New(), q.sym, q.ccy, q.price)
 		a.exec(t, `INSERT INTO price_history (id, symbol, date, open, high, low, close, created_at) VALUES ($1, $2, '2026-03-15', $3, $3, $3, $3, now())`,
 			uuid.New(), q.sym, q.close)
+		a.quotes[q.sym] = liveQuote(q.sym, q.ccy, q.price, q.price-q.close)
 	}
 	for quote, rate := range map[string]string{"USD": "1.25", "DKK": "7.0"} {
 		a.exec(t, `INSERT INTO fx_daily_rates (id, date, base, quote, rate) VALUES (gen_random_uuid(), '2026-03-16', 'EUR', $1, $2::numeric)`, quote, rate)
@@ -37,15 +65,59 @@ func (a *dashApp) fxSeed(t *testing.T) (listA, listB uuid.UUID) {
 	return listA, listB
 }
 
-func (a *dashApp) stock(t *testing.T, list uuid.UUID, symbol string, shares, price float64) {
+func (a *fxDashApp) stock(t *testing.T, list uuid.UUID, symbol string, shares, price float64) {
 	t.Helper()
-	a.exec(t, `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id)
-		VALUES ($1, $2, $3, $4, $5, '2025-01-01', now(), $6)`, uuid.New(), a.user, symbol, shares, price, list)
+	a.stockCcy(t, list, symbol, shares, price, nil)
 }
 
-// realStats is the statistics repository over the app's database at fxNow.
-func (a *dashApp) realStats() *statistics.Repository {
-	return statistics.NewRepository(a.Deps.DB).WithClock(func() time.Time { return fxNow })
+func (a *fxDashApp) stockCcy(t *testing.T, list uuid.UUID, symbol string, shares, price float64, currency *string) {
+	t.Helper()
+	a.exec(t, `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id, currency)
+		VALUES ($1, $2, $3, $4, $5, '2025-01-01', now(), $6, $7)`, uuid.New(), a.user, symbol, shares, price, list, currency)
+}
+
+// realStats is the statistics repository over the app's database at fxNow,
+// its cross-portfolio run on the app's live quotes.
+func (a *fxDashApp) realStats() *statistics.Repository {
+	return statistics.NewRepository(a.Deps.DB, statistics.CrossWith(a.Deps, a.quotes)).WithClock(func() time.Time { return fxNow })
+}
+
+// fxDashApp is a dashApp with the live quotes its cross-portfolio run reads.
+type fxDashApp struct {
+	*dashApp
+	quotes fxQuotes
+}
+
+// lazyStats is the real repository, built once the app (and so its
+// database) exists.
+type lazyStats struct{ repo *statistics.Repository }
+
+func (l *lazyStats) Overview(ctx context.Context, userID uuid.UUID, opts statistics.QueryOptions) (statistics.ViewModel, error) {
+	return l.repo.Overview(ctx, userID, opts)
+}
+
+// newRealDashApp mounts the feature over the real statistics overview, with
+// stubbed sentiment and no AI summary.
+func newRealDashApp(t *testing.T) *fxDashApp {
+	t.Helper()
+	st := newState()
+	stats := &lazyStats{}
+	app := testutil.NewApp(t, []server.Feature{Feature{Stats: stats, Insights: st, Market: noMarket{}, AI: &AI{}}})
+	user := app.CreateUser("dash-fx-" + uuid.NewString() + "@example.com")
+	a := &fxDashApp{dashApp: &dashApp{App: app, state: st, token: app.Token(user), user: user}, quotes: fxQuotes{}}
+	stats.repo = a.realStats()
+	return a
+}
+
+func (a *fxDashApp) dashboard(t *testing.T) Response {
+	t.Helper()
+	r := a.Do(http.MethodGet, "/v1/dashboard", a.token, nil)
+	if r.Status != http.StatusOK {
+		t.Fatalf("dashboard: %d %s", r.Status, r.Body)
+	}
+	var out Response
+	r.JSON(t, &out)
+	return out
 }
 
 // Characterisation: the dashboard over the real statistics overview with the
@@ -53,7 +125,7 @@ func (a *dashApp) realStats() *statistics.Repository {
 // is implied by each holding's rounded daily percent (2.04 %), so it is
 // 19.99 + 27.99, not the quotes' 20 + 28.
 func TestDashboardFlagOffDailyChangeLiteral(t *testing.T) {
-	a := newDashApp(t, nil)
+	a := newRealDashApp(t)
 	a.fxSeed(t)
 	svc := &Service{Stats: a.realStats()}
 	got, err := svc.Dashboard(t.Context(), a.user)
@@ -66,5 +138,79 @@ func TestDashboardFlagOffDailyChangeLiteral(t *testing.T) {
 	if len(got.TopPerformers) != 2 || got.TopPerformers[0].Symbol != "AAPL" || got.TopPerformers[0].Change != 19.99 ||
 		got.TopPerformers[1].Symbol != "NOVO" || got.TopPerformers[1].Change != 27.99 {
 		t.Fatalf("performers %+v", got.TopPerformers)
+	}
+}
+
+// With the flag on the dashboard's day change is the run's absolute change in
+// EUR, 16 + 4, and so are each performer's and why-moved's figures.
+func TestDashboardFlagOnDailyChange(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	a.fxSeed(t)
+	got := a.dashboard(t)
+	if got.TotalValue != 1000 || got.DailyChange != 20 || got.DailyChangePercent != 2.04 {
+		t.Fatalf("%+v", got)
+	}
+	if len(got.TopPerformers) != 2 || got.TopPerformers[0].Change != 16 || got.TopPerformers[1].Change != 4 {
+		t.Fatalf("performers %+v", got.TopPerformers)
+	}
+	if len(got.SectorAllocation) != 1 || got.SectorAllocation[0].Value != 1000 {
+		t.Fatalf("sectors %+v", got.SectorAllocation)
+	}
+	w := a.whyMoved(t)
+	if w.PortfolioChangeValue == nil || *w.PortfolioChangeValue != 20 || len(w.Movers) != 2 ||
+		w.Movers[0].Symbol != "AAPL" || *w.Movers[0].Contribution != 16 || w.Movers[1].Symbol != "NOVO" || *w.Movers[1].Contribution != 4 {
+		t.Fatalf("why-moved %+v", w)
+	}
+}
+
+// A symbol held in two currencies is two rows: both appear among the
+// dashboard's performers, and why-moved's contributions still sum exactly to
+// its change value and to the dashboard's day change.
+func TestDashboardFlagOnTwoRowsPerSymbol(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	listA, listB := a.fxSeed(t)
+	usd, dkk := "USD", "DKK"
+	a.stockCcy(t, listA, "XOM", 2, 50, &usd)
+	a.stockCcy(t, listB, "XOM", 3, 300, &dkk)
+	a.quotes["XOM"] = liveQuote("XOM", "USD", 60, 1)
+	// The DKK lot's quote is another listing's; its DKK close prices it.
+	a.exec(t, `INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+		VALUES ('XOM', '2026-03-13', 300, 300, 300, 300, 300, 'DKK', 'test')`)
+
+	got := a.dashboard(t)
+	xoms := 0
+	for _, p := range got.TopPerformers {
+		if p.Symbol == "XOM" {
+			xoms++
+		}
+	}
+	// XOM USD 2 × 60 = 120 USD = 96 EUR (+1.60), XOM DKK 3 × 300 = 900 DKK
+	// = 128.57 EUR (no day change).
+	if xoms != 2 || got.TotalValue != 1224.57 || got.DailyChange != 21.6 {
+		t.Fatalf("%+v", got)
+	}
+	w := a.whyMoved(t)
+	sum := 0.0
+	for _, m := range w.Movers {
+		sum += *m.Contribution
+	}
+	if w.PortfolioChangeValue == nil || len(w.Movers) != 3 || math.Round(sum*100)/100 != *w.PortfolioChangeValue || *w.PortfolioChangeValue != got.DailyChange {
+		t.Fatalf("why-moved %+v (sum %v)", w, sum)
+	}
+}
+
+// The why-moved AI cache key carries the display currency while FX valuation
+// is enabled, so a currency change never serves a summary of old amounts;
+// without one it is the key as before.
+func TestWhyMovedCacheKey(t *testing.T) {
+	user := uuid.New()
+	if got := whyMovedCacheKey(user, nil); got != "whymoved:ai:v1:"+apijson.FormatUUID(user) {
+		t.Fatalf("legacy %q", got)
+	}
+	eur := "EUR"
+	if got := whyMovedCacheKey(user, &eur); got != "whymoved:ai:v1:"+apijson.FormatUUID(user)+":EUR" {
+		t.Fatalf("display %q", got)
 	}
 }

@@ -19483,6 +19483,16 @@ components:
       required: [generatedAt, importedStocks, watchlist, looklist, market]
     ImportedStocksStatisticsDTO:
       type: object
+      description: >-
+        While FX valuation is disabled the holdings are every stock row of the
+        user and the amounts are native prices summed as they are. While it is
+        enabled they come from the same cross-portfolio valuation as the
+        all-portfolios summary: only actual, unarchived portfolios count, every
+        amount (market values, cost, P&L, sector and stock allocation values,
+        calendar P&L) is in the user's display currency, a holding with no FX
+        rate into it or with neither a live quote nor a stored close is left
+        out, and the daily change percent is the live quote's. Percentages
+        keep their meaning. The currency is not part of this object.
       properties:
         totalPositions:
           type: integer
@@ -19585,6 +19595,13 @@ components:
       properties:
         baseCurrency:
           type: string
+          description: >-
+            The currency of every amount. While FX valuation is disabled it is
+            `USD` and the amounts are native prices of every stock row summed
+            as they are; while it is enabled it is the user's display currency,
+            and the holdings are the all-portfolios valuation's (actual,
+            unarchived portfolios; a holding with no FX rate or no price left
+            out).
         totalMarketValue:
           type: number
           format: double

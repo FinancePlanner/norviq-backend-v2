@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
 )
 
 // StatisticsDTO is StockPlanShared.StatisticsDTO (also StatisticsResponse).
@@ -38,6 +39,10 @@ type StockStatisticsSummaryDTO struct {
 	WeeklyChangePercent  *float64 `json:"weeklyChangePercent,omitempty"`
 	MonthlyChangePercent *float64 `json:"monthlyChangePercent,omitempty"`
 	UnrealizedPnl        float64  `json:"unrealizedPnl"`
+	// DailyChange is the holding's absolute day change, unrounded, set only
+	// while FX valuation is enabled (the dashboard and why-moved read it
+	// instead of deriving the change from the rounded percent). Never encoded.
+	DailyChange *float64 `json:"-"`
 }
 
 // StockAllocationDTO is StockPlanShared.StockAllocationDTO.
@@ -135,6 +140,17 @@ type ViewModel struct {
 	Watchlist      WatchlistStatisticsDTO
 	Looklist       LooklistStatisticsDTO
 	Market         MarketStatisticsDTO
+
+	// While FX valuation is enabled every amount is in Currency, the display
+	// currency, from one cross-portfolio run; these say where it came from.
+	// All nil while it is disabled.
+	Currency              *string
+	Fx                    *portfolio.Provenance
+	FxMissing             []string // currencies with no rate; their holdings are left out
+	DisplayCurrencySource *string
+	// Unpriced lists the symbols (sorted, unique) the run left out with no
+	// live quote and no usable stored close; empty, not nil, when none.
+	Unpriced []string
 }
 
 // ImportedStocksView is ImportedStocksStatisticsView.

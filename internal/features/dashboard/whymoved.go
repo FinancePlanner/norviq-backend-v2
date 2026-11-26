@@ -161,7 +161,7 @@ func (w *WhyMoved) now() time.Time {
 // its own; only the statistics overview can fail the request.
 func (w *WhyMoved) WhyMoved(c *echo.Context, userID uuid.UUID) (WhyMovedResponse, error) {
 	ctx := c.Request().Context()
-	overview, err := w.Stats.Overview(ctx, userID, overviewOptions())
+	overview, err := w.Stats.Overview(ctx, userID, overviewOptions(c.Request().Header.Get("Accept-Language")))
 	if err != nil {
 		return WhyMovedResponse{}, err
 	}
@@ -218,7 +218,7 @@ func (w *WhyMoved) WhyMoved(c *echo.Context, userID uuid.UUID) (WhyMovedResponse
 		SentimentSource:        w.loadSentimentSource(ctx, movers),
 	}
 	resp.Context = w.loadContext(ctx)
-	resp.AISummary = w.loadAISummary(c, userID, portfolioChangePercent, movers, resp.Context)
+	resp.AISummary = w.loadAISummary(c, whyMovedCacheKey(userID, overview.Currency), userID, portfolioChangePercent, movers, resp.Context)
 	if len(movers) > 0 {
 		resp.PortfolioChangeValue = &dailyChange
 	}
@@ -313,6 +313,18 @@ func (w *WhyMoved) loadContext(ctx context.Context) WhyMovedContext {
 	return out
 }
 
+// whyMovedCacheKey is the AI summary's cache key. While FX valuation is
+// enabled it carries the display currency (the overview's), so a currency
+// change never serves a summary of amounts in the old one; with no currency
+// it is the key as before.
+func whyMovedCacheKey(userID uuid.UUID, currency *string) string {
+	key := "whymoved:ai:v1:" + apijson.FormatUUID(userID)
+	if currency != nil {
+		key += ":" + *currency
+	}
+	return key
+}
+
 type cachedSummary struct {
 	Text        string `json:"text"`
 	GeneratedAt string `json:"generatedAt"`
@@ -321,12 +333,11 @@ type cachedSummary struct {
 // loadAISummary is the cached, soft-failing one-sentence summary. It runs
 // on the user's plan chain (this endpoint has no Pro gate, so a free user
 // must not spend credits).
-func (w *WhyMoved) loadAISummary(c *echo.Context, userID uuid.UUID, changePct *float64, movers []WhyMovedMover, wctx WhyMovedContext) *WhyMovedAISummary {
+func (w *WhyMoved) loadAISummary(c *echo.Context, key string, userID uuid.UUID, changePct *float64, movers []WhyMovedMover, wctx WhyMovedContext) *WhyMovedAISummary {
 	if len(movers) == 0 || w.AI.Platform == nil {
 		return nil
 	}
 	ctx := c.Request().Context()
-	key := "whymoved:ai:v1:" + apijson.FormatUUID(userID)
 	var cached cachedSummary
 	if w.AI.Cache != nil && w.AI.Cache.Get(ctx, key, &cached) {
 		return &WhyMovedAISummary{Text: cached.Text, GeneratedAt: cached.GeneratedAt}

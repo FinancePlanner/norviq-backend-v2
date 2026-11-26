@@ -12,6 +12,7 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
 	"norviq-api/internal/features/market"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/features/tax"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
@@ -84,9 +85,27 @@ type viewSummaryCached struct {
 	GeneratedAt *cache.SwiftDate `json:"generatedAt"`
 }
 
-// viewSummaryCacheKey is DefaultAIViewSummaryService.cacheKey.
-func viewSummaryCacheKey(scope string, userID uuid.UUID) string {
-	return "viewsummary:ai:v1:" + scope + ":" + apijson.FormatUUID(userID)
+// viewSummaryCacheKey is DefaultAIViewSummaryService.cacheKey. While FX
+// valuation is enabled it carries the display currency, so a currency change
+// never serves a narrative of amounts in the old one; with currency "" it is
+// the key as before.
+func viewSummaryCacheKey(scope string, userID uuid.UUID, currency string) string {
+	key := "viewsummary:ai:v1:" + scope + ":" + apijson.FormatUUID(userID)
+	if currency != "" {
+		key += ":" + currency
+	}
+	return key
+}
+
+// viewSummaryKeyCurrency is the currency in the cache key: while FX valuation
+// is enabled the user's display currency, resolved as the dashboard source
+// resolves it (with no request locale); otherwise "".
+func (h *handlers) viewSummaryKeyCurrency(ctx context.Context, userID uuid.UUID) (string, error) {
+	if !portfolio.FxValuationEnabled() {
+		return "", nil
+	}
+	code, _, err := portfolio.ResolveDisplayCurrency(ctx, h.d.DB, userID, "")
+	return code, err
 }
 
 var viewSummaryCaches sync.Map // *server.Deps -> cache.Cache
@@ -274,7 +293,11 @@ func (h *handlers) generateViewSummary(ctx context.Context, scope viewSummarySco
 		return h.viewSummaryFallback(scope, []insightHighlight{}), nil
 	}
 	highlights := viewSummaryHighlights(scope.name, ds)
-	key := viewSummaryCacheKey(scope.name, userID)
+	currency, err := h.viewSummaryKeyCurrency(ctx, userID)
+	if err != nil {
+		return viewSummaryResponse{}, err
+	}
+	key := viewSummaryCacheKey(scope.name, userID, currency)
 	store := viewSummaryCacheFor(h.d)
 
 	if !opts.refresh {

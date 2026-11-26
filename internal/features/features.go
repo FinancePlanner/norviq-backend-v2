@@ -137,8 +137,8 @@ func All(ctx context.Context) []server.Feature {
 		// did; the reports overview reads the statistics overview.
 		expenses.Feature{
 			Drift: budgetDrift,
-			Overview: func(*server.Deps) expenses.OverviewSource {
-				return expenses.StatisticsOverview{}
+			Overview: func(d *server.Deps) expenses.OverviewSource {
+				return expenses.StatisticsOverview{Cross: statistics.SharedCross(d)}
 			},
 		},
 		// Spreadsheet import and receipts (throttled groups in routes.swift).

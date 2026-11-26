@@ -2,6 +2,7 @@ package planning_test
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -99,15 +100,57 @@ func TestPrefillFlagOn(t *testing.T) {
 	}
 }
 
-// A budget snapshot no longer relabels the prefill while the flag is on: the
-// portfolio value is in the display currency, so the label is too.
+// budget seeds a budget snapshot in currency with a rent and a groceries line.
+func budget(t *testing.T, a *testutil.App, user uuid.UUID, currency string) {
+	t.Helper()
+	snap := uuid.New()
+	exec(t, a, `INSERT INTO budget_snapshots (id, user_id, month_start, net_salary, target_shares, currency_code)
+		VALUES ($1,$2,'2026-09-01',3000,'{}',$3)`, snap, user, currency)
+	exec(t, a, `INSERT INTO budget_plan_items (id, snapshot_id, user_id, title, planned_amount, pillar, user_share_percent, allocation_kind)
+		VALUES ($1,$3,$4,'Rent',700,'fixedCosts',100,'expense'), ($2,$3,$4,'Groceries',350,'guiltFree',100,'expense')`,
+		uuid.New(), uuid.New(), snap, user)
+}
+
+// A budget already in the display currency is used as it is, under the
+// display currency.
 func TestPrefillFlagOnKeepsDisplayCurrencyWithBudget(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "true")
 	a, user := prefillFixture(t, "prefill-budget@example.com")
 	exec(t, a, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, user)
-	exec(t, a, `INSERT INTO budget_snapshots (id, user_id, month_start, net_salary, target_shares, currency_code)
-		VALUES ($1,$2,'2026-09-01',3000,'{}','GBP')`, uuid.New(), user)
-	if got := getPrefill(t, a, user); got.Currency != "EUR" || got.PortfolioValue != 1160 {
+	budget(t, a, user, "EUR")
+	got := getPrefill(t, a, user)
+	if got.Currency != "EUR" || got.PortfolioValue != 1160 || !got.HasBudget || got.MonthlyCostOfLife == nil || *got.MonthlyCostOfLife != 1050 ||
+		got.MonthlyHousing == nil || *got.MonthlyHousing != 700 || got.MonthlyByPillar["fixedCosts"] != 700 || got.MonthlyByPillar["guiltFree"] != 350 {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// Every amount of the prefill shares one currency: a DKK budget converts to
+// the EUR display currency at the day's rate (7.0 DKK per EUR).
+func TestPrefillFlagOnConvertsBudget(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a, user := prefillFixture(t, "prefill-budget-dkk@example.com")
+	exec(t, a, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, user)
+	budget(t, a, user, "DKK")
+	got := getPrefill(t, a, user)
+	if got.Currency != "EUR" || got.PortfolioValue != 1160 || !got.HasBudget || got.MonthlyCostOfLife == nil || !near(*got.MonthlyCostOfLife, 150) ||
+		got.MonthlyHousing == nil || !near(*got.MonthlyHousing, 100) || !near(got.MonthlyByPillar["fixedCosts"], 100) ||
+		!near(got.MonthlyByPillar["guiltFree"], 50) || len(got.MonthlyByPillar) != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A budget currency with no rate is left out, never taken 1:1.
+func TestPrefillFlagOnBudgetRateMissing(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a, user := prefillFixture(t, "prefill-budget-gbp@example.com")
+	exec(t, a, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, user)
+	budget(t, a, user, "GBP")
+	got := getPrefill(t, a, user)
+	if got.Currency != "EUR" || got.PortfolioValue != 1160 || got.HasBudget || got.MonthlyCostOfLife != nil ||
+		got.MonthlyHousing != nil || len(got.MonthlyByPillar) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }

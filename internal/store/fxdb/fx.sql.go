@@ -21,6 +21,8 @@ SELECT currency::text AS currency FROM (
     SELECT currency FROM stocks
     UNION
     SELECT display_currency FROM users
+    UNION
+    SELECT currency_code FROM budget_snapshots
 ) c
 WHERE currency IS NOT NULL AND currency <> ''
 ORDER BY currency

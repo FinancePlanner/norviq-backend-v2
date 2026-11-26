@@ -280,6 +280,27 @@ func TestCurrenciesInUseIncludesStocks(t *testing.T) {
 	}
 }
 
+func TestCurrenciesInUseIncludesBudgetCurrency(t *testing.T) {
+	app := testutil.NewApp(t, nil)
+	seed(t, app)
+	ctx := context.Background()
+	uid := app.CreateUser("fx-budget@example.com")
+	if _, err := app.Deps.DB.Exec(ctx,
+		`INSERT INTO budget_snapshots (id, user_id, month_start, net_salary, target_shares, currency_code)
+		 VALUES ($1,$2,'2026-09-01',3000,'{}','SEK')`, uuid.New(), uid); err != nil {
+		t.Fatal(err)
+	}
+	stub := newECBStub(t)
+	logger, _ := logs()
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	if _, err := fxrates.RunECBTick(ctx, app.Deps.DB, stub.srv.Client(), stub.srv.URL, now, logger); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(stub.quotes(), ","); !strings.Contains(got, "SEK") {
+		t.Fatalf("SEK not requested: %s", got)
+	}
+}
+
 func TestTickExtendsWindowForNewCurrency(t *testing.T) {
 	app := testutil.NewApp(t, nil)
 	ctx := context.Background()

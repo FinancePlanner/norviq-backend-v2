@@ -33,6 +33,13 @@ func TestCreateStockWithCurrency(t *testing.T) {
 		t.Fatalf("stored currency = %v, want DKK", got)
 	}
 
+	// Any ISO 4217 code is accepted, not only ECB-published ones.
+	tw := stockBody("TSM", 1, 1, "2025-01-02")
+	tw["currency"] = "TWD"
+	if c := e.createStock(t, token, tw); c.Currency == nil || *c.Currency != "TWD" {
+		t.Fatalf("response currency = %v, want TWD", c.Currency)
+	}
+
 	// Minor-unit codes are accepted and stored raw (R22).
 	raw := stockBody("VOD", 1, 1, "2025-01-02")
 	raw["currency"] = "GBp"
@@ -45,7 +52,7 @@ func TestCreateStockWithCurrency(t *testing.T) {
 func TestCreateStockRejectsBadCurrency(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.user(uniqueEmail("cur"))
-	for _, bad := range []string{"XXX", "usd", "US", "EURO", ""} {
+	for _, bad := range []string{"XXX", "XTS", "ABC", "usd", "GBX ", " USD", "US", "EURO", ""} {
 		body := stockBody("AAPL", 1, 1, "2025-01-02")
 		body["currency"] = bad
 		r := e.app.Do("POST", "/v1/stocks", token, body)
@@ -142,5 +149,40 @@ func TestCreateStockWithoutCurrencyIsNull(t *testing.T) {
 	r.JSON(t, &s)
 	if got := e.storedCurrency(t, s.ID); got != nil {
 		t.Fatalf("stored currency = %v, want NULL", *got)
+	}
+}
+
+func TestCreateMergeCurrencyRule(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.user(uniqueEmail("cur"))
+
+	// Existing NULL + incoming currency -> set.
+	a := e.createStock(t, token, stockBody("AAA", 1, 10, "2025-01-02"))
+	body := stockBody("AAA", 1, 10, "2025-01-02")
+	body["currency"] = "DKK"
+	m := e.createStock(t, token, body)
+	if m.ID != a.ID || m.Currency == nil || *m.Currency != "DKK" {
+		t.Fatalf("null->set: %+v", m)
+	}
+	// Equal -> unchanged.
+	if m := e.createStock(t, token, body); m.Currency == nil || *m.Currency != "DKK" || m.Shares != 3 {
+		t.Fatalf("equal: %+v", m)
+	}
+	// Omitted never changes the existing value.
+	if m := e.createStock(t, token, stockBody("AAA", 1, 10, "2025-01-02")); m.Currency == nil || *m.Currency != "DKK" || m.Shares != 4 {
+		t.Fatalf("omitted: %+v", m)
+	}
+	// Different explicit currency -> 400 before any write.
+	body["currency"] = "SEK"
+	r := e.app.Do("POST", "/v1/stocks", token, body)
+	if r.Status != 400 {
+		t.Fatalf("conflict: %d %s", r.Status, r.Body)
+	}
+	if got := e.storedCurrency(t, a.ID); got == nil || *got != "DKK" {
+		t.Fatalf("stored currency = %v, want DKK", got)
+	}
+	var shares float64
+	if err := e.app.Deps.DB.QueryRow(context.Background(), `SELECT shares FROM stocks WHERE id = $1`, uuid.MustParse(a.ID)).Scan(&shares); err != nil || shares != 4 {
+		t.Fatalf("merge applied despite conflict: shares=%v err=%v", shares, err)
 	}
 }

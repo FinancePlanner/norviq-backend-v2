@@ -14,7 +14,6 @@ import (
 	"norviq-api/internal/features/activity"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
-	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/stocksdb"
@@ -22,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v5"
+	"golang.org/x/text/currency"
 )
 
 // StockServiceError reasons.
@@ -102,30 +102,25 @@ func stockResponse(s stocksdb.Stock) StockResponse {
 // errInvalidCurrency is the 400 for a currency the valuation cannot read.
 func errInvalidCurrency() *httpx.Error { return httpx.BadRequest("Invalid currency code.") }
 
-// validateCurrency accepts a code fx.Normalize reads (so GBX, GBp, ZAc and ILA
-// are fine and are stored raw), written the way Normalize returns it: three
-// uppercase letters, or one of the minor-unit spellings. ISO 4217's "no
-// currency" code XXX is not a currency and is rejected.
+// validateCurrency accepts a canonical uppercase ISO 4217 code (not XXX or
+// XTS, which are not currencies) or one of the minor-unit spellings the
+// valuation reads (GBX, GBp, ZAc, ILA), stored raw. Nothing is trimmed or
+// case-folded, and the code need not be an ECB-published one.
 func validateCurrency(c jsonx.OptionalString) error {
 	if !c.Set || c.Value == nil {
 		return nil
 	}
 	code := *c.Value
-	iso, factor, ok := fx.Normalize(code)
-	if !ok || iso == "XXX" || (factor == 1 && code != iso) {
+	switch code {
+	case "GBX", "GBp", "ZAc", "ILA":
+		return nil
+	case "XXX", "XTS":
+		return errInvalidCurrency()
+	}
+	if u, err := currency.ParseISO(code); err != nil || u.String() != code {
 		return errInvalidCurrency()
 	}
 	return nil
-}
-
-// setCurrency writes the declared currency onto the saved row. A null clears
-// it only when clearOnNull (an update); on create an omitted or null currency
-// leaves a merged row's value alone.
-func (h *handlers) setCurrency(ctx context.Context, stock stocksdb.Stock, c jsonx.OptionalString, clearOnNull bool) (stocksdb.Stock, error) {
-	if !c.Set || (c.Value == nil && !clearOnNull) {
-		return stock, nil
-	}
-	return stocksdb.New(h.db).SetStockCurrency(ctx, stocksdb.SetStockCurrencyParams{ID: stock.ID, Currency: c.Value})
 }
 
 // validateSymbol is StockServiceImpl.validateSymbol.
@@ -294,9 +289,6 @@ func (h *handlers) create(ctx context.Context, p StockRequest, userID uuid.UUID)
 	if err != nil {
 		return StockResponse{}, err
 	}
-	if stock, err = h.setCurrency(ctx, stock, p.Currency, false); err != nil {
-		return StockResponse{}, err
-	}
 	if err := h.syncHoldings(ctx, userID); err != nil {
 		return StockResponse{}, err
 	}
@@ -342,6 +334,22 @@ func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.U
 	if len(existing) > 0 {
 		sort.SliceStable(existing, func(i, j int) bool { return existing[i].BuyDate.Before(existing[j].BuyDate) })
 		primary := existing[0]
+		// The merged row keeps its currency; an explicit incoming one fills a
+		// NULL and must equal a stored one. Checked before any write.
+		var held *string
+		for i := range existing {
+			if existing[i].Currency != nil {
+				held = existing[i].Currency
+				break
+			}
+		}
+		if in := p.Currency.Value; in != nil {
+			if held != nil && *held != *in {
+				return stocksdb.Stock{}, errInvalidCurrency()
+			}
+			held = in
+		}
+		primary.Currency = held
 		oldShares, oldCost := 0.0, 0.0
 		for i := range existing {
 			oldShares += existing[i].Shares
@@ -363,7 +371,7 @@ func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.U
 			primary.Notes = p.Notes
 		}
 		primary.Category = stocksdb.AssetCategory(p.Category)
-		saved, err := q.UpdateStock(ctx, updateParams(primary, now))
+		saved, err := q.UpdateManualStock(ctx, updateManualParams(primary, now))
 		if err != nil {
 			return stocksdb.Stock{}, err
 		}
@@ -374,17 +382,18 @@ func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.U
 		}
 		return saved, nil
 	}
-	return q.InsertStock(ctx, stocksdb.InsertStockParams{
+	return q.InsertManualStock(ctx, stocksdb.InsertManualStockParams{
 		ID: uuid.New(), UserID: userID, PortfolioListID: listID, Symbol: symbol,
 		Shares: p.Shares, BuyPrice: p.BuyPrice, BuyDate: buyDate, Notes: p.Notes,
-		Category: stocksdb.AssetCategory(p.Category), Now: now,
+		Category: stocksdb.AssetCategory(p.Category), Currency: p.Currency.Value, Now: now,
 	})
 }
 
-func updateParams(s stocksdb.Stock, now time.Time) stocksdb.UpdateStockParams {
-	return stocksdb.UpdateStockParams{
+func updateManualParams(s stocksdb.Stock, now time.Time) stocksdb.UpdateManualStockParams {
+	return stocksdb.UpdateManualStockParams{
 		ID: s.ID, Symbol: s.Symbol, Shares: s.Shares, BuyPrice: s.BuyPrice, BuyDate: s.BuyDate,
 		Notes: s.Notes, Category: s.Category, PortfolioListID: s.PortfolioListID, UpdatedAt: &now,
+		Currency: s.Currency,
 	}
 }
 
@@ -475,11 +484,7 @@ func (h *handlers) bulkCreateOne(ctx context.Context, item StockRequest, userID 
 			return stocksdb.Stock{}, err
 		}
 	}
-	stock, err := h.repoCreate(ctx, item, userID)
-	if err != nil {
-		return stocksdb.Stock{}, err
-	}
-	return h.setCurrency(ctx, stock, item.Currency, false)
+	return h.repoCreate(ctx, item, userID)
 }
 
 // localizedDescription is `error.localizedDescription` for the errors a
@@ -564,11 +569,6 @@ func (h *handlers) updateStock(c *echo.Context) error {
 	if stock == nil {
 		return errStockNotFound()
 	}
-	saved, err := h.setCurrency(ctx, *stock, p.Currency, true)
-	if err != nil {
-		return err
-	}
-	stock = &saved
 	// A move onto the same symbol in another list merges two rows into one;
 	// Vapor never re-synced the holdings count after it.
 	if err := h.syncHoldings(ctx, userID); err != nil {
@@ -636,7 +636,10 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 		}
 		d.Category = stocksdb.AssetCategory(p.Category)
 		d.PortfolioListID = listID
-		saved, err := q.UpdateStock(ctx, updateParams(d, now))
+		if p.Currency.Set {
+			d.Currency = p.Currency.Value
+		}
+		saved, err := q.UpdateManualStock(ctx, updateManualParams(d, now))
 		if err != nil {
 			return nil, err
 		}
@@ -652,7 +655,10 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 	stock.Notes = p.Notes
 	stock.Category = stocksdb.AssetCategory(p.Category)
 	stock.PortfolioListID = listID
-	saved, err := q.UpdateStock(ctx, updateParams(*stock, now))
+	if p.Currency.Set {
+		stock.Currency = p.Currency.Value
+	}
+	saved, err := q.UpdateManualStock(ctx, updateManualParams(*stock, now))
 	if err != nil {
 		return nil, err
 	}

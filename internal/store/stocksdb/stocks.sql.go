@@ -458,6 +458,69 @@ func (q *Queries) InsertInstrument(ctx context.Context, arg InsertInstrumentPara
 	return i, err
 }
 
+const insertManualStock = `-- name: InsertManualStock :one
+INSERT INTO stocks (
+    id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, notes,
+    category, source_provider, source_account_id, currency, created_at, updated_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13
+)
+RETURNING id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency
+`
+
+type InsertManualStockParams struct {
+	ID              uuid.UUID
+	UserID          uuid.UUID
+	PortfolioListID uuid.UUID
+	Symbol          string
+	Shares          float64
+	BuyPrice        float64
+	BuyDate         time.Time
+	Notes           *string
+	Category        AssetCategory
+	SourceProvider  *string
+	SourceAccountID *uuid.UUID
+	Currency        *string
+	Now             time.Time
+}
+
+// A manually entered holding: like InsertStock, plus the user-declared currency.
+func (q *Queries) InsertManualStock(ctx context.Context, arg InsertManualStockParams) (Stock, error) {
+	row := q.db.QueryRow(ctx, insertManualStock,
+		arg.ID,
+		arg.UserID,
+		arg.PortfolioListID,
+		arg.Symbol,
+		arg.Shares,
+		arg.BuyPrice,
+		arg.BuyDate,
+		arg.Notes,
+		arg.Category,
+		arg.SourceProvider,
+		arg.SourceAccountID,
+		arg.Currency,
+		arg.Now,
+	)
+	var i Stock
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Symbol,
+		&i.Shares,
+		&i.BuyPrice,
+		&i.BuyDate,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Category,
+		&i.SourceProvider,
+		&i.SourceAccountID,
+		&i.PortfolioListID,
+		&i.Currency,
+	)
+	return i, err
+}
+
 const insertStock = `-- name: InsertStock :one
 INSERT INTO stocks (
     id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, notes,
@@ -828,39 +891,6 @@ func (q *Queries) NonPilotAccountIDs(ctx context.Context, userID uuid.UUID) ([]u
 	return items, nil
 }
 
-const setStockCurrency = `-- name: SetStockCurrency :one
-UPDATE stocks SET currency = $2 WHERE id = $1
-RETURNING id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency
-`
-
-type SetStockCurrencyParams struct {
-	ID       uuid.UUID
-	Currency *string
-}
-
-// The currency the user declared for a manually entered holding; NULL clears it.
-func (q *Queries) SetStockCurrency(ctx context.Context, arg SetStockCurrencyParams) (Stock, error) {
-	row := q.db.QueryRow(ctx, setStockCurrency, arg.ID, arg.Currency)
-	var i Stock
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Symbol,
-		&i.Shares,
-		&i.BuyPrice,
-		&i.BuyDate,
-		&i.Notes,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Category,
-		&i.SourceProvider,
-		&i.SourceAccountID,
-		&i.PortfolioListID,
-		&i.Currency,
-	)
-	return i, err
-}
-
 const setStockShares = `-- name: SetStockShares :exec
 UPDATE stocks SET shares = $2, updated_at = $3 WHERE id = $1
 `
@@ -1139,6 +1169,62 @@ func (q *Queries) UpdateCashBalance(ctx context.Context, arg UpdateCashBalancePa
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const updateManualStock = `-- name: UpdateManualStock :one
+UPDATE stocks SET
+    symbol = $2, shares = $3, buy_price = $4, buy_date = $5, notes = $6,
+    category = $7, portfolio_list_id = $8, updated_at = $9, currency = $10
+WHERE id = $1
+RETURNING id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency
+`
+
+type UpdateManualStockParams struct {
+	ID              uuid.UUID
+	Symbol          string
+	Shares          float64
+	BuyPrice        float64
+	BuyDate         time.Time
+	Notes           *string
+	Category        AssetCategory
+	PortfolioListID uuid.UUID
+	UpdatedAt       *time.Time
+	Currency        *string
+}
+
+// Like UpdateStock, plus the user-declared currency (the caller passes the
+// final value, NULL clears it).
+func (q *Queries) UpdateManualStock(ctx context.Context, arg UpdateManualStockParams) (Stock, error) {
+	row := q.db.QueryRow(ctx, updateManualStock,
+		arg.ID,
+		arg.Symbol,
+		arg.Shares,
+		arg.BuyPrice,
+		arg.BuyDate,
+		arg.Notes,
+		arg.Category,
+		arg.PortfolioListID,
+		arg.UpdatedAt,
+		arg.Currency,
+	)
+	var i Stock
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Symbol,
+		&i.Shares,
+		&i.BuyPrice,
+		&i.BuyDate,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Category,
+		&i.SourceProvider,
+		&i.SourceAccountID,
+		&i.PortfolioListID,
+		&i.Currency,
+	)
+	return i, err
 }
 
 const updateStock = `-- name: UpdateStock :one

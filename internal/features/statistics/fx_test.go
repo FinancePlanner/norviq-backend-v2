@@ -357,6 +357,33 @@ func TestOverviewFlagOnCalendarConverted(t *testing.T) {
 	}
 }
 
+// A pence-quoted holding's closes are in pence: the calendar takes them in
+// pounds before converting. VOD 10 × 250 GBp is 25 GBP, 31.25 EUR at
+// EUR→GBP 0.8, and its 10 GBp rise is 1 GBP, 1.25 EUR (not 125).
+func TestOverviewFlagOnCalendarMinorUnits(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	e := newFxEnv(t)
+	listA := e.fxSeed(t)
+	e.fxRate(t, "GBP", "0.8")
+	e.bar(t, "AAPL", "2026-03-14", 96)
+	e.bar(t, "NOVO", "2026-03-14", 672)
+	e.stock(t, listA, "VOD", 10, 2)
+	e.cachedQuote(t, "VOD", "GBp", 250)
+	e.bar(t, "VOD", "2026-03-14", 240)
+	e.bar(t, "VOD", "2026-03-15", 250)
+	e.quotes["VOD"] = live("VOD", "GBp", 250, 10)
+
+	m := e.overview(t)
+	if v := summaryOf(m, "VOD"); v.MarketValue != 31.25 {
+		t.Fatalf("vod %+v", v)
+	}
+	// AAPL 16 + NOVO 4 + VOD 1.25.
+	cal := m.ImportedStocks.CalendarPerformance
+	if len(cal) != 2 || cal[1].Pnl != 21.25 {
+		t.Fatalf("calendar %+v", cal)
+	}
+}
+
 // countingCross counts the cross-portfolio runs.
 type countingCross struct {
 	statistics.CrossValuer

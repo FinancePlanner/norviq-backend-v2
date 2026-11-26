@@ -169,8 +169,9 @@ type snapshotRow struct {
 	monthlyChangePercent *float64
 	unrealizedPnl        float64
 	// dailyChange is the absolute day change and rate the conversion of the
-	// holding's prices into the amounts' currency; both nil on the legacy
-	// path, which has neither.
+	// holding's stored closes (in the unit they are quoted in, minor units
+	// included) into the amounts' currency; both nil on the legacy path,
+	// which has neither.
 	dailyChange *float64
 	rate        *float64
 }

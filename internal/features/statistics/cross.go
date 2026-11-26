@@ -75,6 +75,7 @@ func convertedSnapshots(cv portfolio.CrossValuation, quotes map[string]quote, hi
 		if h.Rate != nil {
 			rate = *h.Rate
 		}
+		rate *= closeFactor(quotes, h.Symbol, h.Currency)
 		hist := history[h.Symbol]
 		var current *float64
 		if q, ok := quotes[h.Symbol]; ok {
@@ -93,10 +94,25 @@ func convertedSnapshots(cv portfolio.CrossValuation, quotes map[string]quote, hi
 			monthlyChangePercent: percentChange(current, referencePrice(hist, addDays(asOf, -30))),
 			unrealizedPnl:        pnl,
 			dailyChange:          &change,
-			rate:                 &rate,
+			rate:                 &rate, // closes (quoted unit) → display currency
 		})
 	}
 	return out
+}
+
+// closeFactor converts a symbol's stored closes into the major unit of
+// currency: the price history is in the unit the symbol is quoted in, which
+// the cached quote names (GBp, ZAc, ILA are minor units). 1 when there is no
+// cached quote or it is for another currency.
+func closeFactor(quotes map[string]quote, symbol, currency string) float64 {
+	q, ok := quotes[symbol]
+	if !ok {
+		return 1
+	}
+	if iso, factor, ok := fx.Normalize(q.currency); ok && iso == currency {
+		return factor
+	}
+	return 1
 }
 
 // dayChange is a holding's absolute day change (in the display currency) and

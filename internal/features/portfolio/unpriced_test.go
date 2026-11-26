@@ -419,3 +419,36 @@ func TestHistoricalSeriesCloseAgeCap(t *testing.T) {
 		t.Fatalf("flag off %+v", off)
 	}
 }
+
+// A cached quote for another listing (USD on a DKK holding) is no quote: the
+// snapshot prices the holding at its DKK close, as the live valuation does,
+// and does not report it as a listing mismatch.
+func TestValuateMismatchedQuoteFallsBackToClose(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newJobHarness(t)
+	now := time.Now().UTC()
+	user := h.CreateUser("mismatch-close@example.com")
+	l := h.listRow(user, "Main", "actual")
+	h.stockIn(user, l.ID, "XOM", 3, 280, ptr("DKK"))
+	h.exec(`INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES (gen_random_uuid(), 'test', 'XOM', 'USD', 60, $1, now())`, now)
+	h.quoteSet(map[string]marketdata.QuoteResponse{"XOM": {Symbol: "XOM", Currency: "USD", CurrentPrice: 60}})
+	h.barIn("XOM", previousWeekday(now), 300, "DKK")
+	h.fxToday("USD", "1.25")
+	h.fxToday("DKK", "7.0")
+
+	live := h.live(t, user, l.ID, h.ecb())
+	x := liveHolding(live, "XOM")
+	if x == nil || x.Currency != "DKK" || x.MarketValue != 900 || x.HasLiveQuote || len(live.Unpriced) != 0 {
+		t.Fatalf("live %+v unpriced %v", x, live.Unpriced)
+	}
+	snap := h.snapshot(t, user, l.ID, h.ecb(), now)
+	want := cents(900 * 1.25 / 7.0)
+	if snap.MarketValue != want || snap.CostBasis != cents(840*1.25/7.0) || snap.PricedSymbols != 1 || snap.MissingSymbols != 0 ||
+		len(snap.Unpriced) != 0 || len(snap.ListingMismatches) != 0 {
+		t.Fatalf("snapshot %+v want %v", snap, want)
+	}
+	// Parity: the snapshot and the live run agree to the cent.
+	if snap.MarketValue != cents(live.HoldingsMarketValue) || snap.CostBasis != cents(live.TotalCost) {
+		t.Fatalf("snapshot %v / %v, live %v / %v", snap.MarketValue, snap.CostBasis, live.HoldingsMarketValue, live.TotalCost)
+	}
+}

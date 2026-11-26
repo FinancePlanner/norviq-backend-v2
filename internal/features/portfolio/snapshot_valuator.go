@@ -2,6 +2,7 @@ package portfolio
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -137,11 +138,11 @@ func (v SnapshotValuator) Value(ctx context.Context, userID, listID uuid.UUID, a
 	if len(stocks) == 0 {
 		return SnapshotValuation{CashBalance: round2(cash), Currency: base}, nil
 	}
-	prices, err := v.Prices(ctx, stockSymbols(stocks), day, pricing)
+	prices, closes, err := v.prices(ctx, stockSymbols(stocks), day, pricing)
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
-	return Valuate(ctx, stocks, prices, cash, base, v.rates(), day)
+	return valuate(ctx, stocks, prices, closes, cash, base, v.rates(), day)
 }
 
 // HistoricalSeries is historicalSeries(userId:portfolioListId:from:to:on:):
@@ -274,6 +275,14 @@ func seriesQuotes(stocks []portfoliodb.Stock, series map[string][]portfoliodb.Ad
 // as in the live valuation. Only fx.ErrMissing is absorbed; any other error
 // from rates is returned.
 func Valuate(ctx context.Context, stocks []portfoliodb.Stock, prices map[string]Price, cash float64, base string, rates fx.Rates, day time.Time) (SnapshotValuation, error) {
+	return valuate(ctx, stocks, prices, nil, cash, base, rates, day)
+}
+
+// valuate is Valuate with closes, the stored closes alone, behind prices:
+// converting, a symbol whose price is missing or for another listing takes
+// its close when that close is in the holding's currency, as the live
+// valuation does. Not converting, closes is ignored.
+func valuate(ctx context.Context, stocks []portfoliodb.Stock, prices, closes map[string]Price, cash float64, base string, rates fx.Rates, day time.Time) (SnapshotValuation, error) {
 	if !fx.Converting(rates) {
 		return valuateRaw(stocks, prices, cash, base), nil
 	}
@@ -313,6 +322,13 @@ func Valuate(ctx context.Context, stocks []portfoliodb.Stock, prices map[string]
 			quoteCcy = price.Currency
 		}
 		holding, mismatch := HoldingCurrency(stockCcy, quoteCcy, base)
+		if !hasPrice || mismatch {
+			if c, ok := closes[h.symbol]; ok && c.Value > 0 {
+				if ccy, mm := HoldingCurrency(stockCcy, c.Currency, base); !mm {
+					price, hasPrice, holding, mismatch = c, true, ccy, false
+				}
+			}
+		}
 		if mismatch && hasPrice {
 			out.ListingMismatches = append(out.ListingMismatches, ListingMismatch{Symbol: h.symbol, HoldingCurrency: holding, QuoteCurrency: quoteCcy})
 		}
@@ -382,23 +398,31 @@ func valuateRaw(stocks []portfoliodb.Stock, prices map[string]Price, cash float6
 // carries its currency and minor-unit factor, applied by Valuate only when
 // converting.
 func (v SnapshotValuator) Prices(ctx context.Context, symbols []string, asOf time.Time, pricing SnapshotPricing) (map[string]Price, error) {
+	prices, _, err := v.prices(ctx, symbols, asOf, pricing)
+	return prices, err
+}
+
+// prices is Prices plus the closes alone (before quotes replace them), which
+// back a quote for another listing while converting.
+func (v SnapshotValuator) prices(ctx context.Context, symbols []string, asOf time.Time, pricing SnapshotPricing) (prices, closes map[string]Price, err error) {
 	day := StartOfDay(asOf)
 	normalized := UniqueSymbols(symbols)
-	resolved, err := v.closes(ctx, normalized, day)
+	closes, err = v.closes(ctx, normalized, day)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if pricing != PricingLive {
-		return resolved, nil
+		return closes, closes, nil
 	}
 	quotes, err := v.latestQuotes(ctx, normalized)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	resolved := maps.Clone(closes)
 	for _, q := range quotes {
 		resolved[q.symbol] = newPrice(q.price, q.currency)
 	}
-	return resolved, nil
+	return resolved, closes, nil
 }
 
 // CashBalance is cashBalance(userId:portfolioListId:on:): the same rule as

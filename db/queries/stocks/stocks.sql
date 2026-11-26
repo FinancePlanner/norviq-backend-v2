@@ -57,6 +57,11 @@ UPDATE stocks SET
 WHERE id = $1
 RETURNING *;
 
+-- name: SetStockCurrency :one
+-- The currency the user declared for a manually entered holding; NULL clears it.
+UPDATE stocks SET currency = $2 WHERE id = $1
+RETURNING *;
+
 -- name: SetStockShares :exec
 UPDATE stocks SET shares = $2, updated_at = $3 WHERE id = $1;
 

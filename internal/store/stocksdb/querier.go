@@ -43,6 +43,8 @@ type Querier interface {
 	// keeps it from blocking other requests' foreign key checks on the list.
 	LockPortfolioListForTrades(ctx context.Context, id uuid.UUID) error
 	NonPilotAccountIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	// The currency the user declared for a manually entered holding; NULL clears it.
+	SetStockCurrency(ctx context.Context, arg SetStockCurrencyParams) (Stock, error)
 	SetStockShares(ctx context.Context, arg SetStockSharesParams) error
 	StockBySymbol(ctx context.Context, arg StockBySymbolParams) ([]Stock, error)
 	StockInList(ctx context.Context, arg StockInListParams) ([]Stock, error)

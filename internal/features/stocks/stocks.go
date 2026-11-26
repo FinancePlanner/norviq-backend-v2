@@ -14,6 +14,8 @@ import (
 	"norviq-api/internal/features/activity"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/stocksdb"
 
@@ -37,6 +39,9 @@ type StockRequest struct {
 	Notes           *string `json:"notes"`
 	Category        string  `json:"category"`
 	PortfolioListID *string `json:"portfolioListId"`
+	// Currency is the optional currency the user declares for a manually
+	// entered holding. Omitted on update keeps the stored value; null clears it.
+	Currency jsonx.OptionalString `json:"currency,omitempty"`
 }
 
 // StockResponse is StockPlanShared.StockResponse (and StockListItem, which
@@ -51,6 +56,8 @@ type StockResponse struct {
 	Category        string  `json:"category"`
 	PortfolioListID *string `json:"portfolioListId,omitempty"`
 	CreatedAt       string  `json:"createdAt"`
+	// Currency is the raw code stored on the holding, null when unset.
+	Currency *string `json:"currency"`
 }
 
 type bulkStockRequest struct {
@@ -88,7 +95,37 @@ func stockResponse(s stocksdb.Stock) StockResponse {
 		Category:        string(s.Category),
 		PortfolioListID: &list,
 		CreatedAt:       portfolios.FormatISODateTime(s.CreatedAt),
+		Currency:        s.Currency,
 	}
+}
+
+// errInvalidCurrency is the 400 for a currency the valuation cannot read.
+func errInvalidCurrency() *httpx.Error { return httpx.BadRequest("Invalid currency code.") }
+
+// validateCurrency accepts a code fx.Normalize reads (so GBX, GBp, ZAc and ILA
+// are fine and are stored raw), written the way Normalize returns it: three
+// uppercase letters, or one of the minor-unit spellings. ISO 4217's "no
+// currency" code XXX is not a currency and is rejected.
+func validateCurrency(c jsonx.OptionalString) error {
+	if !c.Set || c.Value == nil {
+		return nil
+	}
+	code := *c.Value
+	iso, factor, ok := fx.Normalize(code)
+	if !ok || iso == "XXX" || (factor == 1 && code != iso) {
+		return errInvalidCurrency()
+	}
+	return nil
+}
+
+// setCurrency writes the declared currency onto the saved row. A null clears
+// it only when clearOnNull (an update); on create an omitted or null currency
+// leaves a merged row's value alone.
+func (h *handlers) setCurrency(ctx context.Context, stock stocksdb.Stock, c jsonx.OptionalString, clearOnNull bool) (stocksdb.Stock, error) {
+	if !c.Set || (c.Value == nil && !clearOnNull) {
+		return stock, nil
+	}
+	return stocksdb.New(h.db).SetStockCurrency(ctx, stocksdb.SetStockCurrencyParams{ID: stock.ID, Currency: c.Value})
 }
 
 // validateSymbol is StockServiceImpl.validateSymbol.
@@ -230,6 +267,9 @@ func (h *handlers) create(ctx context.Context, p StockRequest, userID uuid.UUID)
 	if err != nil {
 		return StockResponse{}, err
 	}
+	if err := validateCurrency(p.Currency); err != nil {
+		return StockResponse{}, err
+	}
 	listID, err := portfolios.ResolvePortfolioListID(ctx, h.db, p.PortfolioListID, userID, true)
 	if err != nil {
 		return StockResponse{}, err
@@ -252,6 +292,9 @@ func (h *handlers) create(ctx context.Context, p StockRequest, userID uuid.UUID)
 	}
 	stock, err := h.repoCreate(ctx, p, userID)
 	if err != nil {
+		return StockResponse{}, err
+	}
+	if stock, err = h.setCurrency(ctx, stock, p.Currency, false); err != nil {
 		return StockResponse{}, err
 	}
 	if err := h.syncHoldings(ctx, userID); err != nil {
@@ -412,6 +455,9 @@ func (h *handlers) bulkCreateOne(ctx context.Context, item StockRequest, userID 
 	if err != nil {
 		return stocksdb.Stock{}, err
 	}
+	if err := validateCurrency(item.Currency); err != nil {
+		return stocksdb.Stock{}, err
+	}
 	listID, err := h.resolveRequestedList(ctx, item.PortfolioListID, userID)
 	if err != nil {
 		return stocksdb.Stock{}, err
@@ -429,7 +475,11 @@ func (h *handlers) bulkCreateOne(ctx context.Context, item StockRequest, userID 
 			return stocksdb.Stock{}, err
 		}
 	}
-	return h.repoCreate(ctx, item, userID)
+	stock, err := h.repoCreate(ctx, item, userID)
+	if err != nil {
+		return stocksdb.Stock{}, err
+	}
+	return h.setCurrency(ctx, stock, item.Currency, false)
 }
 
 // localizedDescription is `error.localizedDescription` for the errors a
@@ -489,6 +539,9 @@ func (h *handlers) updateStock(c *echo.Context) error {
 	if _, err := validateSymbol(p.Symbol); err != nil {
 		return err
 	}
+	if err := validateCurrency(p.Currency); err != nil {
+		return err
+	}
 	// Both ends of an edit: the list the holding is in and the one it may move to.
 	current, err := h.findStock(ctx, h.db, id, userID)
 	if err != nil {
@@ -511,6 +564,11 @@ func (h *handlers) updateStock(c *echo.Context) error {
 	if stock == nil {
 		return errStockNotFound()
 	}
+	saved, err := h.setCurrency(ctx, *stock, p.Currency, true)
+	if err != nil {
+		return err
+	}
+	stock = &saved
 	// A move onto the same symbol in another list merges two rows into one;
 	// Vapor never re-synced the holdings count after it.
 	if err := h.syncHoldings(ctx, userID); err != nil {

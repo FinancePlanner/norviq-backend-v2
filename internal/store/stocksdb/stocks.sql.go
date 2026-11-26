@@ -828,6 +828,39 @@ func (q *Queries) NonPilotAccountIDs(ctx context.Context, userID uuid.UUID) ([]u
 	return items, nil
 }
 
+const setStockCurrency = `-- name: SetStockCurrency :one
+UPDATE stocks SET currency = $2 WHERE id = $1
+RETURNING id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency
+`
+
+type SetStockCurrencyParams struct {
+	ID       uuid.UUID
+	Currency *string
+}
+
+// The currency the user declared for a manually entered holding; NULL clears it.
+func (q *Queries) SetStockCurrency(ctx context.Context, arg SetStockCurrencyParams) (Stock, error) {
+	row := q.db.QueryRow(ctx, setStockCurrency, arg.ID, arg.Currency)
+	var i Stock
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Symbol,
+		&i.Shares,
+		&i.BuyPrice,
+		&i.BuyDate,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Category,
+		&i.SourceProvider,
+		&i.SourceAccountID,
+		&i.PortfolioListID,
+		&i.Currency,
+	)
+	return i, err
+}
+
 const setStockShares = `-- name: SetStockShares :exec
 UPDATE stocks SET shares = $2, updated_at = $3 WHERE id = $1
 `

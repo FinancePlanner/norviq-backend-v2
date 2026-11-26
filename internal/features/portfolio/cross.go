@@ -142,8 +142,12 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 }
 
 // convertCash is a list's cash (already floored per account, in from) in the
-// book's base; zero when the rate is missing, which the book records.
+// book's base; zero when the rate is missing, which the book records. No cash
+// looks nothing up, so it neither reports a missing rate nor a conversion.
 func convertCash(ctx context.Context, book *rateBook, from string, amount float64) (float64, error) {
+	if amount == 0 {
+		return 0, nil
+	}
 	r, ok, err := book.lookup(ctx, from)
 	if err != nil || !ok {
 		return 0, err

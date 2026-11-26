@@ -296,7 +296,8 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 	}
 	total := invested + math.Max(0, cash)
 	if cross {
-		total = v.TotalValue // the run's one total
+		// The run's own amounts, so investedValue + cashBalance = totalValue.
+		invested, total = v.HoldingsMarketValue, v.TotalValue
 	}
 
 	sectors := make([]sectorItem, 0, len(sectorOrder))

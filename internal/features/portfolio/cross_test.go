@@ -360,6 +360,33 @@ func TestValueAcrossNonRoundComponents(t *testing.T) {
 	if s := h.allSummary(t, user); s.TotalValue != cv.TotalValue {
 		t.Fatalf("summary totalValue %v, run %v", s.TotalValue, cv.TotalValue)
 	}
+	if s := h.allSector(t, user); s.TotalValue != cv.TotalValue || s.InvestedValue != inv || s.CashBalance != cash {
+		t.Fatalf("sector %+v, run %v", s, cv.Components)
+	}
+}
+
+// A list without cash looks no rate up for it: its base is neither reported
+// missing nor counted as a conversion.
+func TestValueAcrossNoCashNoCashLookup(t *testing.T) {
+	h := newHarness(t)
+	user := h.CreateUser("across-nocash@example.com")
+	h.displayCurrency(user, "EUR")
+	uk := h.listIn(user, "UK", "GBP", true)
+	h.stock(user, uk, "AAPL", 1, 90)
+	h.fxToday("USD", "1.25")
+	h.quoteSet(map[string]marketdata.QuoteResponse{"AAPL": {Symbol: "AAPL", Currency: "USD", CurrentPrice: 100}})
+	if cv := h.across(t, user, h.ecb()); len(cv.FxMissing) != 0 || cv.TotalValue != 80 {
+		t.Fatalf("GBP list: %v %+v", cv.FxMissing, cv.Components)
+	}
+
+	other := h.CreateUser("across-nocash-chf@example.com")
+	h.displayCurrency(other, "CHF")
+	us := h.list(other, "US", true)
+	h.stock(other, us, "NESN", 2, 40)
+	h.quoteSet(map[string]marketdata.QuoteResponse{"NESN": {Symbol: "NESN", Currency: "CHF", CurrentPrice: 50}})
+	if cv := h.across(t, other, h.ecb()); len(cv.FxMissing) != 0 || cv.TotalValue != 100 {
+		t.Fatalf("CHF display: %v %+v", cv.FxMissing, cv.Components)
+	}
 }
 
 // A display currency the ECB job has not fetched yet: CHF is reported

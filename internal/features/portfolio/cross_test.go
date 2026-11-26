@@ -45,6 +45,7 @@ type allSummary struct {
 	TotalValue   float64 `json:"totalValue"`
 	TotalCost    float64 `json:"totalCost"`
 	CashBalance  float64 `json:"cashBalance"`
+	RealizedPnl  float64 `json:"realizedPnl"`
 	Allocation   []struct {
 		Symbol       string   `json:"symbol"`
 		Value        float64  `json:"value"`
@@ -74,6 +75,7 @@ type allPnl struct {
 		Symbol        string   `json:"symbol"`
 		Currency      string   `json:"currency"`
 		BaseCurrency  string   `json:"baseCurrency"`
+		RealizedPnl   float64  `json:"realizedPnl"`
 		Shares        *float64 `json:"shares"`
 		MarketValue   *float64 `json:"marketValue"`
 		ValueInBase   *float64 `json:"valueInBase"`
@@ -505,5 +507,42 @@ func TestSectorExposureAllPortfoliosUsesDisplayCurrency(t *testing.T) {
 	s := h.allSector(t, f.user)
 	if s.BaseCurrency != "EUR" || s.TotalValue != 1160 || s.InvestedValue != 1000 || s.CashBalance != 160 {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// A symbol held in two currencies is two /pnl rows; its realized P&L is
+// reported once, on the first, so the rows sum to the summary's total.
+func TestPnlAllPortfoliosRealizedOncePerSymbol(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("cross-realized@example.com")
+	h.displayCurrency(user, "EUR")
+	a := h.list(user, "A", true)
+	b := h.list(user, "B", false)
+	h.stockCcy(user, a, "XOM", 2, 50, "USD")
+	h.stockCcy(user, b, "XOM", 3, 300, "DKK")
+	h.fxToday("USD", "1.25")
+	h.fxToday("DKK", "7.0")
+	h.quoteSet(map[string]marketdata.QuoteResponse{"XOM": {Symbol: "XOM", Currency: "USD", CurrentPrice: 60}})
+	xom := uuid.New()
+	h.exec(`INSERT INTO instruments (id, conid, symbol, exchange, currency, created_at) VALUES ($1, 'x1', 'XOM', 'NYSE', 'USD', now())`, xom)
+	acct := h.account(user, &a, "manual")
+	h.exec(`INSERT INTO transactions (id, account_id, instrument_id, type, quantity, price, currency, trade_date, realized_pnl, created_at)
+		VALUES ($1, $2, $3, 'sell', 1, 1, 'USD', '2026-03-01', 125, now())`, uuid.New(), acct, xom)
+
+	p := h.allPnl(t, user)
+	if len(p.Items) != 2 || p.Items[0].Symbol != "XOM" || p.Items[1].Symbol != "XOM" {
+		t.Fatalf("items %+v", p.Items)
+	}
+	carrying, sum := 0, 0.0
+	for _, it := range p.Items {
+		sum += it.RealizedPnl
+		if it.RealizedPnl != 0 {
+			carrying++
+		}
+	}
+	s := h.allSummary(t, user)
+	if carrying != 1 || s.RealizedPnl != 100 || sum != s.RealizedPnl {
+		t.Fatalf("realized on %d rows, sum %v, summary %v: %+v", carrying, sum, s.RealizedPnl, p.Items)
 	}
 }

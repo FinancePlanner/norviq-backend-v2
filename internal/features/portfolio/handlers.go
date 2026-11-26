@@ -606,7 +606,6 @@ func (h *handlers) pnl(c *echo.Context) error {
 			Symbol:               hd.Symbol,
 			Currency:             hd.Currency,
 			BaseCurrency:         filter.BaseCurrency,
-			RealizedPnl:          round2(realized.BySymbol[hd.Symbol]),
 			UnrealizedPnl:        round2(hd.UnrealizedPnl),
 			UnrealizedPnlInBase:  round2Ptr(hd.UnrealizedPnlInBase),
 			ValueInBase:          round2Ptr(hd.MarketValueInBase),
@@ -625,6 +624,16 @@ func (h *handlers) pnl(c *echo.Context) error {
 		items = append(items, item)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return lessInBase(items[i].ValueInBase, items[j].ValueInBase) })
+	// Realized P&L is per symbol: across portfolios a symbol held in two
+	// currencies is two rows, and only the first carries it, so the rows sum
+	// to the summary's realizedPnl. One row per symbol otherwise.
+	seen := map[string]bool{}
+	for i := range items {
+		if !seen[items[i].Symbol] {
+			seen[items[i].Symbol] = true
+			items[i].RealizedPnl = round2(realized.BySymbol[items[i].Symbol])
+		}
+	}
 	return httpx.OK(c, pnlResponse{BaseCurrency: filter.BaseCurrency, Items: items})
 }
 

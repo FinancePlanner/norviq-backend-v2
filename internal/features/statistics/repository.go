@@ -383,6 +383,8 @@ func (r *Repository) sectorGainsConverted(ctx context.Context, userID uuid.UUID,
 	}
 	out := sectorGains(convertedSnapshots(cv, nil, nil, time.Time{}), profiles, notesBySymbol, cv.BaseCurrency)
 	out.TotalMarketValue = cv.Investments()
+	currency := cv.BaseCurrency
+	out.Currency, out.FxMissing, out.Unpriced = &currency, cv.FxMissing, cv.Unpriced
 	return out, nil
 }
 

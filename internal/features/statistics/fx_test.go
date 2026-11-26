@@ -182,6 +182,21 @@ func TestOverviewFlagOffLiteral(t *testing.T) {
 	if n.DailyChange != nil || a.DailyChange != nil {
 		t.Fatalf("day change %v %v", n.DailyChange, a.DailyChange)
 	}
+	// ...and none on the wire: the JSON keys are as before.
+	for _, path := range []string{"/v1/statistics/overview", "/v1/statistics/stocks/sector-gains"} {
+		assertNoLabels(t, e.get(t, path, nil).Body)
+	}
+}
+
+// assertNoLabels fails when a statistics body carries any of the keys FX
+// valuation adds.
+func assertNoLabels(t *testing.T, body []byte) {
+	t.Helper()
+	for _, key := range []string{`"currency"`, `"fxMissing"`, `"unpriced"`, `"dailyChange"`} {
+		if strings.Contains(string(body), key) {
+			t.Fatalf("flag-off body carries %s: %s", key, body)
+		}
+	}
 }
 
 // With the flag on every amount is the cross-portfolio run's, in EUR: AAPL
@@ -223,14 +238,20 @@ func TestOverviewFlagOnConvertsTotals(t *testing.T) {
 	// The HTTP overview and sector gains read the same run.
 	var out statistics.StatisticsDTO
 	e.get(t, "/v1/statistics/overview", &out)
-	if out.ImportedStocks.TotalMarketValue != 1000 {
-		t.Fatalf("http overview %+v", out.ImportedStocks)
+	if out.ImportedStocks.TotalMarketValue != 1000 || out.Currency == nil || *out.Currency != "EUR" || out.FxMissing != nil || out.Unpriced != nil {
+		t.Fatalf("http overview %v %v %v %+v", out.Currency, out.FxMissing, out.Unpriced, out.ImportedStocks)
 	}
 	var gains statistics.SectorGainsResponse
 	e.get(t, "/v1/statistics/stocks/sector-gains", &gains)
 	if gains.BaseCurrency != "EUR" || gains.TotalMarketValue != 1000 || gains.TotalCostBasis != 905.71 || gains.TotalUnrealizedPnl != 94.29 ||
-		len(gains.Sectors) != 1 || gains.Sectors[0].MarketValue != 1000 {
+		len(gains.Sectors) != 1 || gains.Sectors[0].MarketValue != 1000 || gains.Currency == nil || *gains.Currency != "EUR" {
 		t.Fatalf("gains %+v", gains)
+	}
+	// A trimmed endpoint carries the labels too.
+	var alloc statistics.StatisticsDTO
+	e.get(t, "/v1/statistics/stocks/allocation", &alloc)
+	if alloc.Currency == nil || *alloc.Currency != "EUR" {
+		t.Fatalf("allocation currency %v", alloc.Currency)
 	}
 }
 
@@ -281,8 +302,13 @@ func TestOverviewFlagOnMissingRateLeftOut(t *testing.T) {
 	}
 	var gains statistics.SectorGainsResponse
 	e.get(t, "/v1/statistics/stocks/sector-gains", &gains)
-	if gains.TotalMarketValue != 1000 {
+	if gains.TotalMarketValue != 1000 || !slices.Equal(gains.FxMissing, []string{"SEK"}) {
 		t.Fatalf("gains %+v", gains)
+	}
+	var out statistics.StatisticsDTO
+	e.get(t, "/v1/statistics/overview", &out)
+	if !slices.Equal(out.FxMissing, []string{"SEK"}) || out.Currency == nil || *out.Currency != "EUR" {
+		t.Fatalf("http overview %v %v", out.Currency, out.FxMissing)
 	}
 }
 
@@ -302,6 +328,13 @@ func TestOverviewFlagOnUnpriced(t *testing.T) {
 	}
 	if m.Looklist.TotalIdeas != 0 {
 		t.Fatalf("looklist %+v", m.Looklist)
+	}
+	var out statistics.StatisticsDTO
+	e.get(t, "/v1/statistics/overview", &out)
+	var gains statistics.SectorGainsResponse
+	e.get(t, "/v1/statistics/stocks/sector-gains", &gains)
+	if !slices.Equal(out.Unpriced, []string{"IBM"}) || !slices.Equal(gains.Unpriced, []string{"IBM"}) {
+		t.Fatalf("http unpriced %v %v", out.Unpriced, gains.Unpriced)
 	}
 }
 

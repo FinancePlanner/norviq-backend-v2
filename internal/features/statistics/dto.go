@@ -15,6 +15,13 @@ type StatisticsDTO struct {
 	Watchlist      WatchlistStatisticsDTO      `json:"watchlist"`
 	Looklist       LooklistStatisticsDTO       `json:"looklist"`
 	Market         MarketStatisticsDTO         `json:"market"`
+	// While FX valuation is enabled: the display currency every amount is in,
+	// the currencies with no rate (their holdings left out) and the symbols
+	// left out unpriced. All absent while it is disabled; the lists also when
+	// empty.
+	Currency  *string  `json:"currency,omitempty"`
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 // ImportedStocksStatisticsDTO is StockPlanShared.ImportedStocksStatisticsDTO.
@@ -129,6 +136,11 @@ type SectorGainsResponse struct {
 	TotalCostBasis     float64          `json:"totalCostBasis"`
 	TotalUnrealizedPnl float64          `json:"totalUnrealizedPnl"`
 	Sectors            []SectorGainItem `json:"sectors"`
+	// As on StatisticsDTO: set only while FX valuation is enabled (Currency
+	// then equals BaseCurrency).
+	Currency  *string  `json:"currency,omitempty"`
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 // ViewModel is StatisticsViewModel: what the repository builds, before
@@ -219,6 +231,9 @@ func (m ViewModel) DTO() StatisticsDTO {
 			BenchmarkChangeYtd: m.Market.BenchmarkChangeYtd,
 			Heatmap:            nonNil(m.Market.Heatmap),
 		},
+		Currency:  m.Currency,
+		FxMissing: m.FxMissing,
+		Unpriced:  m.Unpriced,
 	}
 }
 

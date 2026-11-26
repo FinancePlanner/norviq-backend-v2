@@ -236,6 +236,22 @@ func (q *Queries) CountQuotesInRange(ctx context.Context, arg CountQuotesInRange
 	return count, err
 }
 
+const defaultActualPortfolioBase = `-- name: DefaultActualPortfolioBase :one
+SELECT base_currency FROM portfolio_lists
+WHERE user_id = $1 AND mode = 'actual' AND archived_at IS NULL
+ORDER BY is_default DESC, created_at ASC
+LIMIT 1
+`
+
+// The base currency of the user's default actual portfolio: the is_default
+// one, else the earliest created. Same set as ActualPortfolioListIDs.
+func (q *Queries) DefaultActualPortfolioBase(ctx context.Context, userID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, defaultActualPortfolioBase, userID)
+	var base_currency string
+	err := row.Scan(&base_currency)
+	return base_currency, err
+}
+
 const deletePortfolioList = `-- name: DeletePortfolioList :exec
 DELETE FROM portfolio_lists WHERE id = $1
 `
@@ -785,7 +801,7 @@ func (q *Queries) SnapshotExists(ctx context.Context, arg SnapshotExistsParams) 
 
 const snapshotsForUserLists = `-- name: SnapshotsForUserLists :many
 
-SELECT id, user_id, portfolio_list_id, captured_on, currency, market_value, cost_basis, cash_balance, position_count, source, priced_symbols, missing_symbols, created_at, fx_as_of, fx_missing FROM portfolio_value_snapshots
+SELECT id, user_id, portfolio_list_id, captured_on, currency, market_value, cost_basis, cash_balance, position_count, source, priced_symbols, missing_symbols, created_at, fx_as_of, fx_missing, fx_converted FROM portfolio_value_snapshots
 WHERE user_id = $1 AND portfolio_list_id = ANY($2::uuid[])
 ORDER BY captured_on ASC
 `
@@ -821,6 +837,7 @@ func (q *Queries) SnapshotsForUserLists(ctx context.Context, arg SnapshotsForUse
 			&i.CreatedAt,
 			&i.FxAsOf,
 			&i.FxMissing,
+			&i.FxConverted,
 		); err != nil {
 			return nil, err
 		}

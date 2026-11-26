@@ -25,6 +25,9 @@ type Querier interface {
 	// MARK: portfolio lists
 	CountPortfolioListsForUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountQuotesInRange(ctx context.Context, arg CountQuotesInRangeParams) (int64, error)
+	// The base currency of the user's default actual portfolio: the is_default
+	// one, else the earliest created. Same set as ActualPortfolioListIDs.
+	DefaultActualPortfolioBase(ctx context.Context, userID uuid.UUID) (string, error)
 	DeletePortfolioList(ctx context.Context, id uuid.UUID) error
 	DeleteStock(ctx context.Context, id uuid.UUID) error
 	DuplicateStockInList(ctx context.Context, arg DuplicateStockInListParams) ([]Stock, error)

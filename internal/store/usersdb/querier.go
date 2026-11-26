@@ -23,6 +23,9 @@ type Querier interface {
 	// legacy plaintext ones.
 	RewriteUserPII(ctx context.Context, arg RewriteUserPIIParams) error
 	SetUserAIConsent(ctx context.Context, arg SetUserAIConsentParams) error
+	// Writes only this column; it never triggers an ECB fetch (the daily job
+	// picks the code up through CurrenciesInUse).
+	SetUserDisplayCurrency(ctx context.Context, arg SetUserDisplayCurrencyParams) error
 	SetUserEmail(ctx context.Context, arg SetUserEmailParams) error
 	SetUserEmailVerifiedAt(ctx context.Context, arg SetUserEmailVerifiedAtParams) error
 	SetUserLoginState(ctx context.Context, arg SetUserLoginStateParams) error
@@ -37,6 +40,8 @@ type Querier interface {
 	// each other (a stale full-row write could revert a password reset).
 	UserByID(ctx context.Context, id uuid.UUID) (User, error)
 	UserByUsername(ctx context.Context, username *string) (User, error)
+	// NULL (or no row) means the user has not chosen one.
+	UserDisplayCurrency(ctx context.Context, id uuid.UUID) (*string, error)
 }
 
 var _ Querier = (*Queries)(nil)

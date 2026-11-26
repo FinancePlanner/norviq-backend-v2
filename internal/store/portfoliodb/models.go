@@ -119,6 +119,7 @@ type PortfolioValueSnapshot struct {
 	CreatedAt       time.Time
 	FxAsOf          *time.Time
 	FxMissing       []string
+	FxConverted     bool
 }
 
 type ResearchNote struct {

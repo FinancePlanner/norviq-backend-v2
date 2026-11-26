@@ -39,4 +39,5 @@ type User struct {
 	PasswordSetAt                        *time.Time
 	SessionsValidAfter                   *time.Time
 	AiDataConsentAt                      *time.Time
+	DisplayCurrency                      *string
 }

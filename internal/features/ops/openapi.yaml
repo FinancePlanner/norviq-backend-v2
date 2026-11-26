@@ -588,7 +588,8 @@ paths:
       tags: [Onboarding]
       summary: Record funnel position, finish the funnel, or dismiss the guided-start card
       description: >-
-        Only funnelStep, funnelCompleted (true only) and guidedStartDismissed are accepted.
+        Only funnelStep, funnelCompleted (true only), guidedStartDismissed and displayCurrency are accepted.
+        displayCurrency is an ECB-published currency or EUR; send null to clear it (see UserProfile).
         Guided-start progress is set by the server when the user performs the real action.
       security:
         - bearerAuth: []
@@ -12859,6 +12860,21 @@ components:
           maxLength: 30
           pattern: '^[a-zA-Z0-9_]{4,30}$'
           example: long_term_investor
+        displayCurrency:
+          type: string
+          nullable: true
+          description: >-
+            Request: the currency cross-portfolio totals are shown in, an ECB-published
+            reference-rate currency or EUR (uppercase). Omit to leave it unchanged, send null to clear
+            it, send an unsupported code for a 400. Response: the resolved currency (the user's choice,
+            else the default portfolio's base currency, else the Accept-Language region's currency,
+            else EUR). Setting it never fetches rates.
+          example: CHF
+        displayCurrencySource:
+          type: string
+          enum: [user, portfolio, locale, default]
+          readOnly: true
+          description: Response only. Where the resolved displayCurrency came from.
       required: [id, email]
     GetUserProfileRequest:
       type: object
@@ -13841,6 +13857,7 @@ components:
         funnelStep: { type: string, enum: [questionnaire, paywall, welcome, import, budget, done] }
         funnelCompleted: { type: boolean, enum: [true] }
         guidedStartDismissed: { type: boolean }
+        displayCurrency: { type: string, nullable: true, description: ECB-published currency or EUR; null clears it }
 
     BudgetPlanItemRequest:
       type: object

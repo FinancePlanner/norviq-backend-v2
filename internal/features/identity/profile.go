@@ -2,11 +2,17 @@ package identity
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
+	"time"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/users"
 	"norviq-api/internal/store/usersdb"
 
@@ -23,6 +29,55 @@ type userProfile struct {
 	AvatarURL       *string `json:"avatarURL,omitempty"`
 	BannerAvatarURL *string `json:"bannerAvatarURL,omitempty"`
 	Username        *string `json:"username,omitempty"`
+	// DisplayCurrency is the RESOLVED display currency and its source
+	// ("user", "portfolio", "locale", "default"). They are response-only: a
+	// client sets the choice through displayCurrencyPatch.
+	DisplayCurrency       *string `json:"displayCurrency,omitempty"`
+	DisplayCurrencySource *string `json:"displayCurrencySource,omitempty"`
+}
+
+// displayCurrencyPatch reads the optional displayCurrency of a profile update:
+// absent leaves it unchanged, null clears it, a code sets it.
+type displayCurrencyPatch struct {
+	UserProfile *struct {
+		DisplayCurrency jsonx.OptionalString `json:"displayCurrency"`
+	} `json:"userProfile"`
+}
+
+// validateDisplayCurrency accepts an unset patch, a clear, or an ECB-published
+// code (or EUR). It never calls ECB.
+func validateDisplayCurrency(dc jsonx.OptionalString) error {
+	if dc.Set && dc.Value != nil && !fx.Supported(*dc.Value) {
+		return httpx.BadRequest("Unsupported display currency: " + *dc.Value)
+	}
+	return nil
+}
+
+// setDisplayCurrency writes the patch (when set) on q.
+func setDisplayCurrency(ctx context.Context, q *usersdb.Queries, id uuid.UUID, dc jsonx.OptionalString, now time.Time) error {
+	if !dc.Set {
+		return nil
+	}
+	return q.SetUserDisplayCurrency(ctx, usersdb.SetUserDisplayCurrencyParams{ID: id, DisplayCurrency: dc.Value, UpdatedAt: &now})
+}
+
+// profileResponse is makeProfile plus the resolved display currency.
+func (s *service) profileResponse(c *echo.Context, u *users.User) (profileEnvelope, error) {
+	env := makeProfile(u)
+	code, source, err := portfolio.ResolveDisplayCurrency(c.Request().Context(), s.d.DB, u.ID, c.Request().Header.Get("Accept-Language"))
+	if err != nil {
+		return env, err
+	}
+	env.UserProfile.DisplayCurrency, env.UserProfile.DisplayCurrencySource = &code, &source
+	return env, nil
+}
+
+func (s *service) okProfile(c *echo.Context, u *users.User) error {
+	env, err := s.profileResponse(c, u)
+	if err != nil {
+		return err
+	}
+	return httpx.OK(c, env)
 }
 
 type profileEnvelope struct {
@@ -69,12 +124,15 @@ func (s *service) ensureUsernameFree(ctx context.Context, username *string, self
 
 // saveProfile is repo.save after a profile edit: the plain columns plus the
 // re-encrypted PII, in one transaction.
-func (s *service) saveProfile(ctx context.Context, u *users.User) error {
+func (s *service) saveProfile(ctx context.Context, u *users.User, dc jsonx.OptionalString) error {
 	return pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
 		now := s.now()
 		if err := s.users.Q(tx).SetUserProfile(ctx, usersdb.SetUserProfileParams{
 			ID: u.ID, Username: u.Username, AvatarUrl: u.AvatarUrl, BannerAvatarUrl: u.BannerAvatarUrl, UpdatedAt: &now,
 		}); err != nil {
+			return err
+		}
+		if err := setDisplayCurrency(ctx, s.users.Q(tx), u.ID, dc, now); err != nil {
 			return err
 		}
 		return s.users.RewritePII(ctx, tx, u, now)
@@ -102,7 +160,7 @@ func (s *service) writeProfile(c *echo.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	return httpx.OK(c, makeProfile(u))
+	return s.okProfile(c, u)
 }
 
 func (s *service) updateProfile(c *echo.Context) error {
@@ -115,8 +173,18 @@ func (s *service) updateProfile(c *echo.Context) error {
 
 func (s *service) update(c *echo.Context, userID uuid.UUID) error {
 	var p profileEnvelope
-	if err := httpx.Decode(c, &p); err != nil {
+	var dcp displayCurrencyPatch
+	raw, err := io.ReadAll(c.Request().Body)
+	if err != nil {
 		return err
+	}
+	for _, target := range []any{&p, &dcp} {
+		if err := apijson.Unmarshal(raw, target); err != nil {
+			if errors.Is(err, io.EOF) {
+				return httpx.BadRequest("Request body is empty.")
+			}
+			return httpx.BadRequest(err.Error())
+		}
 	}
 	if p.UserProfile == nil {
 		return keyNotFound("userProfile")
@@ -149,14 +217,21 @@ func (s *service) update(c *echo.Context, userID uuid.UUID) error {
 	if err := s.ensureUsernameFree(ctx, username, u.ID); err != nil {
 		return err
 	}
+	var dc jsonx.OptionalString
+	if dcp.UserProfile != nil {
+		dc = dcp.UserProfile.DisplayCurrency
+	}
+	if err := validateDisplayCurrency(dc); err != nil {
+		return err
+	}
 	u.Username = username
 	u.Bio = normalizeOptional(p.UserProfile.Bio)
 	u.AvatarUrl = p.UserProfile.AvatarURL
 	u.BannerAvatarUrl = p.UserProfile.BannerAvatarURL
-	if err := s.saveProfile(ctx, u); err != nil {
+	if err := s.saveProfile(ctx, u, dc); err != nil {
 		return err
 	}
-	return httpx.OK(c, makeProfile(u))
+	return s.okProfile(c, u)
 }
 
 func (s *service) updateUsername(c *echo.Context) error {
@@ -186,10 +261,10 @@ func (s *service) updateUsername(c *echo.Context) error {
 		return err
 	}
 	u.Username = username
-	if err := s.saveProfile(ctx, u); err != nil {
+	if err := s.saveProfile(ctx, u, jsonx.OptionalString{}); err != nil {
 		return err
 	}
-	return httpx.OK(c, makeProfile(u))
+	return s.okProfile(c, u)
 }
 
 // sparedSession is UserProfileService.callerSession.
@@ -272,7 +347,7 @@ func (s *service) updateEmail(c *echo.Context) error {
 		return err
 	}
 	u.Email, u.EmailVerifiedAt = email, nil
-	return httpx.OK(c, makeProfile(u))
+	return s.okProfile(c, u)
 }
 
 func (s *service) updatePassword(c *echo.Context) error {

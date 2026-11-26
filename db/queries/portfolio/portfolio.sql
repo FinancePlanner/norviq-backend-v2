@@ -179,3 +179,11 @@ WHERE user_id = sqlc.arg(user_id)
     portfolio_list_id = sqlc.arg(list_id)::uuid
     OR (portfolio_list_id IS NULL AND sqlc.arg(is_default_target)::boolean)
   );
+
+-- name: DefaultActualPortfolioBase :one
+-- The base currency of the user's default actual portfolio: the is_default
+-- one, else the earliest created. Same set as ActualPortfolioListIDs.
+SELECT base_currency FROM portfolio_lists
+WHERE user_id = $1 AND mode = 'actual' AND archived_at IS NULL
+ORDER BY is_default DESC, created_at ASC
+LIMIT 1;

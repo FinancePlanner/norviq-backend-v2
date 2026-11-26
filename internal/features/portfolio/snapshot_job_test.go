@@ -519,7 +519,8 @@ func TestTickLogsListingMismatch(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, log)
 		}
 	}
-	if r := h.fxSnapshot(user); r.market != 0 || r.nMiss != 1 || r.cost != 100 {
+	// Left out whole: its cost is not in cost_basis either.
+	if r := h.fxSnapshot(user); r.market != 0 || r.nMiss != 1 || r.cost != 0 {
 		t.Fatalf("%+v", r)
 	}
 }

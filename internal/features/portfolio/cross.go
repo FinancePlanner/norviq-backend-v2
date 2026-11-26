@@ -32,8 +32,8 @@ type Component struct {
 
 // CrossValuation is the user's actual portfolios valued in their display
 // currency (BaseCurrency). TotalValue is computed once, as the sum of the
-// rounded Components; every cross-portfolio total reads it rather than
-// re-summing.
+// rounded Components (itself rounded, so it is an exact cent amount); every
+// cross-portfolio total reads it rather than re-summing.
 type CrossValuation struct {
 	Valuation
 	DisplayCurrencySource string
@@ -54,14 +54,15 @@ func (c CrossValuation) Investments() float64 {
 }
 
 // ValueAcross values the user's actual portfolios (the all-portfolios set)
-// into their display currency in one run. Each list is valued with its own
-// base as the fallback currency (an unpriced holding with no stored currency
-// counts at cost in it, and its cash is in it) and every amount converts once,
-// straight into the display currency, through one rate book shared by all
-// lists. Each list's cash is floored per account before conversion, as
-// TotalCashBalance always has; a list whose base has no rate leaves its cash
-// out and lists the base in FxMissing. The same symbol in the same currency
-// across lists is one holding.
+// into their display currency in one run. Each list is valued on its own (its
+// base is the fallback currency, and its cash is in it), so each lot is priced
+// by its own quote-else-close rule, and every amount converts once, straight
+// into the display currency, through one rate book shared by all lists. Each
+// list's cash is floored per account before conversion, as TotalCashBalance
+// always has; a list whose base has no rate leaves its cash out and lists the
+// base in FxMissing. The same symbol in the same currency across lists is one
+// holding; a lot left out unpriced is not merged, and its symbol is in
+// Unpriced (once, sorted) when any lot of it was left out.
 //
 // With rates not converting (the flag is off) the amounts are the raw sums,
 // with empty Fx and FxMissing.
@@ -92,6 +93,7 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 	book := newRateBook(rates, display, asOf)
 	var holdings []HoldingValuation
 	merged := map[string]int{} // symbol + currency → index in holdings
+	unpriced := map[string]bool{}
 	cash := 0.0
 	for _, id := range ids {
 		list, err := core.GetPortfolioList(ctx, id)
@@ -107,6 +109,9 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 			return CrossValuation{}, err
 		}
 		cash += v.CashBalance
+		for _, sym := range v.Unpriced {
+			unpriced[sym] = true
+		}
 		for j := range v.Holdings {
 			h := &v.Holdings[j]
 			key := h.Symbol + "\x00" + h.Currency
@@ -132,7 +137,12 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 	cashComp := Component{Kind: ComponentCash, Value: round2(math.Max(0, cash)), Currency: display}
 	v := summed(holdings, cashComp.Value, asOf, book)
 	investments.Value = round2(v.HoldingsMarketValue)
-	v.TotalValue = investments.Value + cashComp.Value
+	// Rounded again: the sum of two cent amounts can carry float residue.
+	v.TotalValue = round2(investments.Value + cashComp.Value)
+	for sym := range unpriced {
+		v.Unpriced = append(v.Unpriced, sym)
+	}
+	sort.Strings(v.Unpriced)
 	v.DayChangePercent = nil
 	if prev := v.TotalValue - v.DayChange; prev > 0 {
 		p := (v.DayChange / prev) * 100
@@ -175,9 +185,13 @@ func (b *rateBook) noteMissingTarget(ctx context.Context) error {
 }
 
 // mergeHolding adds h, the same symbol in the same currency from another
-// list, into into. Both share the quote and the rate, so the per-share and
-// quote fields stay as they are; amounts add up.
+// list, into into. Amounts add up. Both share the rate; the price fields
+// (current price, live-quote flag, day-change percent) come from a
+// live-quoted lot when either is one, else they stay as they are.
 func mergeHolding(into, h *HoldingValuation) {
+	if !into.HasLiveQuote && h.HasLiveQuote {
+		into.CurrentPrice, into.HasLiveQuote, into.DayChangePercent = h.CurrentPrice, true, h.DayChangePercent
+	}
 	into.Shares += h.Shares
 	into.CostBasis += h.CostBasis
 	into.MarketValue += h.MarketValue

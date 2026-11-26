@@ -86,6 +86,9 @@ type summaryResponse struct {
 	AsOf                 *string          `json:"asOf,omitempty"`
 	Fx                   Provenance       `json:"fx"`
 	FxMissing            []string         `json:"fxMissing,omitempty"`
+	// Unpriced is the holdings left out for want of a quote or stored close
+	// (FX valuation enabled only); omitted when empty.
+	Unpriced []string `json:"unpriced,omitempty"`
 }
 
 type dividendProjectedItem struct {
@@ -432,6 +435,7 @@ func (h *handlers) summary(c *echo.Context) error {
 		AsOf:                 ptr(portfolios.FormatDateOnly(v.AsOf)),
 		Fx:                   mergeProvenance(v.Fx, realized.Fx),
 		FxMissing:            unionSorted(v.FxMissing, realized.FxMissing),
+		Unpriced:             v.Unpriced,
 	})
 }
 

@@ -17846,6 +17846,18 @@ components:
             Currencies with no FX rate (sorted, unique). Their holdings and
             realized sales are left out of the base-currency totals; a missing
             rate is never treated as 1:1. Omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols left out of every total (value, cost, P&L, day change) and
+            of `allocation` because they have neither a live quote nor a stored
+            close (sorted, unique). While FX valuation is enabled a holding with
+            no live quote is valued at its latest stored close, at most 31 days
+            old and in its own currency, and otherwise listed here. Omitted when
+            empty, and always omitted while FX valuation is disabled (a holding
+            with no quote then counts at its buy price, as before).
       description: >-
         totalValue, totalCost, unrealizedPnl, realizedPnl and cashBalance are in
         `baseCurrency`, summed over the holdings that have an FX rate. For one

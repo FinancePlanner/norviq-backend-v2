@@ -47,7 +47,7 @@ func (Feature) Name() string { return "planning" }
 func (f Feature) newHandler(d *server.Deps, quotes portfolio.QuoteSource) *handler {
 	h := &handler{
 		db: d.DB, q: planningdb.New(d.DB), logger: d.Logger, now: f.Now,
-		valuation: portfolio.ValuationService{Quotes: quotes, Logger: d.Logger},
+		valuation: portfolio.ValuationService{Quotes: quotes, Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
 	}
 	if h.now == nil {
 		h.now = time.Now

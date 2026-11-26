@@ -200,7 +200,7 @@ func (h *harness) listIn(user uuid.UUID, name, base string, isDefault bool) uuid
 
 func (h *harness) across(t *testing.T, user uuid.UUID, rates fx.Rates) portfolio.CrossValuation {
 	t.Helper()
-	svc := portfolio.ValuationService{Quotes: h.quotes}
+	svc := portfolio.ValuationService{Quotes: h.quotes, Closes: portfolio.SnapshotValuator{DB: h.Deps.DB}}
 	cv, err := svc.ValueAcross(context.Background(), h.Deps.DB, user, "", rates, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -290,14 +290,16 @@ func TestValueAcrossMissingCashRate(t *testing.T) {
 	}
 }
 
-// Unpriced, no stored currency: Plan A's R25a counts it at buy price in the
-// list's base (CHF), which then converts to the display currency.
+// No quote, no stored currency, in a CHF list: valued at its stored CHF close,
+// converted to the display currency. With no close either it is left out and
+// listed in unpriced (no buy-price fallback while converting).
 func TestValueAcrossFallbackIsListBase(t *testing.T) {
 	h := newHarness(t)
 	user := h.CreateUser("across-chf@example.com")
 	h.displayCurrency(user, "EUR")
 	list := h.listIn(user, "CH", "CHF", true)
-	h.stock(user, list, "XYZ", 5, 100)
+	h.stock(user, list, "XYZ", 5, 90)
+	h.closeAt("XYZ", previousWeekday(time.Now()), 100, "CHF")
 	h.fxToday("CHF", "0.95")
 	h.quoteSet(map[string]marketdata.QuoteResponse{})
 	cv := h.across(t, user, h.ecb())
@@ -305,8 +307,17 @@ func TestValueAcrossFallbackIsListBase(t *testing.T) {
 	if x == nil || x.Currency != "CHF" || x.MarketValue != 500 || x.MarketValueInBase == nil || !near2(*x.MarketValueInBase, 526.32) {
 		t.Fatalf("xyz %+v", x)
 	}
-	if component(t, cv, "investments").Value != 526.32 || cv.TotalValue != 526.32 {
-		t.Fatalf("%+v", cv.Components)
+	if component(t, cv, "investments").Value != 526.32 || cv.TotalValue != 526.32 || len(cv.Unpriced) != 0 {
+		t.Fatalf("%+v unpriced %v", cv.Components, cv.Unpriced)
+	}
+
+	other := h.CreateUser("across-chf-noclose@example.com")
+	h.displayCurrency(other, "EUR")
+	bare := h.listIn(other, "CH", "CHF", false) // display currency is set: default irrelevant
+	h.stock(other, bare, "XYZN", 5, 100)
+	cv = h.across(t, other, h.ecb())
+	if holding(cv, "XYZN") != nil || !slices.Equal(cv.Unpriced, []string{"XYZN"}) || cv.TotalValue != 0 || cv.TotalCost != 0 {
+		t.Fatalf("no close: %+v unpriced %v", cv.Holdings, cv.Unpriced)
 	}
 }
 
@@ -364,6 +375,24 @@ func TestValueAcrossNonRoundComponents(t *testing.T) {
 	}
 	if s := h.allSector(t, user); s.TotalValue != cv.TotalValue || s.InvestedValue != inv || s.CashBalance != cash {
 		t.Fatalf("sector %+v, run %v", s, cv.Components)
+	}
+
+	// 0.07 + 0.52 leaves float residue (0.5900000000000001); the total is
+	// rounded once more, so it is exactly 0.59 and still the components' sum
+	// to the cent.
+	residue := h.CreateUser("across-residue@example.com")
+	h.displayCurrency(residue, "USD")
+	rl := h.list(residue, "Main", true)
+	h.stock(residue, rl, "PENNY", 1, 0.05)
+	h.cash(residue, rl, 0.52)
+	h.quoteSet(map[string]marketdata.QuoteResponse{"PENNY": {Symbol: "PENNY", Currency: "USD", CurrentPrice: 0.07}})
+	cv = h.across(t, residue, h.ecb())
+	inv, cash = component(t, cv, "investments").Value, component(t, cv, "cash").Value
+	if inv != 0.07 || cash != 0.52 || cv.TotalValue != 0.59 || cents(inv+cash) != cv.TotalValue {
+		t.Fatalf("residue: %v + %v = %v", inv, cash, cv.TotalValue)
+	}
+	if s := h.allSummary(t, residue); s.TotalValue != 0.59 {
+		t.Fatalf("residue summary totalValue %v", s.TotalValue)
 	}
 }
 
@@ -524,6 +553,8 @@ func TestPnlAllPortfoliosRealizedOncePerSymbol(t *testing.T) {
 	h.fxToday("USD", "1.25")
 	h.fxToday("DKK", "7.0")
 	h.quoteSet(map[string]marketdata.QuoteResponse{"XOM": {Symbol: "XOM", Currency: "USD", CurrentPrice: 60}})
+	// The DKK lot's quote is another listing's; its DKK close prices it.
+	h.closeAt("XOM", previousWeekday(time.Now()), 300, "DKK")
 	xom := uuid.New()
 	h.exec(`INSERT INTO instruments (id, conid, symbol, exchange, currency, created_at) VALUES ($1, 'x1', 'XOM', 'NYSE', 'USD', now())`, xom)
 	acct := h.account(user, &a, "manual")

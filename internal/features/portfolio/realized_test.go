@@ -29,6 +29,8 @@ func TestRealizedPnlFromDisposalsAndSellsFlagOn(t *testing.T) {
 	main := h.list(user, "Main", true)
 	other := h.list(user, "Other", false)
 	h.stock(user, main, "AAPL", 4, 100)
+	// Priced, so the /pnl row exists: an unpriced holding is left out.
+	h.quoteSet(map[string]marketdata.QuoteResponse{"AAPL": {Symbol: "AAPL", Currency: "USD", CurrentPrice: 100}})
 
 	aapl, sap := uuid.New(), uuid.New()
 	h.exec(`INSERT INTO instruments (id, conid, symbol, exchange, currency, created_at) VALUES ($1, 'r1', 'AAPL', 'NASDAQ', 'USD', now())`, aapl)

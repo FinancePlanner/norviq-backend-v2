@@ -47,7 +47,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		d:         d,
 		q:         sharingdb.New(d.DB),
 		filters:   portfolio.FilterResolver{Access: portfolios.NewAccess(d.DB)},
-		valuation: portfolio.ValuationService{Quotes: quotes, Logger: d.Logger},
+		valuation: portfolio.ValuationService{Quotes: quotes, Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
 	}
 	// Unauthenticated, so the limiter keys by peer address: a pod-wide
 	// ceiling on quote fan-out.

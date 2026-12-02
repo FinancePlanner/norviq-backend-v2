@@ -1,5 +1,10 @@
 package export
 
+import (
+	"strconv"
+	"strings"
+)
+
 // Doc is everything a layout needs to draw one brief: every string already
 // localized and formatted, so the exports agree with the web page. It is
 // built by marketbrief.BuildDoc; this package must not import marketbrief.
@@ -24,6 +29,9 @@ type Doc struct {
 	MarketNotes []string
 	// Sources are cited hosts, de-duplicated, in item order.
 	Sources []string
+	// SourceList is every source the edition cites, in full. When set it is
+	// drawn instead of Sources; nil for an edition that stored none.
+	SourceList []DocSource
 	// Provenance is the one-line credit, e.g.
 	// "Market data: Yahoo Finance · Published 22:33 Lisbon · MI-2026-11-20-C r1".
 	Provenance string
@@ -91,3 +99,37 @@ type Story struct {
 // Row is one cross-asset line. Section is "Rates", "Currencies",
 // "Commodities", "Volatility", "Crypto" or "Asia", localized.
 type Row struct{ Section, Name, Level, Change, Dir string }
+
+// DocSource is one cited source, ready to draw.
+type DocSource struct {
+	Title     string // drawable-rune filtered, capped at 140 runes with "…"; "" when none
+	Publisher string
+	Date      string // localized date, or ""
+	Model     bool   // via "model": drawn with the "unverified" label
+}
+
+// SourceLine is entry n of the source list: "n. Title — Publisher · Date",
+// leaving out empty parts and their separators, and ending in the
+// "unverified" label for a source the model cited unchecked.
+func SourceLine(lang string, n int, s DocSource) string {
+	var b strings.Builder
+	b.WriteString(strconv.Itoa(n) + ". ")
+	if s.Title != "" {
+		b.WriteString(s.Title)
+		if s.Publisher != "" {
+			b.WriteString(" \u2014 " + s.Publisher)
+		}
+	} else {
+		b.WriteString(s.Publisher)
+	}
+	if s.Date != "" {
+		if s.Title != "" || s.Publisher != "" {
+			b.WriteString(" \u00b7 ")
+		}
+		b.WriteString(s.Date)
+	}
+	if s.Model {
+		b.WriteString(" (" + reportStringsFor(lang).unverified + ")")
+	}
+	return b.String()
+}

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"norviq-api/internal/features/marketbrief/export"
 )
@@ -981,5 +982,111 @@ func TestDocMissingNamesEveryCatalogSymbol(t *testing.T) {
 		if docMissingName(in.Symbol, docStringsFor(LanguageEn)) == in.Symbol {
 			t.Errorf("%s has no name", in.Symbol)
 		}
+	}
+}
+
+func sourceEdition() *Edition {
+	e := docEdition()
+	e.Sources = []EditionSource{
+		{URL: "https://reuters.com/a", Title: "Stocks rally", Publisher: "reuters.com", PageAge: "2026-12-01T10:00:00Z", Via: SourceViaWebSearch},
+		{URL: "https://ft.com/b", Title: "Oil slips", Publisher: "ft.com", PageAge: "3 days ago", Via: SourceViaWebSearch},
+		{URL: "https://reuters.com/c", Title: "Fed minutes", Publisher: "Reuters", PublishedAt: "2026-12-02T07:10:00Z", Via: SourceViaHeadline},
+		{URL: "https://example.com/d", Publisher: "example.com", Via: SourceViaModel},
+	}
+	return e
+}
+
+// The dates follow the export's own long-date formatter, in the edition
+// timezone: "1 December 2026", not the brief's "1 Dec 2026".
+func TestDocSourceList(t *testing.T) {
+	want := map[string][]string{
+		LanguageEn: {
+			"1. Stocks rally \u2014 reuters.com \u00b7 1 December 2026",
+			"2. Oil slips \u2014 ft.com",
+			"3. Fed minutes \u2014 Reuters \u00b7 2 December 2026",
+			"4. example.com (unverified)",
+		},
+		LanguagePtPT: {
+			"1. Stocks rally \u2014 reuters.com \u00b7 1 de dezembro de 2026",
+			"2. Oil slips \u2014 ft.com",
+			"3. Fed minutes \u2014 Reuters \u00b7 2 de dezembro de 2026",
+			"4. example.com (n\u00e3o verificada)",
+		},
+	}
+	for lang, lines := range want {
+		d := BuildDoc(docBrief(lang), sourceEdition(), "")
+		if len(d.SourceList) != 4 {
+			t.Fatalf("%s: %d sources, want 4", lang, len(d.SourceList))
+		}
+		for i, s := range d.SourceList {
+			if got := export.SourceLine(lang, i+1, s); got != lines[i] {
+				t.Errorf("%s line %d = %q, want %q", lang, i+1, got, lines[i])
+			}
+		}
+	}
+	// An edition without sources is exactly what it was.
+	plain := BuildDoc(docBrief("en"), docEdition(), "")
+	if plain.SourceList != nil {
+		t.Errorf("SourceList = %+v, want nil", plain.SourceList)
+	}
+	if !reflect.DeepEqual(plain.Sources, docSources(docBrief("en").Items)) {
+		t.Errorf("Sources = %q", plain.Sources)
+	}
+}
+
+func TestDocSourceListSanitizesTitles(t *testing.T) {
+	title := "A\x00B\nC \U0001F600 " + strings.Repeat("word ", 150)
+	e := docEdition()
+	e.Sources = []EditionSource{{URL: "https://a.com/x", Title: title, Publisher: "a.com", Via: SourceViaWebSearch}}
+	d := BuildDoc(docBrief("en"), e, "")
+	if len(d.SourceList) != 1 {
+		t.Fatalf("%d sources", len(d.SourceList))
+	}
+	got := d.SourceList[0].Title
+	if n := utf8.RuneCountInString(got); n > 140 || !strings.HasSuffix(got, "\u2026") {
+		t.Errorf("title has %d runes, ends %q", n, got[max(0, len(got)-6):])
+	}
+	if drawable(got) != got || strings.ContainsAny(got, "\x00\n\U0001F600") {
+		t.Errorf("title %q has undrawable runes", got)
+	}
+}
+
+// A full Close with cited sources renders the list, twice the same, and
+// differently from the same edition without them. MARKET_BRIEF_EXPORT_OUT=<dir>
+// writes the PDFs for a look.
+func TestExportSourceListRenders(t *testing.T) {
+	out := os.Getenv("MARKET_BRIEF_EXPORT_OUT")
+	for _, lang := range []string{LanguageEn, LanguagePtPT} {
+		t.Run(lang, func(t *testing.T) {
+			e := crossAssetEdition()
+			e.Sources = sourceEdition().Sources
+			for i := 0; i < 8; i++ {
+				e.Sources = append(e.Sources, EditionSource{
+					URL: "https://example.org/p", Title: strings.Repeat("A long cited headline that wraps ", 3),
+					Publisher: "example.org", PublishedAt: "2026-11-20T09:00:00Z", Via: SourceViaHeadline,
+				})
+			}
+			d := BuildDoc(docBrief(lang), e, "https://www.norviq.org")
+			b, _, err := export.Render(export.FormatPDF, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, _, err := export.Render(export.FormatPDF, d); err != nil || !bytes.Equal(b, again) {
+				t.Errorf("two renders differ (err %v)", err)
+			}
+			bare := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
+			if plain, _, err := export.Render(export.FormatPDF, bare); err != nil || bytes.Equal(b, plain) {
+				t.Errorf("the list changes nothing (err %v)", err)
+			}
+			if out == "" {
+				return
+			}
+			if err := os.MkdirAll(out, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(out, "s5-close-report-"+lang+".pdf"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

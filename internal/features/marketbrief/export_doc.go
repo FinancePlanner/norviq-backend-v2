@@ -95,6 +95,7 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 		Degraded:    r.Degraded,
 	}
 	if e != nil {
+		doc.SourceList = docSourceList(e, lang)
 		doc.Chart = docChart(e, open, lang, str)
 		doc.CrossAsset = docCrossAsset(e, lang, str)
 		doc.MarketNotes = docMarketNotes(e, str)
@@ -851,4 +852,49 @@ func docSources(items []Item) []string {
 		}
 	}
 	return out
+}
+
+const sourceTitleRunes = 140
+
+// docSourceList is every source the edition cites, drawable and capped; nil
+// when the edition stored none, so the host line stays as it was.
+func docSourceList(e *Edition, lang string) []export.DocSource {
+	if len(e.Sources) == 0 {
+		return nil
+	}
+	loc := lisbon
+	if l, err := time.LoadLocation(e.Timezone); err == nil && e.Timezone != "" {
+		loc = l
+	}
+	out := make([]export.DocSource, 0, len(e.Sources))
+	for _, s := range e.Sources {
+		title := drawable(s.Title)
+		if r := []rune(title); len(r) > sourceTitleRunes {
+			title = strings.TrimSpace(string(r[:sourceTitleRunes-1])) + "\u2026"
+		}
+		d := export.DocSource{Title: title, Publisher: drawable(s.Publisher), Model: s.Via == SourceViaModel}
+		switch s.Via {
+		case SourceViaHeadline:
+			d.Date = sourceDate(s.PublishedAt, false, loc, lang)
+		case SourceViaWebSearch:
+			d.Date = sourceDate(s.PageAge, true, loc, lang)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// sourceDate is the long date of a timestamp in the edition timezone, or ""
+// when it is unreadable. A page age is opaque ("3 days ago"): only one that
+// starts with yyyy-mm-dd counts.
+func sourceDate(raw string, opaque bool, loc *time.Location, lang string) string {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return formatLongDate(t.In(loc).Format("2006-01-02"), lang)
+	}
+	if opaque && len(raw) >= 10 {
+		if _, err := time.Parse("2006-01-02", raw[:10]); err == nil {
+			return formatLongDate(raw[:10], lang)
+		}
+	}
+	return ""
 }

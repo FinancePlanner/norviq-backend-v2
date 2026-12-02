@@ -1076,3 +1076,75 @@ func TestReportDrawsMarketNotes(t *testing.T) {
 		t.Error("the note is not drawn in the methodology")
 	}
 }
+
+func TestReportDrawsSourceList(t *testing.T) {
+	for _, lang := range []string{"en", "pt-PT"} {
+		t.Run(lang, func(t *testing.T) {
+			d := richReportDoc(lang)
+			d.SourceList = nil
+			for k := 1; k <= 12; k++ {
+				tag := fmt.Sprintf("src%02d", k)
+				d.SourceList = append(d.SourceList, DocSource{
+					Title:     tag + " " + strings.Repeat("headline words ", 8),
+					Publisher: "pub" + tag + ".com",
+					Date:      "1 December 2026",
+					Model:     k == 12,
+				})
+			}
+			rec, pages := recordReport(d)
+			if want := ReportPages(d); pages != want {
+				t.Fatalf("DrawReport pages %d, ReportPages %d", pages, want)
+			}
+			ops := textRuns(rec)
+			page := map[string]int{}
+			for k := 1; k <= 12; k++ {
+				tag := fmt.Sprintf("src%02d", k)
+				for _, op := range ops {
+					if strings.Contains(op.Text, tag+" ") && op.Page != 0 {
+						page[tag] = op.Page
+					}
+					if strings.Contains(op.Text, "pub"+tag+".com") {
+						goto found
+					}
+				}
+				t.Errorf("entry %d is not drawn", k)
+			found:
+			}
+			for _, op := range ops {
+				if strings.Contains(op.Text, "headline words") && strings.Contains(op.Text, "src05") && !strings.HasPrefix(op.Text, "5. ") {
+					t.Errorf("entry 5 line %q is not numbered", op.Text)
+				}
+			}
+			label, ok := methodologyHeading(rec, reportStringsFor(lang).citedSources)
+			if !ok {
+				t.Fatal("no Cited sources label")
+			}
+			first := -1
+			for _, op := range ops {
+				if strings.HasPrefix(op.Text, "1. src01") {
+					first = op.Page
+				}
+			}
+			if first != label.Page {
+				t.Errorf("label on page %d, entry 1 on page %d", label.Page, first)
+			}
+			if lang == "pt-PT" && !shownContains(textStrings(ops), "n\u00e3o verificada") {
+				t.Error("no pt-PT unverified label")
+			}
+			// the host line is not also drawn
+			for _, op := range ops {
+				if strings.Contains(op.Text, "  \u00b7  ") && strings.Contains(op.Text, "bloomberg.com") {
+					t.Errorf("host line drawn: %q", op.Text)
+				}
+			}
+		})
+	}
+}
+
+func textStrings(ops []Op) []string {
+	out := make([]string, len(ops))
+	for i, o := range ops {
+		out[i] = o.Text
+	}
+	return out
+}

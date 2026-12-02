@@ -84,14 +84,15 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		symbols = append(symbols, in.Symbol)
 	}
 	fetched := g.Quotes.Quotes(ctx, symbols, at)
-	if g.Logger == nil {
-		g.Logger = slog.New(slog.DiscardHandler)
+	logger := g.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
-	g.Logger.Info("market_brief_quotes_fetched", "slot", due.Slot, "requested", len(symbols), "received", len(fetched))
+	logger.Info("market_brief_quotes_fetched", "slot", due.Slot, "requested", len(symbols), "received", len(fetched))
 	quotes, dropped := currentQuotes(fetched, due)
 	sessions := sessionsFor(due.Slot, due.TradingDate)
 	for _, market := range calendarExpiring(due.TradingDate) {
-		g.Logger.Warn("market_brief_calendar_expiring", "market", market, "date", due.TradingDate)
+		logger.Warn("market_brief_calendar_expiring", "market", market, "date", due.TradingDate)
 	}
 	facts := buildFacts(due.Slot, due.TradingDate, quotes, g.headlines(ctx), g.calendar(ctx, due.TradingDate), sessions, at)
 	series := g.series(ctx, due, at, quotes)
@@ -131,7 +132,7 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		if err == nil {
 			return brief, nil
 		}
-		g.Logger.Warn("market_brief_web_attempt_failed", "slot", due.Slot, "model", web.model, "error", err.Error())
+		logger.Warn("market_brief_web_attempt_failed", "slot", due.Slot, "model", web.model, "error", err.Error())
 	}
 	allowed := map[string]bool{}
 	for _, h := range facts.Headlines {

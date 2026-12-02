@@ -118,8 +118,9 @@ func TestInstrumentMarketMapping(t *testing.T) {
 		"^N225": {"jpx", ""}, "^HSI": {"hkex", ""},
 		"NQ=F": {"", "nyse"}, "ES=F": {"", "nyse"},
 		"^STOXX50E": {"", ""}, "BZ=F": {"", ""},
-		// No calendar is sourced for these; a closed-market claim would be invented.
-		"^KS11": {"", ""}, "000300.SS": {"", ""}, "^TWII": {"", ""}, "^FVX": {"", ""},
+		// No calendar is sourced for these (except ^FVX, which shares ^TNX's
+		// SIFMA bond calendar); a closed-market claim would be invented.
+		"^KS11": {"", ""}, "000300.SS": {"", ""}, "^TWII": {"", ""}, "^FVX": {"sifma", ""},
 		"DX-Y.NYB": {"", ""}, "EURUSD=X": {"", ""}, "USDJPY=X": {"", ""}, "CL=F": {"", ""},
 		"GC=F": {"", ""}, "HG=F": {"", ""}, "^VIX": {"", ""}, "BTC-USD": {"", ""},
 	}

@@ -647,9 +647,13 @@ func TestThanksgivingOpen(t *testing.T) {
 		t.Errorf("same-day ^GDAXI keeps its day range: %+v", d)
 	}
 	for key, reason := range e.Quality.MissingReasons {
-		if reason == ReasonHoliday {
+		// ^FVX shares ^TNX's SIFMA calendar, so it is the one holiday row.
+		if reason == ReasonHoliday && key != "quote:^FVX" {
 			t.Errorf("%s: unexpected holiday reason", key)
 		}
+	}
+	if r := e.Quality.MissingReasons["quote:^FVX"]; r != ReasonHoliday {
+		t.Errorf("^FVX: %q, want holiday (sifma is closed)", r)
 	}
 	if r := e.Quality.MissingReasons["series:NQ=F"]; r != ReasonNoBars {
 		t.Errorf("NQ=F series: %q (contextMarket must not produce holiday)", r)
@@ -1139,5 +1143,53 @@ func TestQuotesFetchedLogged(t *testing.T) {
 	// testDue is a morning slot: 5 rows + 16 context instruments.
 	if lines[0]["requested"] != float64(len(catalogInstruments(SlotMorning))) || lines[0]["requested"] != float64(21) || lines[0]["received"] != float64(2) {
 		t.Fatalf("%v", lines[0])
+	}
+}
+
+// MARK: - S4 fix wave 1
+
+func TestFactsKeepNativePrecision(t *testing.T) {
+	f := buildFacts(SlotEvening, "2026-11-20", []yahoochart.Quote{
+		eveningQuote("EURUSD=X", 1.0975, 1.0982), eveningQuote("HG=F", 5.4335, 5.4101),
+		eveningQuote("USDJPY=X", 159.259, 159.123), eveningQuote("^TNX", 4.848, 4.904),
+		eveningQuote("^NDX", 25029.334, 26519.651),
+	}, nil, nil, nil, eveningAt)
+	want := map[string][2]float64{
+		"EURUSD=X": {1.0975, 1.0982}, "HG=F": {5.4335, 5.4101}, "USDJPY=X": {159.259, 159.123},
+		"^TNX": {4.848, 4.904}, "^NDX": {25029.33, 26519.65},
+	}
+	grounded := f.GroundedNumbers()
+	for _, q := range f.Quotes {
+		w := want[q.Symbol]
+		if q.Price != w[0] || q.PreviousClose != w[1] {
+			t.Errorf("%s: %v %v, want %v", q.Symbol, q.Price, q.PreviousClose, w)
+		}
+		for _, v := range w {
+			found := false
+			for _, g := range grounded {
+				found = found || g == v
+			}
+			if !found {
+				t.Errorf("%s %v not grounded", q.Symbol, v)
+			}
+		}
+	}
+}
+
+func TestCurveSkippedOnSifmaHoliday(t *testing.T) {
+	quotes := []yahoochart.Quote{eveningQuote("^TNX", 4.848, 4.904), eveningQuote("^FVX", 4.660, 4.712)}
+	due := Due{TradingDate: "2026-11-20", Slot: SlotEvening}
+	holiday := []MarketSession{{Market: "sifma", Status: SessionClosed}}
+	e := buildEdition(due, quotes, nil, nil, holiday, "m", false, nil, eveningAt)
+	f := buildFacts(due.Slot, due.TradingDate, quotes, nil, nil, holiday, eveningAt)
+	if e.Curve != nil || f.Curve != nil {
+		t.Fatalf("curve on a SIFMA holiday: %+v %+v", e.Curve, f.Curve)
+	}
+	for _, open := range [][]MarketSession{nil, {{Market: "nyse", Status: SessionClosed}}} {
+		e = buildEdition(due, quotes, nil, nil, open, "m", false, nil, eveningAt)
+		f = buildFacts(due.Slot, due.TradingDate, quotes, nil, nil, open, eveningAt)
+		if e.Curve == nil || f.Curve == nil {
+			t.Fatalf("no curve with sifma open: %+v %+v", e.Curve, f.Curve)
+		}
 	}
 }

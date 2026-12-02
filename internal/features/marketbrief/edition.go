@@ -270,7 +270,7 @@ var instrumentMetas = map[string]instrumentMeta{
 	"^KS11":     {AssetIndex, "KR", UnitPoints, 2, "", 0, 0, "", ""},
 	"000300.SS": {AssetIndex, "CN", UnitPoints, 2, "", 0, 0, "", ""},
 	"^TWII":     {AssetIndex, "TW", UnitPoints, 2, "", 0, 0, "", ""},
-	"^FVX":      {AssetRate, "US", UnitPercent, 3, "", 0, 0, "", ""},
+	"^FVX":      {AssetRate, "US", UnitPercent, 3, "", 0, 0, "sifma", ""},
 	"DX-Y.NYB":  {AssetFX, "US", UnitPoints, 2, "", 0, 0, "", ""},
 	"EURUSD=X":  {AssetFX, "", UnitFX, 4, "", 0, 0, "", ""},
 	"USDJPY=X":  {AssetFX, "", UnitFX, 3, "", 0, 0, "", ""},
@@ -410,6 +410,17 @@ func isYield(symbol string) bool { return instrumentMetas[symbol].assetClass == 
 // changeBps is a yield's move in basis points, one decimal.
 func changeBps(q yahoochart.Quote) float64 { return roundTo((q.Price-q.PreviousClose)*100, 1) }
 
+// curveFor is curveFrom, withheld while the US bond market is closed: both
+// yields are then the previous session's, and a curve would read as today's.
+func curveFor(quotes []yahoochart.Quote, sessions []MarketSession) *EditionCurve {
+	for _, s := range sessions {
+		if s.Market == "sifma" && s.Status == SessionClosed {
+			return nil
+		}
+	}
+	return curveFrom(quotes)
+}
+
 // buildEdition assembles the edition from the quotes the brief was written
 // from (dropped says why a quote was left out) and the intraday series that arrived. Revision is set when saving.
 func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string, series map[string]*yahoochart.Intraday, sessions []MarketSession, model string, degraded bool, prov *EditionProvenance, at time.Time) Edition {
@@ -452,7 +463,7 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		Series:        []EditionSeries{},
 		Quality:       EditionQuality{Degraded: degraded, Model: model, Missing: []string{}},
 		Provenance:    prov,
-		Curve:         curveFrom(quotes),
+		Curve:         curveFor(quotes, sessions),
 	}
 	if len(sessions) > 0 {
 		e.MarketSessions = sessions

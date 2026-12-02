@@ -101,9 +101,12 @@ func buildFacts(slot, tradingDate string, quotes []yahoochart.Quote, news []news
 		if in, ok := catalogInstrument(q.Symbol); ok {
 			name = in.Name
 		}
+		// Quoted at the instrument's own precision, never fewer than two
+		// decimals: EUR/USD 1.0975 must not become 1.10.
+		places := max(2, instrumentMetas[q.Symbol].precision)
 		fq := FactQuote{
 			Symbol: q.Symbol, Name: name,
-			Price: round2(q.Price), PreviousClose: round2(q.PreviousClose), ChangePercent: round2(q.ChangePercent()),
+			Price: roundTo(q.Price, places), PreviousClose: roundTo(q.PreviousClose, places), ChangePercent: round2(q.ChangePercent()),
 		}
 		if isYield(q.Symbol) {
 			bps := changeBps(q)
@@ -111,7 +114,7 @@ func buildFacts(slot, tradingDate string, quotes []yahoochart.Quote, news []news
 		}
 		f.Quotes = append(f.Quotes, fq)
 	}
-	if c := curveFrom(quotes); c != nil {
+	if c := curveFor(quotes, sessions); c != nil {
 		f.Curve = &FactCurve{Name: c.Name, Bps: c.Bps, ChangeBps: c.ChangeBps}
 	}
 	recent := []newsprovider.Item{}

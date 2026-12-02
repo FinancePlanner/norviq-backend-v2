@@ -179,7 +179,7 @@ func TestBuildChartToolSchema(t *testing.T) {
 			t.Errorf("%s not required", k)
 		}
 	}
-	for _, k := range []string{"kind", "metric", "symbols"} {
+	for _, k := range []string{"title", "kind", "metric", "symbols"} {
 		if !slices.Contains(panels.Items.Required, k) {
 			t.Errorf("panel %s not required", k)
 		}

@@ -87,7 +87,7 @@ func buildChartToolDefinition() ai.Tool {
 				MaxItems:    &maxPanels,
 				Items: ai.JSONSchema{
 					Properties: map[string]ai.Parameter{
-						"title":  param("string", "Panel title, at most 60 characters."),
+						"title":  param("string", "Panel title, at most 60 characters. Without one, the metric name is shown."),
 						"kind":   enumParam("Chart style.", chartKinds),
 						"metric": enumParam("The metric to plot.", curatedChartMetrics),
 						"symbols": {
@@ -97,7 +97,7 @@ func buildChartToolDefinition() ai.Tool {
 							Items:       param("string"),
 						},
 					},
-					Required: []string{"kind", "metric", "symbols"},
+					Required: []string{"title", "kind", "metric", "symbols"},
 				},
 			},
 		},

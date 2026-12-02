@@ -456,15 +456,20 @@ func wireQuickAssistantSources(d *server.Deps, src *assistant.Sources) {
 		d.Logger.Error("assistant_source_unavailable", "source", "chart_data", "error", err)
 	} else {
 		gate := entitlements.NamedGate{Service: entitlements.NewFromEnv(d.DB)}
-		src.ChartData = newChartDataSource(gate, func(ctx context.Context, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
-			resp, missing, err := market.BuildChartPartial(ctx, svc, q)
-			// The model only ever sees a fixed string for a provider failure,
-			// so this log is the one place it is recorded.
-			if err != nil && len(missing) == 0 && ctx.Err() == nil && !errors.Is(err, market.ErrChartQueryInvalid) {
+		data := newChartDataSource(gate, func(ctx context.Context, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+			return market.BuildChartPartial(ctx, svc, q)
+		})
+		src.ChartData = func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+			resp, missing, err := data(ctx, userID, q)
+			// The model only ever sees a fixed string for a gate or provider
+			// failure, so this log is where it is recorded.
+			var upgrade *entitlements.UpgradeRequiredError
+			if err != nil && len(missing) == 0 && ctx.Err() == nil &&
+				!errors.Is(err, market.ErrChartQueryInvalid) && !errors.As(err, &upgrade) {
 				d.Logger.Warn("assistant_chart_build_failed", "error", err)
 			}
 			return resp, missing, err
-		})
+		}
 	}
 }
 

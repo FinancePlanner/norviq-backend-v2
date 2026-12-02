@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -42,6 +43,11 @@ var curatedChartMetricSet = func() map[string]bool {
 	}
 	return m
 }()
+
+// chartTickerShape is what a normalised symbol must look like: a ticker,
+// class share (BRK.B, BRK-B, BRK^A) or FX-style suffix (EURUSD=X). Anything
+// else is model text, and would reach FMP, the footnote and the stored chart.
+var chartTickerShape = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.\-^=]{0,11}$`)
 
 var (
 	chartKinds   = []string{"line", "area", "bar"}
@@ -210,6 +216,9 @@ func parseChartPanel(a actionArgs, n int) (chartPanelSpec, string) {
 		sym := market.NormalizeChartSymbol(s)
 		if sym == "" || seen[sym] {
 			continue
+		}
+		if !chartTickerShape.MatchString(sym) {
+			return p, fmt.Sprintf("panel %d: each symbol must be a ticker of up to 12 letters, digits, dots or dashes, for example AAPL or BRK.B", n)
 		}
 		seen[sym] = true
 		p.symbols = append(p.symbols, sym)

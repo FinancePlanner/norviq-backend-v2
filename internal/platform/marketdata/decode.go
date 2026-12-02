@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -138,7 +139,7 @@ func doRequest(ctx context.Context, client *http.Client, req *http.Request, time
 	defer cancel()
 	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
-		return nil, err
+		return nil, redactURLError(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
@@ -146,6 +147,26 @@ func doRequest(ctx context.Context, client *http.Client, req *http.Request, time
 		return nil, err
 	}
 	return &upstreamResponse{status: resp.StatusCode, header: resp.Header, body: body}, nil
+}
+
+// redactURLError drops the query, user info and fragment from the URL a
+// transport error carries: FMP and other providers put the API key in the
+// query, and these errors reach logs. The *url.Error is kept with its Op and
+// inner Err, so errors.Is(err, context.DeadlineExceeded), errors.As and
+// Timeout() still work.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	redacted := *ue
+	if u, perr := url.Parse(ue.URL); perr == nil {
+		u.RawQuery, u.ForceQuery, u.Fragment, u.User = "", false, "", nil
+		redacted.URL = u.String()
+	} else {
+		redacted.URL = "(redacted)"
+	}
+	return &redacted
 }
 
 var errEmptyBody = errors.New("empty body")

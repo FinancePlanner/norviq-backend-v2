@@ -383,6 +383,9 @@ func TestBuildChartRejectsInvalidArguments(t *testing.T) {
 		"empty symbols":        chart(ok, `{"title":"P","kind":"bar","metric":"revenue","symbols":[]}`),
 		"blank symbols":        chart(ok, `{"title":"P","kind":"bar","metric":"revenue","symbols":[" ",""]}`),
 		"symbols not a list":   chart(ok, `{"title":"P","kind":"bar","metric":"revenue","symbols":"AAPL"}`),
+		"symbol with a claim":  chart(ok, `{"title":"P","kind":"bar","metric":"revenue","symbols":["AAPL","NVDA UP 500%"]}`),
+		"symbol too long":      chart(ok, `{"title":"P","kind":"bar","metric":"revenue","symbols":["ABCDEFGHIJKLM"]}`),
+		"symbol leading dot":   chart(ok, `{"title":"P","kind":"bar","metric":"revenue","symbols":[".AAPL"]}`),
 		"bad period":           chart(`"title":"T","period":"ttm","years":3,`, panel),
 		"missing period":       chart(`"title":"T","years":3,`, panel),
 		"years zero":           chart(`"title":"T","period":"annual","years":0,`, panel),
@@ -601,5 +604,25 @@ func TestBuildChartMissingFromOnePanelNamesThePanel(t *testing.T) {
 		{"title":"Margin","kind":"line","metric":"grossProfitMargin","symbols":["AAPL","MSFT"]}]}`)
 	if f := slot.chart.Footnote; f == nil || *f != "MSFT (Margin): data unavailable on our plan" {
 		t.Fatalf("footnote %v", f)
+	}
+}
+
+// Ticker-shaped symbols pass, including class shares and FX-style suffixes,
+// and are normalised first. A leading ^ (an index) does not: indices have no
+// fundamentals.
+func TestBuildChartAcceptsTickerShapes(t *testing.T) {
+	syms := []string{"BRK.B", "brk-b", "BRK^A", "EURUSD=X", " sofi ", "ABCDEFGHIJKL"}
+	s := newChartStub()
+	for _, sym := range syms {
+		s.values["revenue"][market.NormalizeChartSymbol(sym)] = []*float64{fp(1), fp(2), fp(3)}
+	}
+	for _, sym := range syms {
+		slot := &chartSlot{}
+		raw, _ := json.Marshal(sym)
+		res := runChart(t, chartTools(s), slot, `{"title":"T","period":"annual","years":3,"panels":[
+			{"title":"P","kind":"bar","metric":"revenue","symbols":[`+string(raw)+`]}]}`)
+		if _, isErr := res["error"]; isErr || slot.chart == nil {
+			t.Errorf("%q rejected: %v", sym, res)
+		}
 	}
 }

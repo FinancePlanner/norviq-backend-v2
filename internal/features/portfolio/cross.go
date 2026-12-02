@@ -40,6 +40,28 @@ type CrossValuation struct {
 	// Components are investments then cash, each rounded; they sum exactly
 	// to TotalValue. Cash is the converted cash floored at zero.
 	Components []Component
+
+	book *rateBook // the run's rates, for RateInto
+}
+
+// RateInto is the rate from ccy into the display currency on the run's day,
+// from the run's own rate book; ok is false when there is none. It records
+// nothing: FxMissing and Fx stay the run's.
+func (c CrossValuation) RateInto(ctx context.Context, ccy string) (rate float64, ok bool, err error) {
+	if c.book == nil {
+		return 0, false, nil
+	}
+	if l, hit := c.book.cache[ccy]; hit {
+		return l.rate.Value, l.ok, nil
+	}
+	r, err := c.book.rates.Rate(ctx, ccy, c.book.base, c.book.day)
+	switch {
+	case err == nil:
+		return r.Value, true, nil
+	case errors.Is(err, fx.ErrMissing):
+		return 0, false, nil
+	}
+	return 0, false, err
 }
 
 // Investments is the investments component: the holdings' value in the
@@ -148,7 +170,7 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 		p := (v.DayChange / prev) * 100
 		v.DayChangePercent = &p
 	}
-	return CrossValuation{Valuation: v, DisplayCurrencySource: source, Components: []Component{investments, cashComp}}, nil
+	return CrossValuation{Valuation: v, DisplayCurrencySource: source, Components: []Component{investments, cashComp}, book: book}, nil
 }
 
 // convertCash is a list's cash (already floored per account, in from) in the

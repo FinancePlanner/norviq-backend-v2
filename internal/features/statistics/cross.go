@@ -58,8 +58,9 @@ func (r *Repository) crossRun(ctx context.Context, userID uuid.UUID, acceptLangu
 // left out unpriced is not among its holdings. The daily change is the run's
 // (the quote's native change at the holding's rate), its percent the quote's;
 // the weekly and monthly percents are the legacy ones, from the cached quote
-// (else the last close) against the price history.
-func convertedSnapshots(cv portfolio.CrossValuation, quotes map[string]quote, history map[string][]bar, asOf time.Time) []snapshotRow {
+// (else the last close) against the price history. The calendar takes the
+// row's closes at closeRate.
+func convertedSnapshots(ctx context.Context, cv portfolio.CrossValuation, quotes map[string]quote, history map[string][]bar, asOf time.Time) ([]snapshotRow, error) {
 	out := make([]snapshotRow, 0, len(cv.Holdings))
 	for i := range cv.Holdings {
 		h := &cv.Holdings[i]
@@ -71,11 +72,10 @@ func convertedSnapshots(cv portfolio.CrossValuation, quotes map[string]quote, hi
 		if h.UnrealizedPnlInBase != nil {
 			pnl = *h.UnrealizedPnlInBase
 		}
-		rate := 1.0
-		if h.Rate != nil {
-			rate = *h.Rate
+		rate, err := closeRate(ctx, cv, quotes, h.Symbol)
+		if err != nil {
+			return nil, err
 		}
-		rate *= closeFactor(quotes, h.Symbol, h.Currency)
 		hist := history[h.Symbol]
 		var current *float64
 		if q, ok := quotes[h.Symbol]; ok {
@@ -94,25 +94,35 @@ func convertedSnapshots(cv portfolio.CrossValuation, quotes map[string]quote, hi
 			monthlyChangePercent: percentChange(current, referencePrice(hist, addDays(asOf, -30))),
 			unrealizedPnl:        pnl,
 			dailyChange:          &change,
-			rate:                 &rate, // closes (quoted unit) → display currency
+			rate:                 rate,
+			calendarOut:          rate == nil,
 		})
 	}
-	return out
+	return out, nil
 }
 
-// closeFactor converts a symbol's stored closes into the major unit of
-// currency: the price history is in the unit the symbol is quoted in, which
-// the cached quote names (GBp, ZAc, ILA are minor units). 1 when there is no
-// cached quote or it is for another currency.
-func closeFactor(quotes map[string]quote, symbol, currency string) float64 {
+// closeRate converts a symbol's stored closes into the display currency. The
+// price history has no currency: its closes are in the unit the symbol is
+// quoted in, which only the cached quote names (minor units such as GBp
+// included), whatever the holding's own currency. So it is that unit's factor
+// times the rate of its currency from the run's own rate book; nil (the row
+// is left out of the calendar) with no cached quote, an unknown code, or no
+// rate.
+func closeRate(ctx context.Context, cv portfolio.CrossValuation, quotes map[string]quote, symbol string) (*float64, error) {
 	q, ok := quotes[symbol]
 	if !ok {
-		return 1
+		return nil, nil
 	}
-	if iso, factor, ok := fx.Normalize(q.currency); ok && iso == currency {
-		return factor
+	iso, factor, ok := fx.Normalize(q.currency)
+	if !ok {
+		return nil, nil
 	}
-	return 1
+	rate, ok, err := cv.RateInto(ctx, iso)
+	if err != nil || !ok {
+		return nil, err
+	}
+	v := rate * factor
+	return &v, nil
 }
 
 // dayChange is a holding's absolute day change (in the display currency) and

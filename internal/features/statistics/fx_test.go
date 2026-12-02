@@ -384,6 +384,29 @@ func TestOverviewFlagOnCalendarMinorUnits(t *testing.T) {
 	}
 }
 
+// A holding with no cached quote has no record of the currency its stored
+// closes are quoted in, so it is left out of the calendar rather than taken
+// in its own currency. SAP (EUR, 1 share, closes 90 then 100) would add 10.
+func TestOverviewFlagOnCalendarNeedsCachedQuote(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	e := newFxEnv(t)
+	listA := e.fxSeed(t)
+	e.bar(t, "AAPL", "2026-03-14", 96)
+	e.bar(t, "NOVO", "2026-03-14", 672)
+	e.stock(t, listA, "SAP", 1, 80)
+	e.bar(t, "SAP", "2026-03-14", 90)
+	e.bar(t, "SAP", "2026-03-15", 100)
+	e.quotes["SAP"] = live("SAP", "EUR", 100, 0)
+
+	m := e.overview(t)
+	if v := summaryOf(m, "SAP"); v.MarketValue != 100 {
+		t.Fatalf("sap %+v", v)
+	}
+	if cal := m.ImportedStocks.CalendarPerformance; len(cal) != 2 || cal[1].Pnl != 20 {
+		t.Fatalf("calendar %+v", cal)
+	}
+}
+
 // countingCross counts the cross-portfolio runs.
 type countingCross struct {
 	statistics.CrossValuer

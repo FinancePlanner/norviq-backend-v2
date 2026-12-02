@@ -168,12 +168,14 @@ type snapshotRow struct {
 	weeklyChangePercent  *float64
 	monthlyChangePercent *float64
 	unrealizedPnl        float64
-	// dailyChange is the absolute day change and rate the conversion of the
-	// holding's stored closes (in the unit they are quoted in, minor units
-	// included) into the amounts' currency; both nil on the legacy path,
-	// which has neither.
+	// The converted path only (all zero on the legacy path):
+	// dailyChange is the holding's absolute day change in the display
+	// currency. rate converts its stored closes into the display currency,
+	// and calendarOut leaves it out of the calendar when there is no such
+	// rate.
 	dailyChange *float64
 	rate        *float64
+	calendarOut bool
 }
 
 type quote struct {
@@ -252,7 +254,10 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 		targetsBySymbol[k] = append(targetsBySymbol[k], t)
 	}
 
-	snapshots := convertedSnapshots(cv, quotes, history, asOf)
+	snapshots, err := convertedSnapshots(ctx, cv, quotes, history, asOf)
+	if err != nil {
+		return ViewModel{}, err
+	}
 	return ViewModel{
 		GeneratedAt:    generatedAt,
 		ImportedStocks: buildImportedStocks(snapshots, notesBySymbol, history, asOf),
@@ -382,7 +387,11 @@ func (r *Repository) sectorGainsConverted(ctx context.Context, userID uuid.UUID,
 		k := normalizeSymbol(n.Symbol)
 		notesBySymbol[k] = append(notesBySymbol[k], n)
 	}
-	out := sectorGains(convertedSnapshots(cv, nil, nil, time.Time{}), profiles, notesBySymbol, cv.BaseCurrency)
+	rows, err := convertedSnapshots(ctx, cv, nil, nil, time.Time{})
+	if err != nil {
+		return SectorGainsResponse{}, err
+	}
+	out := sectorGains(rows, profiles, notesBySymbol, cv.BaseCurrency)
 	out.TotalMarketValue = cv.Investments()
 	currency := cv.BaseCurrency
 	out.Currency, out.FxMissing, out.Unpriced = &currency, cv.FxMissing, cv.Unpriced
@@ -541,6 +550,9 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time) []CalendarPoint {
 	byDate := map[time.Time]float64{}
 	for _, r := range rows {
+		if r.calendarOut {
+			continue
+		}
 		for _, b := range history[r.symbol] {
 			v := r.shares * b.close
 			if r.rate != nil {

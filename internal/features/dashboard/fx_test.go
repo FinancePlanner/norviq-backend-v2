@@ -199,6 +199,26 @@ func TestDashboardFlagOnTwoRowsPerSymbol(t *testing.T) {
 	if w.PortfolioChangeValue == nil || len(w.Movers) != 3 || math.Round(sum*100)/100 != *w.PortfolioChangeValue || *w.PortfolioChangeValue != got.DailyChange {
 		t.Fatalf("why-moved %+v (sum %v)", w, sum)
 	}
+
+	// The calendar: price_history holds the USD listing's closes (as the
+	// cached quote says), so both XOM lots take them at USD→EUR, whatever
+	// the lot's own currency. Day P&L: AAPL 10 × 2 USD = 16, NOVO 2 × 14 DKK
+	// = 4, XOM 2 × 1 USD = 1.60 and 3 × 1 USD = 2.40 EUR.
+	a.exec(t, `INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES ($1, 'p', 'XOM', 'USD', 60, '2026-03-16T10:00:00Z', now())`, uuid.New())
+	for _, b := range []struct {
+		sym, date string
+		close     float64
+	}{{"AAPL", "2026-03-14", 96}, {"NOVO", "2026-03-14", 672}, {"XOM", "2026-03-14", 59}, {"XOM", "2026-03-15", 60}} {
+		a.exec(t, `INSERT INTO price_history (id, symbol, date, open, high, low, close, created_at) VALUES ($1, $2, $3, $4, $4, $4, $4, now())`,
+			uuid.New(), b.sym, b.date, b.close)
+	}
+	m, err := a.realStats().Overview(t.Context(), a.user, overviewOptions(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cal := m.ImportedStocks.CalendarPerformance; len(cal) != 2 || cal[1].Pnl != 24 {
+		t.Fatalf("calendar %+v", cal)
+	}
 }
 
 // The why-moved AI cache key carries the display currency while FX valuation

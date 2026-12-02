@@ -2,7 +2,6 @@ package expenses
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"sort"
 	"strings"
@@ -29,7 +28,7 @@ type StatisticsOverview struct {
 }
 
 // PortfolioOverview implements OverviewSource.
-func (o StatisticsOverview) PortfolioOverview(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID) (string, json.RawMessage, error) {
+func (o StatisticsOverview) PortfolioOverview(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID) (OverviewParts, error) {
 	now := o.Now
 	if now == nil {
 		now = time.Now
@@ -37,22 +36,25 @@ func (o StatisticsOverview) PortfolioOverview(ctx context.Context, db expensesdb
 	// StatisticsQueryInput(period: nil, top: nil, benchmark: nil, asOf: nil).
 	opts, err := statistics.BuildOptions(statistics.QueryInput{}, now())
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
 	vm, err := statistics.NewRepository(db, o.Cross).WithClock(now).Overview(ctx, userID, opts)
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
 	dto := vm.DTO()
 	resolved, err := resolvePortfolioStatistics(ctx, db, dto.ImportedStocks, userID, now())
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
 	raw, err := apijson.Marshal(resolved)
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
-	return dto.GeneratedAt, raw, nil
+	return OverviewParts{
+		GeneratedAt: dto.GeneratedAt, PortfolioStatistics: raw,
+		Currency: dto.Currency, FxMissing: dto.FxMissing, Unpriced: dto.Unpriced,
+	}, nil
 }
 
 // resolvePortfolioStatistics is ReportsController.resolvePortfolioStatistics.

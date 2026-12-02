@@ -14689,6 +14689,27 @@ components:
           format: date-time
         portfolioStatistics:
           $ref: '#/components/schemas/ImportedStocksStatisticsDTO'
+        currency:
+          type: string
+          description: >-
+            The display currency `portfolioStatistics` is in. Present only
+            while FX valuation is enabled; absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency (sorted,
+            unique); their holdings are left out of `portfolioStatistics`.
+            Present only while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols left out of `portfolioStatistics` because they have neither
+            a live quote nor a stored close (sorted, unique). Present only
+            while FX valuation is enabled, and omitted when empty.
         monthlySummaries:
           type: array
           items:
@@ -16723,6 +16744,13 @@ components:
           $ref: '#/components/schemas/WhyMovedAISummary'
         sentimentSource:
           $ref: '#/components/schemas/WhyMovedSentimentSource'
+        currency:
+          type: string
+          nullable: true
+          description: >-
+            The display currency `portfolioChangeValue` and the movers'
+            contributions are in. Always present: null while FX valuation is
+            disabled.
     WhyMovedSentimentSource:
       type: object
       required: [postsAnalyzed, symbolsCovered, windowDays]
@@ -18163,6 +18191,36 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DashboardNewsItem'
+        currency:
+          type: string
+          nullable: true
+          description: >-
+            The display currency every amount is in (totals across the user's
+            actual portfolios). Always present: null while FX valuation is
+            disabled.
+        fx:
+          allOf:
+            - $ref: '#/components/schemas/FxProvenance'
+          description: >-
+            Conversion provenance. Present only while FX valuation is enabled;
+            absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency (sorted,
+            unique); their holdings are left out of every amount. Present only
+            while FX valuation is enabled, and omitted when empty.
+        displayCurrencySource:
+          type: string
+          nullable: true
+          enum: [user, portfolio, locale, default, null]
+          description: >-
+            Where the display currency came from: the user's setting, the
+            default actual portfolio's base currency, the request's
+            Accept-Language region, or the default (EUR). Always present: null
+            while FX valuation is disabled.
       required: [generatedAt, portfolio, topHoldings, recentNews]
     DashboardPortfolioSummary:
       type: object
@@ -19513,8 +19571,9 @@ components:
         calendar P&L) is in the user's display currency, a holding with no FX
         rate into it or with neither a live quote nor a stored close is left
         out, and the daily change percent is the live quote's. Percentages
-        keep their meaning. On /v1/statistics/* the enclosing object's
-        `currency` names the display currency while FX valuation is enabled.
+        keep their meaning. On /v1/statistics/* and /v1/reports/overview the
+        enclosing object's `currency` names the display currency while FX
+        valuation is enabled.
       properties:
         totalPositions:
           type: integer

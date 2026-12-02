@@ -564,8 +564,14 @@ func (h *handlers) getExpenseReports(c *echo.Context) error {
 
 // reportsOverviewResponse is ReportsOverviewResponse.
 type reportsOverviewResponse struct {
-	GeneratedAt           string                          `json:"generatedAt"`
-	PortfolioStatistics   json.RawMessage                 `json:"portfolioStatistics"`
+	GeneratedAt         string          `json:"generatedAt"`
+	PortfolioStatistics json.RawMessage `json:"portfolioStatistics"`
+	// While FX valuation is enabled: portfolioStatistics' display currency,
+	// the currencies with no rate and the symbols left out unpriced (the
+	// lists omitted when empty). All absent while it is disabled.
+	Currency              *string                         `json:"currency,omitempty"`
+	FxMissing             []string                        `json:"fxMissing,omitempty"`
+	Unpriced              []string                        `json:"unpriced,omitempty"`
 	MonthlySummaries      []BudgetMonthSummaryResponse    `json:"monthlySummaries"`
 	YearlySummaries       []BudgetYearSummaryResponse     `json:"yearlySummaries"`
 	LatestMonthSummary    *BudgetMonthSummaryResponse     `json:"latestMonthSummary,omitempty"`
@@ -580,7 +586,7 @@ func (h *handlers) getReportsOverview(c *echo.Context) error {
 	}
 	from, to := queryDay(c, "from"), queryDay(c, "to")
 	ctx := c.Request().Context()
-	generatedAt, portfolio, err := h.overview.PortfolioOverview(ctx, h.d.DB, s.UserID)
+	parts, err := h.overview.PortfolioOverview(ctx, h.d.DB, s.UserID)
 	if err != nil {
 		return err
 	}
@@ -630,7 +636,8 @@ func (h *handlers) getReportsOverview(c *echo.Context) error {
 		cash[i] = ReportsCashFlowPointResponse{MonthStart: r.MonthStart, Income: r.Salary, Expenses: r.Actual, Net: net, SavingsRate: rate}
 	}
 	return httpx.OK(c, reportsOverviewResponse{
-		GeneratedAt: generatedAt, PortfolioStatistics: portfolio, MonthlySummaries: monthly,
+		GeneratedAt: parts.GeneratedAt, PortfolioStatistics: parts.PortfolioStatistics,
+		Currency: parts.Currency, FxMissing: parts.FxMissing, Unpriced: parts.Unpriced, MonthlySummaries: monthly,
 		YearlySummaries: yearly, LatestMonthSummary: latest, LatestPillarSummaries: pillars, CashFlow: cash,
 	})
 }

@@ -154,8 +154,8 @@ func (a *fxDashApp) get(t *testing.T, path string) []byte {
 	return r.Body
 }
 
-// keysOf decodes a JSON object and returns its keys, sorted.
-func keysOf(t *testing.T, body []byte) []string {
+// keysOf decodes a JSON object and returns it with its keys, sorted.
+func keysOf(t *testing.T, body []byte) (map[string]json.RawMessage, []string) {
 	t.Helper()
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -166,7 +166,7 @@ func keysOf(t *testing.T, body []byte) []string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys
+	return m, keys
 }
 
 // asOfRE matches why-moved's wall-clock asOf.
@@ -174,7 +174,7 @@ var asOfRE = regexp.MustCompile(`"asOf":"[^"]*"`)
 
 // Characterisation over HTTP: GET /v1/dashboard with the flag off on the
 // statistics brief's data is, byte for byte, what the code before display
-// currency returns.
+// currency returns, plus currency and displayCurrencySource as JSON null.
 func TestDashboardFlagOffLiteral(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "false")
 	a := newRealDashApp(t)
@@ -183,18 +183,22 @@ func TestDashboardFlagOffLiteral(t *testing.T) {
 	const want = `{"totalValue":2400,"dailyChange":47.98,"dailyChangePercent":2.04,` +
 		`"topPerformers":[{"symbol":"AAPL","change":19.99,"changePercent":2.04},{"symbol":"NOVO","change":27.99,"changePercent":2.04}],` +
 		`"bottomPerformers":[{"symbol":"AAPL","change":19.99,"changePercent":2.04},{"symbol":"NOVO","change":27.99,"changePercent":2.04}],` +
-		`"sectorAllocation":[{"sector":"Unknown","value":2400,"percent":100}]}`
+		`"sectorAllocation":[{"sector":"Unknown","value":2400,"percent":100}],` +
+		`"currency":null,"displayCurrencySource":null}`
 	if string(body) != want {
 		t.Fatalf("body\n got %s\nwant %s", body, want)
 	}
-	keys := keysOf(t, body)
-	if got := strings.Join(keys, ","); got != "bottomPerformers,dailyChange,dailyChangePercent,sectorAllocation,topPerformers,totalValue" {
+	m, keys := keysOf(t, body)
+	if got := strings.Join(keys, ","); got != "bottomPerformers,currency,dailyChange,dailyChangePercent,displayCurrencySource,sectorAllocation,topPerformers,totalValue" {
 		t.Fatalf("keys %s", got)
+	}
+	if string(m["currency"]) != "null" || string(m["displayCurrencySource"]) != "null" {
+		t.Fatalf("labels %s %s", m["currency"], m["displayCurrencySource"])
 	}
 }
 
 // Characterisation over HTTP: why-moved with the flag off on the same data,
-// byte for byte apart from the wall-clock asOf.
+// byte for byte apart from the wall-clock asOf, plus currency as JSON null.
 func TestWhyMovedFlagOffLiteral(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "false")
 	a := newRealDashApp(t)
@@ -203,13 +207,58 @@ func TestWhyMovedFlagOffLiteral(t *testing.T) {
 	const want = `{"asOf":"-","portfolioChangePercent":2.04,"portfolioChangeValue":47.98,` +
 		`"movers":[{"symbol":"NOVO","changePercent":2.04,"contribution":27.99,"weightPercent":58.33},` +
 		`{"symbol":"AAPL","changePercent":2.04,"contribution":19.99,"weightPercent":41.67}],` +
-		`"context":{"indices":[],"topics":[]}}`
+		`"context":{"indices":[],"topics":[]},"currency":null}`
 	if string(body) != want {
 		t.Fatalf("body\n got %s\nwant %s", body, want)
 	}
-	keys := keysOf(t, body)
-	if got := strings.Join(keys, ","); got != "asOf,context,movers,portfolioChangePercent,portfolioChangeValue" {
+	m, keys := keysOf(t, body)
+	if got := strings.Join(keys, ","); got != "asOf,context,currency,movers,portfolioChangePercent,portfolioChangeValue" {
 		t.Fatalf("keys %s", got)
+	}
+	if string(m["currency"]) != "null" {
+		t.Fatalf("currency %s", m["currency"])
+	}
+}
+
+// With the flag on the dashboard carries the statistics run's display
+// currency, where it came from and the FX provenance; no currency lacks a
+// rate, so fxMissing is absent.
+func TestDashboardFlagOnCarriesCurrency(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	a.fxSeed(t)
+	body := a.get(t, "/v1/dashboard")
+	m, keys := keysOf(t, body)
+	if got := strings.Join(keys, ","); got != "bottomPerformers,currency,dailyChange,dailyChangePercent,displayCurrencySource,fx,sectorAllocation,topPerformers,totalValue" {
+		t.Fatalf("keys %s", got)
+	}
+	var got Response
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Currency == nil || *got.Currency != "EUR" || got.DisplayCurrencySource == nil || *got.DisplayCurrencySource != "user" ||
+		got.TotalValue != 1000 || got.DailyChange != 20 {
+		t.Fatalf("%s", body)
+	}
+	if got.Fx == nil || !got.Fx.Converted || got.Fx.Source == nil || *got.Fx.Source != "ECB" || got.Fx.AsOf == nil || *got.Fx.AsOf != "2026-03-16" {
+		t.Fatalf("fx %s", m["fx"])
+	}
+}
+
+// With the flag on why-moved is in the display currency: the change value
+// and each mover's contribution are EUR, and the response says so.
+func TestWhyMovedFlagOnConverted(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	a.fxSeed(t)
+	body := a.get(t, "/v1/dashboard/why-moved")
+	var got WhyMovedResponse
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Currency == nil || *got.Currency != "EUR" || got.PortfolioChangeValue == nil || *got.PortfolioChangeValue != 20 || len(got.Movers) != 2 ||
+		got.Movers[0].Symbol != "AAPL" || *got.Movers[0].Contribution != 16 || got.Movers[1].Symbol != "NOVO" || *got.Movers[1].Contribution != 4 {
+		t.Fatalf("%s", body)
 	}
 }
 

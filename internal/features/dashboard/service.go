@@ -121,6 +121,12 @@ func (s *Service) DashboardFor(ctx context.Context, userID uuid.UUID, acceptLang
 		TopPerformers:      []PerformerDTO{},
 		BottomPerformers:   []PerformerDTO{},
 		SectorAllocation:   []AllocationDTO{},
+		// The statistics overview's labels: all nil while FX valuation
+		// is disabled.
+		Currency:              overview.Currency,
+		Fx:                    overview.Fx,
+		FxMissing:             overview.FxMissing,
+		DisplayCurrencySource: overview.DisplayCurrencySource,
 	}
 	for _, sm := range minCount(summaries, 5, desc) {
 		resp.TopPerformers = append(resp.TopPerformers, makePerformer(sm))

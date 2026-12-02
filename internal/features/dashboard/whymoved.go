@@ -216,6 +216,7 @@ func (w *WhyMoved) WhyMoved(c *echo.Context, userID uuid.UUID) (WhyMovedResponse
 		PortfolioChangePercent: portfolioChangePercent,
 		Movers:                 movers,
 		SentimentSource:        w.loadSentimentSource(ctx, movers),
+		Currency:               overview.Currency,
 	}
 	resp.Context = w.loadContext(ctx)
 	resp.AISummary = w.loadAISummary(c, whyMovedCacheKey(userID, overview.Currency), userID, portfolioChangePercent, movers, resp.Context)

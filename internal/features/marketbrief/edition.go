@@ -23,14 +23,21 @@ const (
 
 // Asset classes and units of an EditionInstrument.
 const (
-	AssetIndex     = "index"
-	AssetFuture    = "future"
-	AssetRate      = "rate"
-	AssetCommodity = "commodity"
+	AssetIndex      = "index"
+	AssetFuture     = "future"
+	AssetRate       = "rate"
+	AssetCommodity  = "commodity"
+	AssetFX         = "fx"
+	AssetVolatility = "volatility"
+	AssetCrypto     = "crypto"
 
 	UnitPoints  = "points"
 	UnitPercent = "percent"
 	UnitUSDBbl  = "usd_bbl"
+	UnitUSDOz   = "usd_oz"
+	UnitUSDLb   = "usd_lb"
+	UnitUSD     = "usd"
+	UnitFX      = "fx"
 )
 
 // editionTimezone is where Norviq publishes: the brief's dates and slots
@@ -62,6 +69,56 @@ type Edition struct {
 	// order, the winner's searches, the items the validator dropped and how
 	// long it all took. Absent on editions saved before it existed.
 	Provenance *EditionProvenance `json:"provenance,omitempty"`
+	// Curve is the US 5s10s slope, set only when both yields are quoted
+	// within curveMaxSkew of each other; absent otherwise.
+	Curve *EditionCurve `json:"curve,omitempty"`
+}
+
+// EditionCurve is the US 10-year minus 5-year yield, in basis points.
+type EditionCurve struct {
+	// Name is "5s10s".
+	Name string `json:"name"`
+	// Bps is the 10-year yield minus the 5-year, one decimal.
+	Bps float64 `json:"bps"`
+	// ChangeBps is the 10-year's move minus the 5-year's, one decimal.
+	ChangeBps float64 `json:"changeBps"`
+	// AsOf is the later of the two quotes' exchange times.
+	AsOf string `json:"asOf"`
+}
+
+// curveMaxSkew is how far apart the two yields' stamps may be.
+const curveMaxSkew = 60 * time.Minute
+
+// curveFrom is the 5s10s curve from ^TNX and ^FVX, or nil unless both are
+// present (first of each symbol wins, as in buildEdition) and stamped within
+// curveMaxSkew of each other.
+func curveFrom(quotes []yahoochart.Quote) *EditionCurve {
+	var tnx, fvx *yahoochart.Quote
+	for i := range quotes {
+		switch quotes[i].Symbol {
+		case "^TNX":
+			if tnx == nil {
+				tnx = &quotes[i]
+			}
+		case "^FVX":
+			if fvx == nil {
+				fvx = &quotes[i]
+			}
+		}
+	}
+	if tnx == nil || fvx == nil || tnx.MarketTime.Sub(fvx.MarketTime).Abs() > curveMaxSkew {
+		return nil
+	}
+	asOf := tnx.MarketTime
+	if fvx.MarketTime.After(asOf) {
+		asOf = fvx.MarketTime
+	}
+	return &EditionCurve{
+		Name:      "5s10s",
+		Bps:       roundTo((tnx.Price-fvx.Price)*100, 1),
+		ChangeBps: roundTo(changeBps(*tnx)-changeBps(*fvx), 1),
+		AsOf:      formatISOSeconds(asOf),
+	}
 }
 
 // Outcomes of a ProvenanceAttempt.
@@ -210,6 +267,18 @@ var instrumentMetas = map[string]instrumentMeta{
 	"^N225":     {AssetIndex, "JP", UnitPoints, 2, "", 0, 0, "jpx", ""},
 	"^HSI":      {AssetIndex, "HK", UnitPoints, 2, "", 0, 0, "hkex", ""},
 	"BZ=F":      {AssetCommodity, "", UnitUSDBbl, 2, "", 0, 0, "", ""},
+	"^KS11":     {AssetIndex, "KR", UnitPoints, 2, "", 0, 0, "", ""},
+	"000300.SS": {AssetIndex, "CN", UnitPoints, 2, "", 0, 0, "", ""},
+	"^TWII":     {AssetIndex, "TW", UnitPoints, 2, "", 0, 0, "", ""},
+	"^FVX":      {AssetRate, "US", UnitPercent, 3, "", 0, 0, "sifma", ""},
+	"DX-Y.NYB":  {AssetFX, "US", UnitPoints, 2, "", 0, 0, "", ""},
+	"EURUSD=X":  {AssetFX, "", UnitFX, 4, "", 0, 0, "", ""},
+	"USDJPY=X":  {AssetFX, "", UnitFX, 3, "", 0, 0, "", ""},
+	"CL=F":      {AssetCommodity, "", UnitUSDBbl, 2, "", 0, 0, "", ""},
+	"GC=F":      {AssetCommodity, "", UnitUSDOz, 2, "", 0, 0, "", ""},
+	"HG=F":      {AssetCommodity, "", UnitUSDLb, 4, "", 0, 0, "", ""},
+	"^VIX":      {AssetVolatility, "US", UnitPoints, 2, "", 0, 0, "", ""},
+	"BTC-USD":   {AssetCrypto, "", UnitUSD, 0, "", 0, 0, "", ""},
 	// ^TNX's price is the yield in percent (4.91 means 4.91%).
 	"^TNX": {AssetRate, "US", UnitPercent, 3, "", 0, 0, "sifma", ""},
 }
@@ -341,6 +410,17 @@ func isYield(symbol string) bool { return instrumentMetas[symbol].assetClass == 
 // changeBps is a yield's move in basis points, one decimal.
 func changeBps(q yahoochart.Quote) float64 { return roundTo((q.Price-q.PreviousClose)*100, 1) }
 
+// curveFor is curveFrom, withheld while the US bond market is closed: both
+// yields are then the previous session's, and a curve would read as today's.
+func curveFor(quotes []yahoochart.Quote, sessions []MarketSession) *EditionCurve {
+	for _, s := range sessions {
+		if s.Market == "sifma" && s.Status == SessionClosed {
+			return nil
+		}
+	}
+	return curveFrom(quotes)
+}
+
 // buildEdition assembles the edition from the quotes the brief was written
 // from (dropped says why a quote was left out) and the intraday series that arrived. Revision is set when saving.
 func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string, series map[string]*yahoochart.Intraday, sessions []MarketSession, model string, degraded bool, prov *EditionProvenance, at time.Time) Edition {
@@ -383,6 +463,7 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		Series:        []EditionSeries{},
 		Quality:       EditionQuality{Degraded: degraded, Model: model, Missing: []string{}},
 		Provenance:    prov,
+		Curve:         curveFor(quotes, sessions),
 	}
 	if len(sessions) > 0 {
 		e.MarketSessions = sessions

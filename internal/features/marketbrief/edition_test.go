@@ -103,7 +103,7 @@ func TestBuildEdition(t *testing.T) {
 		order = append(order, in.Symbol)
 	}
 	// Catalog order: displayed rows first, context after.
-	if !reflect.DeepEqual(order, []string{"^NDX", "^GSPC", "BZ=F", "^TNX"}) {
+	if !reflect.DeepEqual(order, []string{"^NDX", "^GSPC", "^TNX", "BZ=F"}) {
 		t.Fatal(order)
 	}
 	ndx := bySymbol["^NDX"]
@@ -123,7 +123,7 @@ func TestBuildEdition(t *testing.T) {
 		!reflect.DeepEqual(e.Series[0].Points[0], [2]float64{float64(eveningAt.Add(-7 * time.Hour).Unix()), 26500.12}) {
 		t.Fatalf("series %+v", e.Series)
 	}
-	wantMissing := []string{"quote:^GDAXI", "quote:^FCHI", "quote:^STOXX50E", "quote:^DJI", "quote:^N225", "quote:^HSI", "series:^GSPC", "series:^DJI"}
+	wantMissing := []string{"quote:^GDAXI", "quote:^FCHI", "quote:^STOXX50E", "quote:^DJI", "quote:^N225", "quote:^HSI", "quote:^KS11", "quote:000300.SS", "quote:^TWII", "quote:^FVX", "quote:DX-Y.NYB", "quote:EURUSD=X", "quote:USDJPY=X", "quote:CL=F", "quote:GC=F", "quote:HG=F", "quote:^VIX", "quote:BTC-USD", "series:^GSPC", "series:^DJI"}
 	if !reflect.DeepEqual(e.Quality.Missing, wantMissing) || e.Quality.Model != "claude+web_search" || e.Quality.Degraded {
 		t.Fatalf("quality %+v", e.Quality)
 	}
@@ -647,9 +647,13 @@ func TestThanksgivingOpen(t *testing.T) {
 		t.Errorf("same-day ^GDAXI keeps its day range: %+v", d)
 	}
 	for key, reason := range e.Quality.MissingReasons {
-		if reason == ReasonHoliday {
+		// ^FVX shares ^TNX's SIFMA calendar, so it is the one holiday row.
+		if reason == ReasonHoliday && key != "quote:^FVX" {
 			t.Errorf("%s: unexpected holiday reason", key)
 		}
+	}
+	if r := e.Quality.MissingReasons["quote:^FVX"]; r != ReasonHoliday {
+		t.Errorf("^FVX: %q, want holiday (sifma is closed)", r)
 	}
 	if r := e.Quality.MissingReasons["series:NQ=F"]; r != ReasonNoBars {
 		t.Errorf("NQ=F series: %q (contextMarket must not produce holiday)", r)
@@ -894,5 +898,298 @@ func TestInstrumentSessionTag(t *testing.T) {
 	e = buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, quotes(eveningAt, "^GSPC"), nil, nil, nil, "m", false, nil, eveningAt)
 	if got = byRow(e); got["^GSPC"] != nil {
 		t.Errorf("regular day: %v", *got["^GSPC"])
+	}
+}
+
+// MARK: - S4 cross-asset catalog
+
+// contextFixtures maps each context symbol to the real Yahoo payload it was
+// verified against (testdata/quote_1d_*.json). ^N225 and ^TNX have none.
+var contextFixtures = map[string]string{
+	"^HSI": "HSI", "^KS11": "KS11", "000300.SS": "CSI300", "^TWII": "TWII",
+	"^FVX": "FVX", "DX-Y.NYB": "DXY", "EURUSD=X": "EURUSD", "USDJPY=X": "USDJPY",
+	"BZ=F": "BZ", "CL=F": "CL", "GC=F": "GC", "HG=F": "HG", "^VIX": "VIX", "BTC-USD": "BTC",
+}
+
+func TestContextCatalogHasMetaForEverySymbol(t *testing.T) {
+	for _, slot := range slots {
+		for _, in := range catalogInstruments(slot) {
+			meta, ok := instrumentMetas[in.Symbol]
+			if !ok || meta.assetClass == "" || meta.unit == "" {
+				t.Errorf("%s %s: meta %+v", slot, in.Symbol, meta)
+			}
+			if in.Symbol == "JPY=X" {
+				t.Error("JPY=X is Yahoo's request symbol; the quote's own symbol is USDJPY=X")
+			}
+		}
+	}
+	// A symbol that differs from the payload's meta symbol would never match
+	// a quote: the row would be reported missing forever.
+	for _, in := range contextInstruments {
+		name, ok := contextFixtures[in.Symbol]
+		if !ok {
+			continue
+		}
+		raw, err := os.ReadFile("testdata/quote_1d_" + name + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := yahoochart.ParseQuote(raw)
+		if err != nil || q == nil {
+			t.Fatalf("%s: %v %v", name, q, err)
+		}
+		if q.Symbol != in.Symbol {
+			t.Errorf("catalog %q, payload meta symbol %q", in.Symbol, q.Symbol)
+		}
+	}
+	for symbol := range contextFixtures {
+		found := false
+		for _, in := range contextInstruments {
+			found = found || in.Symbol == symbol
+		}
+		if !found {
+			t.Errorf("%s has a payload but is not a context instrument", symbol)
+		}
+	}
+	var order []string
+	for _, in := range contextInstruments {
+		order = append(order, in.Symbol)
+	}
+	want := []string{"^N225", "^HSI", "^KS11", "000300.SS", "^TWII", "^TNX", "^FVX", "DX-Y.NYB", "EURUSD=X", "USDJPY=X", "BZ=F", "CL=F", "GC=F", "HG=F", "^VIX", "BTC-USD"}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("order %v", order)
+	}
+}
+
+// goldenGroups were captured from formatGroups before S4 touched the
+// catalog: the default payload must not move.
+const (
+	goldenMorningGroups = `[{"id":"eu_open","title":"European open mixed","tone":"flat","rows":[{"symbol":"^GDAXI","flag":"🇩🇪","name":"DAX","level":"25,032","changePercent":"0.77%","direction":"down"},{"symbol":"^FCHI","flag":"🇫🇷","name":"CAC 40","level":"8,101","changePercent":"0.62%","direction":"up"},{"symbol":"^STOXX50E","flag":"🇪🇺","name":"Euro Stoxx 50","level":"5,400","changePercent":"0.18%","direction":"down"}]},{"id":"us_futures","title":"US futures lower","tone":"down","rows":[{"symbol":"NQ=F","flag":"🇺🇸","name":"Nasdaq 100","level":"31,243","changePercent":"0.51%","direction":"down"},{"symbol":"ES=F","flag":"🇺🇸","name":"S&P 500","level":"7,830","changePercent":"0.60%","direction":"down"}]}]`
+	goldenEveningGroups = `[{"id":"eu_close","title":"Europa fecha mista","tone":"flat","rows":[{"symbol":"^GDAXI","flag":"🇩🇪","name":"DAX","level":"25.032","changePercent":"0,77%","direction":"down"},{"symbol":"^FCHI","flag":"🇫🇷","name":"CAC 40","level":"8.101","changePercent":"0,62%","direction":"up"},{"symbol":"^STOXX50E","flag":"🇪🇺","name":"Euro Stoxx 50","level":"5.400","changePercent":"0,18%","direction":"down"}]},{"id":"us_close","title":"Wall Street fecha em queda","tone":"down","rows":[{"symbol":"^NDX","flag":"🇺🇸","name":"Nasdaq 100","level":"25.029","changePercent":"5,62%","direction":"down"},{"symbol":"^GSPC","flag":"🇺🇸","name":"S&P 500","level":"6.800","changePercent":"0,15%","direction":"up"},{"symbol":"^DJI","flag":"🇺🇸","name":"Dow Jones","level":"47.000","changePercent":"0,00%","direction":"flat"}]}]`
+)
+
+type s4Spec struct {
+	symbol, class, region, unit string
+	precision                   int
+}
+
+var s4Specs = []s4Spec{
+	{"^KS11", AssetIndex, "KR", UnitPoints, 2},
+	{"000300.SS", AssetIndex, "CN", UnitPoints, 2},
+	{"^TWII", AssetIndex, "TW", UnitPoints, 2},
+	{"^FVX", AssetRate, "US", UnitPercent, 3},
+	{"DX-Y.NYB", AssetFX, "US", UnitPoints, 2},
+	{"EURUSD=X", AssetFX, "", UnitFX, 4},
+	{"USDJPY=X", AssetFX, "", UnitFX, 3},
+	{"CL=F", AssetCommodity, "", UnitUSDBbl, 2},
+	{"GC=F", AssetCommodity, "", UnitUSDOz, 2},
+	{"HG=F", AssetCommodity, "", UnitUSDLb, 4},
+	{"^VIX", AssetVolatility, "US", UnitPoints, 2},
+	{"BTC-USD", AssetCrypto, "", UnitUSD, 0},
+}
+
+func TestNewInstrumentsInEdition(t *testing.T) {
+	var all []yahoochart.Quote
+	for _, in := range catalogInstruments(SlotEvening) {
+		all = append(all, eveningQuote(in.Symbol, 4.848+float64(len(all)), 4.704+float64(len(all))))
+	}
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, all, nil, nil, nil, "m", false, nil, eveningAt)
+	for _, m := range e.Quality.Missing {
+		if strings.HasPrefix(m, "quote:") {
+			t.Errorf("missing %s", m)
+		}
+	}
+	if len(e.Instruments) != len(catalogInstruments(SlotEvening)) {
+		t.Fatalf("%d instruments", len(e.Instruments))
+	}
+	bySymbol := map[string]EditionInstrument{}
+	for _, r := range e.Instruments {
+		bySymbol[r.Symbol] = r
+	}
+	for _, s := range s4Specs {
+		r, ok := bySymbol[s.symbol]
+		if !ok {
+			t.Errorf("%s missing", s.symbol)
+			continue
+		}
+		if r.AssetClass != s.class || r.Region != s.region || r.Unit != s.unit || r.Precision != s.precision {
+			t.Errorf("%s: %+v", s.symbol, r)
+		}
+		if r.Group != nil {
+			t.Errorf("%s is a context row but has group %q", s.symbol, *r.Group)
+		}
+		if (r.ChangeBps != nil) != (s.class == AssetRate) {
+			t.Errorf("%s changeBps %v", s.symbol, r.ChangeBps)
+		}
+	}
+	if r := bySymbol["^FVX"]; r.ChangeBps == nil || *r.ChangeBps != 14.4 {
+		t.Errorf("^FVX %+v", r)
+	}
+
+	// The default payload is unchanged: the new context quotes never reach the rows.
+	morning := []yahoochart.Quote{quote("^GDAXI", 25032, 25226), quote("^FCHI", 8100.5, 8050.25), quote("^STOXX50E", 5400, 5410), quote("NQ=F", 31243, 31403), quote("ES=F", 7830, 7877)}
+	evening := []yahoochart.Quote{quote("^GDAXI", 25032, 25226), quote("^FCHI", 8100.5, 8050.25), quote("^STOXX50E", 5400, 5410), quote("^NDX", 25029.33, 26519.65), quote("^GSPC", 6800.1, 6790), quote("^DJI", 47000, 47000)}
+	for _, in := range contextInstruments {
+		morning = append(morning, quote(in.Symbol, 104, 100))
+		evening = append(evening, quote(in.Symbol, 104, 100))
+	}
+	for _, c := range []struct {
+		slot, lang, want string
+		quotes           []yahoochart.Quote
+	}{{SlotMorning, LanguageEn, goldenMorningGroups, morning}, {SlotEvening, LanguagePtPT, goldenEveningGroups, evening}} {
+		got, _ := json.Marshal(formatGroups(c.slot, c.quotes, c.lang))
+		if g := strings.ReplaceAll(string(got), `\u0026`, "&"); g != c.want {
+			t.Errorf("%s groups changed:\n%s\nwant\n%s", c.slot, g, c.want)
+		}
+	}
+}
+
+func TestCurve(t *testing.T) {
+	tnx := eveningQuote("^TNX", 4.848, 4.904)
+	fvx := eveningQuote("^FVX", 4.660, 4.712)
+	c := curveFrom([]yahoochart.Quote{tnx, fvx})
+	if c == nil {
+		t.Fatal("no curve")
+	}
+	if c.Name != "5s10s" || c.Bps != 18.8 || c.ChangeBps != -0.4 || c.AsOf != formatISOSeconds(tnx.MarketTime) {
+		t.Fatalf("%+v", c)
+	}
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{tnx, fvx}, nil, nil, nil, "m", false, nil, eveningAt)
+	if e.Curve == nil || *e.Curve != *c {
+		t.Fatalf("edition curve %+v", e.Curve)
+	}
+	raw, _ := json.Marshal(e)
+	if !strings.Contains(string(raw), `"curve":{"name":"5s10s","bps":18.8,"changeBps":-0.4,"asOf":`) {
+		t.Fatalf("%s", raw)
+	}
+	none, _ := json.Marshal(buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, nil, nil, nil, nil, "m", false, nil, eveningAt))
+	if strings.Contains(string(none), `"curve"`) {
+		t.Fatalf("%s", none)
+	}
+}
+
+func TestCurveRequiresFreshPair(t *testing.T) {
+	tnx := eveningQuote("^TNX", 4.848, 4.904)
+	stamped := func(d time.Duration) yahoochart.Quote {
+		q := eveningQuote("^FVX", 4.660, 4.712)
+		q.MarketTime = tnx.MarketTime.Add(d)
+		return q
+	}
+	if c := curveFrom([]yahoochart.Quote{tnx, stamped(-2 * time.Hour)}); c != nil {
+		t.Errorf("2 h apart: %+v", c)
+	}
+	if c := curveFrom([]yahoochart.Quote{tnx, stamped(2 * time.Hour)}); c != nil {
+		t.Errorf("2 h apart, fvx newer: %+v", c)
+	}
+	if c := curveFrom([]yahoochart.Quote{tnx}); c != nil {
+		t.Errorf("fvx missing: %+v", c)
+	}
+	if c := curveFrom([]yahoochart.Quote{stamped(0)}); c != nil {
+		t.Errorf("tnx missing: %+v", c)
+	}
+	if c := curveFrom([]yahoochart.Quote{tnx, stamped(-30 * time.Minute)}); c == nil || c.AsOf != formatISOSeconds(tnx.MarketTime) {
+		t.Errorf("30 min apart: %+v", c)
+	}
+	if c := curveFrom([]yahoochart.Quote{tnx, stamped(-60 * time.Minute)}); c == nil {
+		t.Error("exactly 60 min apart must still be set")
+	}
+	if c := curveFrom([]yahoochart.Quote{tnx, stamped(30 * time.Minute)}); c == nil || c.AsOf != formatISOSeconds(tnx.MarketTime.Add(30*time.Minute)) {
+		t.Errorf("asOf is the later stamp: %+v", c)
+	}
+}
+
+func TestGroundedNumbersIncludeCurve(t *testing.T) {
+	f := buildFacts(SlotEvening, "2026-11-20", []yahoochart.Quote{eveningQuote("^TNX", 4.848, 4.904), eveningQuote("^FVX", 4.660, 4.712)}, nil, nil, nil, eveningAt)
+	if f.Curve == nil || f.Curve.Name != "5s10s" || f.Curve.Bps != 18.8 || f.Curve.ChangeBps != -0.4 {
+		t.Fatalf("%+v", f.Curve)
+	}
+	grounded := f.GroundedNumbers()
+	for _, want := range []float64{18.8, 19, -0.4, 0.4} {
+		found := false
+		for _, g := range grounded {
+			found = found || g == want
+		}
+		if !found {
+			t.Errorf("%v not grounded in %v", want, grounded)
+		}
+	}
+	raw, _ := json.Marshal(f)
+	if !strings.Contains(string(raw), `"curve":{"name":"5s10s","bps":18.8,"changeBps":-0.4}`) {
+		t.Fatalf("%s", raw)
+	}
+	empty, _ := json.Marshal(buildFacts(SlotEvening, "2026-11-20", nil, nil, nil, nil, eveningAt))
+	if strings.Contains(string(empty), `"curve"`) {
+		t.Fatalf("%s", empty)
+	}
+}
+
+func TestQuotesFetchedLogged(t *testing.T) {
+	var buf bytes.Buffer
+	g := newGenerator([]yahoochart.Quote{daxQuote, quote("BTC-USD", 60000, 59000)}, nil, &scriptedClient{replies: []any{draftJSON(3)}})
+	g.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	if _, err := g.Generate(context.Background(), testDue); err != nil {
+		t.Fatal(err)
+	}
+	var lines []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) == nil && m["msg"] == "market_brief_quotes_fetched" {
+			lines = append(lines, m)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%d lines: %s", len(lines), buf.String())
+	}
+	// testDue is a morning slot: 5 rows + 16 context instruments.
+	if lines[0]["requested"] != float64(len(catalogInstruments(SlotMorning))) || lines[0]["requested"] != float64(21) || lines[0]["received"] != float64(2) {
+		t.Fatalf("%v", lines[0])
+	}
+}
+
+// MARK: - S4 fix wave 1
+
+func TestFactsKeepNativePrecision(t *testing.T) {
+	f := buildFacts(SlotEvening, "2026-11-20", []yahoochart.Quote{
+		eveningQuote("EURUSD=X", 1.0975, 1.0982), eveningQuote("HG=F", 5.4335, 5.4101),
+		eveningQuote("USDJPY=X", 159.259, 159.123), eveningQuote("^TNX", 4.848, 4.904),
+		eveningQuote("^NDX", 25029.334, 26519.651),
+	}, nil, nil, nil, eveningAt)
+	want := map[string][2]float64{
+		"EURUSD=X": {1.0975, 1.0982}, "HG=F": {5.4335, 5.4101}, "USDJPY=X": {159.259, 159.123},
+		"^TNX": {4.848, 4.904}, "^NDX": {25029.33, 26519.65},
+	}
+	grounded := f.GroundedNumbers()
+	for _, q := range f.Quotes {
+		w := want[q.Symbol]
+		if q.Price != w[0] || q.PreviousClose != w[1] {
+			t.Errorf("%s: %v %v, want %v", q.Symbol, q.Price, q.PreviousClose, w)
+		}
+		for _, v := range w {
+			found := false
+			for _, g := range grounded {
+				found = found || g == v
+			}
+			if !found {
+				t.Errorf("%s %v not grounded", q.Symbol, v)
+			}
+		}
+	}
+}
+
+func TestCurveSkippedOnSifmaHoliday(t *testing.T) {
+	quotes := []yahoochart.Quote{eveningQuote("^TNX", 4.848, 4.904), eveningQuote("^FVX", 4.660, 4.712)}
+	due := Due{TradingDate: "2026-11-20", Slot: SlotEvening}
+	holiday := []MarketSession{{Market: "sifma", Status: SessionClosed}}
+	e := buildEdition(due, quotes, nil, nil, holiday, "m", false, nil, eveningAt)
+	f := buildFacts(due.Slot, due.TradingDate, quotes, nil, nil, holiday, eveningAt)
+	if e.Curve != nil || f.Curve != nil {
+		t.Fatalf("curve on a SIFMA holiday: %+v %+v", e.Curve, f.Curve)
+	}
+	for _, open := range [][]MarketSession{nil, {{Market: "nyse", Status: SessionClosed}}} {
+		e = buildEdition(due, quotes, nil, nil, open, "m", false, nil, eveningAt)
+		f = buildFacts(due.Slot, due.TradingDate, quotes, nil, nil, open, eveningAt)
+		if e.Curve == nil || f.Curve == nil {
+			t.Fatalf("no curve with sifma open: %+v %+v", e.Curve, f.Curve)
+		}
 	}
 }

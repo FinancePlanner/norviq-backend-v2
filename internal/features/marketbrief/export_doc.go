@@ -97,6 +97,7 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 	if e != nil {
 		doc.Chart = docChart(e, open, lang, str)
 		doc.CrossAsset = docCrossAsset(e, lang, str)
+		doc.MarketNotes = docMarketNotes(e, str)
 		doc.Sessions = docSessions(e, str)
 		doc.Missing = docMissing(e, str)
 		doc.Written = docWritten(e.Provenance, lang, str)
@@ -114,6 +115,8 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 
 type docStrings struct {
 	theOpen, theClose, rates, commodities, asia, intradayChart, quote string
+	currencies, volatility, crypto                                    string
+	spread, bitcoinNote                                               string
 	marketData, published, lisbon                                     string
 	closed, shortened, closesAt                                       string // closesAt has a %s for the time
 	holidayName                                                       bool   // closed lines name the holiday (English only)
@@ -207,6 +210,11 @@ var docNamesPT = func() map[string]string {
 	m["ES=F"] = "Futuros do S&P 500"
 	m["BZ=F"] = "Petróleo Brent"
 	m["^TNX"] = "Yield do Tesouro dos EUA a 10 anos"
+	m["^FVX"] = "Yield do Tesouro dos EUA a 5 anos"
+	m["DX-Y.NYB"] = "Índice do dólar"
+	m["CL=F"] = "Crude WTI"
+	m["GC=F"] = "Ouro"
+	m["HG=F"] = "Cobre"
 	return m
 }()
 
@@ -215,6 +223,8 @@ func docStringsFor(lang string) docStrings {
 		return docStrings{
 			theOpen: "A Abertura", theClose: "O Fecho",
 			rates: "Taxas de juro", commodities: "Matérias-primas", asia: "Ásia",
+			currencies: "Câmbio", volatility: "Volatilidade", crypto: "Cripto",
+			spread: "Spread 5s10s dos EUA", bitcoinNote: "A variação da Bitcoin é desde as 00:00 UTC.",
 			intradayChart: "gráfico intradiário", quote: "cotação",
 			marketData: "Dados de mercado", published: "Publicado", lisbon: "Lisboa",
 			closed: "encerrado (feriado)", shortened: "sessão reduzida", closesAt: "fecha às %s",
@@ -227,6 +237,8 @@ func docStringsFor(lang string) docStrings {
 	return docStrings{
 		theOpen: "The Open", theClose: "The Close",
 		rates: "Rates", commodities: "Commodities", asia: "Asia",
+		currencies: "Currencies", volatility: "Volatility", crypto: "Crypto",
+		spread: "US 5s10s spread", bitcoinNote: "Bitcoin's move is from 00:00 UTC.",
 		intradayChart: "intraday chart", quote: "quote",
 		marketData: "Market data", published: "Published", lisbon: "Lisbon",
 		closed: "closed", holidayName: true, shortened: "shortened session", closesAt: "closes %s",
@@ -379,11 +391,14 @@ func formatSignedPercent(v float64, lang string) string {
 
 // formatBps is a yield's move: "−13.9 bp" / "−13,9 p.b.".
 func formatBps(v float64, lang string) string {
-	unit := " bp"
+	return formatSigned(v, 1, lang) + bpsUnit(lang)
+}
+
+func bpsUnit(lang string) string {
 	if lang == LanguagePtPT {
-		unit = " p.b."
+		return " p.b."
 	}
-	return formatSigned(v, 1, lang) + unit
+	return " bp"
 }
 
 // shortSymbol is the ticker for the card meta line ("NDX").
@@ -606,15 +621,20 @@ func docChart(e *Edition, open bool, lang string, str docStrings) *export.ChartD
 	return &export.ChartData{Series: out, T0: t0, T1: t1, TZ: tz}
 }
 
-// docCrossAsset is rates (in basis points, never the relative change),
-// commodities and Asia: the instruments that belong to no brief group.
+// docCrossAsset is rates (in basis points, never the relative change) and
+// the 5s10s curve, currencies, commodities, volatility, crypto and Asia: the
+// instruments that belong to no brief group. A section appears only when it
+// has a row.
 func docCrossAsset(e *Edition, lang string, str docStrings) []export.Row {
 	sections := []struct {
 		class, title string
 		rows         []export.Row
 	}{
 		{AssetRate, str.rates, nil},
+		{AssetFX, str.currencies, nil},
 		{AssetCommodity, str.commodities, nil},
+		{AssetVolatility, str.volatility, nil},
+		{AssetCrypto, str.crypto, nil},
 		{AssetIndex, str.asia, nil},
 	}
 	for k := range e.Instruments {
@@ -637,21 +657,54 @@ func docCrossAsset(e *Edition, lang string, str docStrings) []export.Row {
 				row.Level = formatPrecise(in.Last, in.Precision, lang) + "%"
 				row.Dir = DirectionFlat
 			default:
-				row.Level = formatPrecise(in.Last, in.Precision, lang)
-				if in.Unit == UnitUSDBbl {
-					row.Level = "$" + formatNumber(in.Last, 2, lang)
-				}
+				row.Level = crossLevel(in, lang)
 				row.Change = formatSignedPercent(in.ChangePct, lang)
 				row.Dir = dirOf(in.ChangePct, 2)
 			}
 			sections[i].rows = append(sections[i].rows, row)
 		}
 	}
+	if c := e.Curve; c != nil {
+		// The slope closes the rates section; its move is the 10-year's
+		// change minus the 5-year's, already in basis points.
+		sections[0].rows = append(sections[0].rows, export.Row{
+			Section: str.rates, Name: drawable(str.spread),
+			Level:  formatPrecise(c.Bps, 1, lang) + bpsUnit(lang),
+			Change: formatBps(c.ChangeBps, lang), Dir: dirOf(c.ChangeBps, 1),
+		})
+	}
 	rows := []export.Row{}
 	for _, s := range sections {
 		rows = append(rows, s.rows...)
 	}
 	return rows
+}
+
+// crossLevel is a non-rate row's level by unit: dollars for barrels, ounces,
+// pounds and bitcoin, and the instrument's own precision for currencies. The
+// "$" leads in both languages, as Brent's always has.
+func crossLevel(in *EditionInstrument, lang string) string {
+	switch in.Unit {
+	case UnitUSDBbl:
+		return "$" + formatNumber(in.Last, 2, lang)
+	case UnitUSDOz, UnitUSDLb, UnitUSD:
+		return "$" + formatNumber(in.Last, in.Precision, lang)
+	case UnitFX:
+		return formatNumber(in.Last, in.Precision, lang)
+	}
+	return formatPrecise(in.Last, in.Precision, lang)
+}
+
+// docMarketNotes are the lines the "Market data" block adds for what the
+// edition holds: bitcoin trades round the clock, so its move is from 00:00
+// UTC rather than from a session close.
+func docMarketNotes(e *Edition, str docStrings) []string {
+	for k := range e.Instruments {
+		if e.Instruments[k].AssetClass == AssetCrypto {
+			return []string{str.bitcoinNote}
+		}
+	}
+	return nil
 }
 
 // docSessions gives each market closed or on a shortened session today one
@@ -674,7 +727,7 @@ func docMissing(e *Edition, str docStrings) []string {
 			continue
 		}
 		kind, symbol, _ := strings.Cut(m, ":")
-		name := str.name(symbol, symbol)
+		name := docMissingName(symbol, str)
 		if kind == "series" {
 			out = append(out, drawable(name+" — "+str.intradayChart))
 		} else {
@@ -682,6 +735,18 @@ func docMissing(e *Edition, str docStrings) []string {
 		}
 	}
 	return out
+}
+
+// docMissingName is a missing symbol's display name: the doc name maps, then
+// the catalog's own name, and the raw symbol only for one neither knows.
+func docMissingName(symbol string, str docStrings) string {
+	if n, ok := str.names[symbol]; ok {
+		return n
+	}
+	if in, ok := catalogInstrument(symbol); ok {
+		return in.Name
+	}
+	return symbol
 }
 
 // sessionLine words one market session. The holiday's English name is

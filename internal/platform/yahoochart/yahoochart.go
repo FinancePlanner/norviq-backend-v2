@@ -100,7 +100,7 @@ func New(baseURL string, client *http.Client, logger *slog.Logger) *Client {
 	return &Client{BaseURL: baseURL, HTTP: client, Logger: logger}
 }
 
-// Quotes implements QuoteProvider. Sequential on purpose: about a dozen
+// Quotes implements QuoteProvider. Sequential on purpose: 21 or 22
 // calls twice a day does not need concurrency, and a burst is what gets an
 // IP throttled.
 func (c *Client) Quotes(ctx context.Context, symbols []string, now time.Time) []Quote {

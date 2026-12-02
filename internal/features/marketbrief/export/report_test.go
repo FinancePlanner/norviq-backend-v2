@@ -986,3 +986,93 @@ func TestReportSixRangedRowsKeepLeadOnCover(t *testing.T) {
 		})
 	}
 }
+
+// crossAssetRows is a full Close's cross-asset table: every section and
+// seventeen rows.
+func crossAssetRows(lang string) []Row {
+	titles := []string{"Rates", "Currencies", "Commodities", "Volatility", "Crypto", "Asia"}
+	if lang == "pt-PT" {
+		titles = []string{"Taxas de juro", "Câmbio", "Matérias-primas", "Volatilidade", "Cripto", "Ásia"}
+	}
+	var rows []Row
+	for sec, n := range []int{3, 3, 4, 1, 1, 5} {
+		for k := 0; k < n; k++ {
+			rows = append(rows, Row{Section: titles[sec], Name: fmt.Sprintf("Row %d.%d", sec, k), Level: "1,234.56", Change: "+0.50%", Dir: "up"})
+		}
+	}
+	return rows
+}
+
+// A full Close paginates cleanly wherever the table lands: each section's
+// heading shares a page with its first row, and the page count is the one
+// ReportPages promises.
+func TestReportFullCrossAssetPaginates(t *testing.T) {
+	for _, lang := range []string{"en", "pt-PT"} {
+		for extra := 0; extra <= 8; extra++ {
+			t.Run(fmt.Sprintf("%s/%d", lang, extra), func(t *testing.T) {
+				d := richReportDoc(lang)
+				d.CrossAsset = crossAssetRows(lang)
+				d.MarketNotes = []string{"Bitcoin's move is from 00:00 UTC."}
+				for k := 0; k < extra; k++ {
+					d.Stories = append(d.Stories, Story{Rank: 6 + k, Text: strings.Repeat("Filler words for story. ", 12), SourceHost: "example.com"})
+				}
+				// Real font metrics, as the PDF is drawn with.
+				rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+				n := DrawReport(rec, d)
+				if want := ReportPages(d); n != want {
+					t.Errorf("drew %d pages, ReportPages says %d", n, want)
+				}
+				ops := textOps(rec.RecordingSurface)
+				seen := map[string]bool{}
+				for i, row := range d.CrossAsset {
+					if seen[row.Section] {
+						continue
+					}
+					seen[row.Section] = true
+					name := -1
+					for j, op := range ops {
+						if op.Text == row.Name {
+							name = j
+							break
+						}
+					}
+					if name <= 0 {
+						t.Fatalf("row %d %q was not drawn", i, row.Name)
+					}
+					// The heading is drawn letter by letter just before the row.
+					head := ops[name-1]
+					upper := []rune(strings.ToUpper(row.Section))
+					if head.Font != SansSemiBold || head.Size != labelSize || head.Text != string(upper[len(upper)-1]) {
+						t.Fatalf("section %q: the text before its first row is %+v", row.Section, head)
+					}
+					if head.Page != ops[name].Page {
+						t.Errorf("section %q: heading on page %d, first row on page %d", row.Section, head.Page+1, ops[name].Page+1)
+					}
+				}
+				if len(seen) != 6 {
+					t.Errorf("%d sections drawn, want 6", len(seen))
+				}
+			})
+		}
+	}
+}
+
+func TestReportDrawsMarketNotes(t *testing.T) {
+	has := func(d Doc) bool {
+		rec, _ := recordReport(d)
+		for _, op := range textOps(rec) {
+			if strings.Contains(op.Text, "Bitcoin") {
+				return true
+			}
+		}
+		return false
+	}
+	d := fixtureDoc("en")
+	if has(d) {
+		t.Fatal("premise: the fixture mentions Bitcoin")
+	}
+	d.MarketNotes = []string{"Bitcoin's move is from 00:00 UTC."}
+	if !has(d) {
+		t.Error("the note is not drawn in the methodology")
+	}
+}

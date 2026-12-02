@@ -72,6 +72,16 @@ type Facts struct {
 	// Sessions lists markets closed or on a shortened session today; absent
 	// on a regular day.
 	Sessions []MarketSession `json:"sessions,omitempty"`
+	// Curve is the US 5s10s slope in basis points; absent unless both yields
+	// are fresh.
+	Curve *FactCurve `json:"curve,omitempty"`
+}
+
+// FactCurve is the 5s10s curve as the model sees it.
+type FactCurve struct {
+	Name      string  `json:"name"`
+	Bps       float64 `json:"bps"`
+	ChangeBps float64 `json:"changeBps"`
 }
 
 const (
@@ -91,15 +101,21 @@ func buildFacts(slot, tradingDate string, quotes []yahoochart.Quote, news []news
 		if in, ok := catalogInstrument(q.Symbol); ok {
 			name = in.Name
 		}
+		// Quoted at the instrument's own precision, never fewer than two
+		// decimals: EUR/USD 1.0975 must not become 1.10.
+		places := max(2, instrumentMetas[q.Symbol].precision)
 		fq := FactQuote{
 			Symbol: q.Symbol, Name: name,
-			Price: round2(q.Price), PreviousClose: round2(q.PreviousClose), ChangePercent: round2(q.ChangePercent()),
+			Price: roundTo(q.Price, places), PreviousClose: roundTo(q.PreviousClose, places), ChangePercent: round2(q.ChangePercent()),
 		}
 		if isYield(q.Symbol) {
 			bps := changeBps(q)
 			fq.ChangeBps = &bps
 		}
 		f.Quotes = append(f.Quotes, fq)
+	}
+	if c := curveFor(quotes, sessions); c != nil {
+		f.Curve = &FactCurve{Name: c.Name, Bps: c.Bps, ChangeBps: c.ChangeBps}
 	}
 	recent := []newsprovider.Item{}
 	for _, n := range news {
@@ -143,6 +159,11 @@ func (f Facts) GroundedNumbers() []float64 {
 			out = append(out, *q.ChangeBps, math.Abs(*q.ChangeBps), math.Round(math.Abs(*q.ChangeBps)))
 		} else {
 			out = append(out, q.ChangePercent, math.Abs(q.ChangePercent))
+		}
+	}
+	if f.Curve != nil {
+		for _, v := range []float64{f.Curve.Bps, f.Curve.ChangeBps} {
+			out = append(out, v, math.Abs(v), math.Round(math.Abs(v)))
 		}
 	}
 	for _, e := range f.Earnings {

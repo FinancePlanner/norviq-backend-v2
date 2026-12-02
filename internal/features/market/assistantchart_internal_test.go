@@ -2,6 +2,7 @@ package market
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -176,4 +177,31 @@ func TestBuildChartPartialAllEmpty(t *testing.T) {
 	_, missing, err := BuildChartPartial(context.Background(), nil, baseQuery("EMPTY"))
 	isErr(t, err)
 	eq(t, []MissingSymbol{{Symbol: "EMPTY", Reason: "no_data"}}, missing)
+}
+
+// Every validation failure is ErrChartQueryInvalid, so the assistant can show
+// our message to the model; a provider failure or "no data" is not.
+func TestBuildChartPartialValidationErrorsAreTyped(t *testing.T) {
+	stubFetchSymbol(t, map[string]error{"BAD": httpx.Abort(402, "plan"), "DOWN": httpx.Abort(503, "down")})
+	invalid := []ChartQuery{
+		{MetricKeys: []string{"revenue"}, Period: "annual", Years: 5},
+		baseQuery("A", "B", "C", "D", "E"),
+		{Symbols: []string{"AAPL"}, Period: "annual", Years: 5},
+		{Symbols: []string{"AAPL"}, MetricKeys: make([]string, chartMaxMetrics+1), Period: "annual", Years: 5},
+		{Symbols: []string{"AAPL"}, MetricKeys: []string{"nope"}, Period: "annual", Years: 5},
+		{Symbols: []string{"AAPL"}, MetricKeys: []string{"revenue"}, Period: "annual", Years: 0},
+		{Symbols: []string{"AAPL"}, MetricKeys: []string{"revenue"}, Period: "ttm", Years: 5},
+	}
+	for i, q := range invalid {
+		_, _, err := BuildChartPartial(context.Background(), nil, q)
+		if !errors.Is(err, ErrChartQueryInvalid) {
+			t.Fatalf("case %d: want ErrChartQueryInvalid, got %v", i, err)
+		}
+	}
+	for _, sym := range []string{"BAD", "DOWN"} {
+		_, _, err := BuildChartPartial(context.Background(), nil, baseQuery(sym))
+		if err == nil || errors.Is(err, ErrChartQueryInvalid) {
+			t.Fatalf("%s: want an untyped error, got %v", sym, err)
+		}
+	}
 }

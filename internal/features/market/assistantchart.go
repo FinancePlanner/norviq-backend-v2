@@ -25,6 +25,10 @@ type ChartQuery struct {
 	Years      int      // 1-10
 }
 
+// ErrChartQueryInvalid wraps every validation failure of a ChartQuery. Its
+// message is ours, never the provider's, so a caller may show it to the model.
+var ErrChartQueryInvalid = errors.New("invalid chart query")
+
 // MissingSymbol is a requested symbol that is not in the chart.
 // Reason is "unavailable" (the provider has no data plan or no such symbol)
 // or "no_data" (served, but no statement rows).
@@ -62,24 +66,24 @@ func BuildChartPartial(ctx context.Context, svc *marketdata.Service, q ChartQuer
 		symbols = append(symbols, n)
 	}
 	if len(symbols) == 0 {
-		return ChartBuilderResponse{}, nil, errors.New("at least one symbol is required")
+		return ChartBuilderResponse{}, nil, fmt.Errorf("%w: at least one symbol is required", ErrChartQueryInvalid)
 	}
 	if len(symbols) > assistantChartMaxSymbols {
-		return ChartBuilderResponse{}, nil, fmt.Errorf("at most %d symbols are supported", assistantChartMaxSymbols)
+		return ChartBuilderResponse{}, nil, fmt.Errorf("%w: at most %d symbols are supported", ErrChartQueryInvalid, assistantChartMaxSymbols)
 	}
 	if len(q.MetricKeys) == 0 {
-		return ChartBuilderResponse{}, nil, errors.New("at least one metric is required")
+		return ChartBuilderResponse{}, nil, fmt.Errorf("%w: at least one metric is required", ErrChartQueryInvalid)
 	}
 	if len(q.MetricKeys) > chartMaxMetrics {
-		return ChartBuilderResponse{}, nil, fmt.Errorf("at most %d metrics are supported", chartMaxMetrics)
+		return ChartBuilderResponse{}, nil, fmt.Errorf("%w: at most %d metrics are supported", ErrChartQueryInvalid, chartMaxMetrics)
 	}
 	for _, k := range q.MetricKeys {
 		if !ChartCatalogHas(k) {
-			return ChartBuilderResponse{}, nil, fmt.Errorf("unknown metric key: %s", k)
+			return ChartBuilderResponse{}, nil, fmt.Errorf("%w: unknown metric key: %s", ErrChartQueryInvalid, k)
 		}
 	}
 	if q.Years < 1 || q.Years > 10 {
-		return ChartBuilderResponse{}, nil, errors.New("years must be between 1 and 10")
+		return ChartBuilderResponse{}, nil, fmt.Errorf("%w: years must be between 1 and 10", ErrChartQueryInvalid)
 	}
 	var period string
 	limit := q.Years
@@ -90,7 +94,7 @@ func BuildChartPartial(ctx context.Context, svc *marketdata.Service, q ChartQuer
 		period = chartPeriodQuarter
 		limit = min(q.Years*4, chartMaxLimit)
 	default:
-		return ChartBuilderResponse{}, nil, errors.New("period must be annual or quarterly")
+		return ChartBuilderResponse{}, nil, fmt.Errorf("%w: period must be annual or quarterly", ErrChartQueryInvalid)
 	}
 
 	r := chartRequest{symbol: symbols[0], metricKeys: q.MetricKeys, period: period, limit: limit, compare: symbols[1:]}

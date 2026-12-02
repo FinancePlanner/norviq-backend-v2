@@ -4,6 +4,7 @@ package features
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -450,6 +451,41 @@ func wireQuickAssistantSources(d *server.Deps, src *assistant.Sources) {
 		src.Earnings = calendar.Fetch
 	}
 	src.ExtendedReads = extendedAssistantReads(d)
+
+	if svc, err := market.SharedService(d); err != nil {
+		d.Logger.Error("assistant_source_unavailable", "source", "chart_data", "error", err)
+	} else {
+		gate := entitlements.NamedGate{Service: entitlements.NewFromEnv(d.DB)}
+		src.ChartData = newChartDataSource(gate, func(ctx context.Context, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+			resp, missing, err := market.BuildChartPartial(ctx, svc, q)
+			// The model only ever sees a fixed string for a provider failure,
+			// so this log is the one place it is recorded.
+			if err != nil && len(missing) == 0 && ctx.Err() == nil && !errors.Is(err, market.ErrChartQueryInvalid) {
+				d.Logger.Warn("assistant_chart_build_failed", "error", err)
+			}
+			return resp, missing, err
+		})
+	}
+}
+
+// chartPremiumGate is the premium check build_chart's data passes first.
+type chartPremiumGate interface {
+	RequirePremium(ctx context.Context, feature string, userID uuid.UUID) error
+}
+
+// newChartDataSource is assistant.Sources.ChartData: the market-fundamentals
+// premium gate, the same one the chart-builder route uses, then build. A
+// denial returns the gate's error and never builds.
+func newChartDataSource(
+	gate chartPremiumGate,
+	build func(ctx context.Context, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error),
+) func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+	return func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+		if err := gate.RequirePremium(ctx, market.PremiumMarketFundamentals, userID); err != nil {
+			return market.ChartBuilderResponse{}, nil, err
+		}
+		return build(ctx, q)
+	}
 }
 
 // extendedAssistantReads builds the readers behind the extended tools. A feature

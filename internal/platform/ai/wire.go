@@ -36,6 +36,18 @@ type Message struct {
 	// Usage is what the reply cost, set by the adapter that made the call.
 	// It never marshals and is nil on a message built any other way.
 	Usage *Usage `json:"-"`
+	// Sources are the pages a server-side search returned, de-duplicated by
+	// URL in first-seen order. It never marshals. Only an adapter that ran a
+	// search tool sets it (non-nil, and empty when the searches found
+	// nothing); it is nil on a message built any other way.
+	Sources []WebSource `json:"-"`
+}
+
+// WebSource is one page a server-side search returned.
+type WebSource struct {
+	URL     string // as returned, unmodified
+	Title   string
+	PageAge string // opaque provider text, "" when absent
 }
 
 // Usage is a reply's token count and, from an adapter that ran a search

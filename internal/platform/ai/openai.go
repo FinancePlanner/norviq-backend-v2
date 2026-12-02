@@ -217,11 +217,29 @@ func completeResumingTruncation(
 				ReasoningDetails: next.Message.ReasoningDetails,
 				Reasoning:        next.Message.Reasoning,
 				Usage:            result.Message.Usage.plus(next.Message.Usage),
+				Sources:          mergeSources(result.Message.Sources, next.Message.Sources),
 			},
 			FinishReason: next.FinishReason,
 		}
 	}
 	return result.Message, nil
+}
+
+// mergeSources joins two rounds' sources, de-duplicated by URL, first wins.
+// It stays nil when neither round ran a search tool.
+func mergeSources(first, later []WebSource) []WebSource {
+	if first == nil && later == nil {
+		return nil
+	}
+	merged := make([]WebSource, 0, len(first)+len(later))
+	seen := map[string]bool{}
+	for _, s := range append(append([]WebSource(nil), first...), later...) {
+		if !seen[s.URL] {
+			seen[s.URL] = true
+			merged = append(merged, s)
+		}
+	}
+	return merged
 }
 
 func (c *OpenAIClient) logger() *slog.Logger {

@@ -2,8 +2,11 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"net/http"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +141,75 @@ func TestDashboardFlagOffDailyChangeLiteral(t *testing.T) {
 	if len(got.TopPerformers) != 2 || got.TopPerformers[0].Symbol != "AAPL" || got.TopPerformers[0].Change != 19.99 ||
 		got.TopPerformers[1].Symbol != "NOVO" || got.TopPerformers[1].Change != 27.99 {
 		t.Fatalf("performers %+v", got.TopPerformers)
+	}
+}
+
+// get is the raw body of an authenticated GET.
+func (a *fxDashApp) get(t *testing.T, path string) []byte {
+	t.Helper()
+	r := a.Do(http.MethodGet, path, a.token, nil)
+	if r.Status != http.StatusOK {
+		t.Fatalf("%s: %d %s", path, r.Status, r.Body)
+	}
+	return r.Body
+}
+
+// keysOf decodes a JSON object and returns its keys, sorted.
+func keysOf(t *testing.T, body []byte) []string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// asOfRE matches why-moved's wall-clock asOf.
+var asOfRE = regexp.MustCompile(`"asOf":"[^"]*"`)
+
+// Characterisation over HTTP: GET /v1/dashboard with the flag off on the
+// statistics brief's data is, byte for byte, what the code before display
+// currency returns.
+func TestDashboardFlagOffLiteral(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "false")
+	a := newRealDashApp(t)
+	a.fxSeed(t)
+	body := a.get(t, "/v1/dashboard")
+	const want = `{"totalValue":2400,"dailyChange":47.98,"dailyChangePercent":2.04,` +
+		`"topPerformers":[{"symbol":"AAPL","change":19.99,"changePercent":2.04},{"symbol":"NOVO","change":27.99,"changePercent":2.04}],` +
+		`"bottomPerformers":[{"symbol":"AAPL","change":19.99,"changePercent":2.04},{"symbol":"NOVO","change":27.99,"changePercent":2.04}],` +
+		`"sectorAllocation":[{"sector":"Unknown","value":2400,"percent":100}]}`
+	if string(body) != want {
+		t.Fatalf("body\n got %s\nwant %s", body, want)
+	}
+	keys := keysOf(t, body)
+	if got := strings.Join(keys, ","); got != "bottomPerformers,dailyChange,dailyChangePercent,sectorAllocation,topPerformers,totalValue" {
+		t.Fatalf("keys %s", got)
+	}
+}
+
+// Characterisation over HTTP: why-moved with the flag off on the same data,
+// byte for byte apart from the wall-clock asOf.
+func TestWhyMovedFlagOffLiteral(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "false")
+	a := newRealDashApp(t)
+	a.fxSeed(t)
+	body := asOfRE.ReplaceAll(a.get(t, "/v1/dashboard/why-moved"), []byte(`"asOf":"-"`))
+	const want = `{"asOf":"-","portfolioChangePercent":2.04,"portfolioChangeValue":47.98,` +
+		`"movers":[{"symbol":"NOVO","changePercent":2.04,"contribution":27.99,"weightPercent":58.33},` +
+		`{"symbol":"AAPL","changePercent":2.04,"contribution":19.99,"weightPercent":41.67}],` +
+		`"context":{"indices":[],"topics":[]}}`
+	if string(body) != want {
+		t.Fatalf("body\n got %s\nwant %s", body, want)
+	}
+	keys := keysOf(t, body)
+	if got := strings.Join(keys, ","); got != "asOf,context,movers,portfolioChangePercent,portfolioChangeValue" {
+		t.Fatalf("keys %s", got)
 	}
 }
 

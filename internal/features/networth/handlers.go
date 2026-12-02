@@ -27,12 +27,15 @@ var rangeDays = map[string]int{"1m": 30, "3m": 90, "6m": 182, "1y": 365, "all": 
 
 const defaultRange = "1y"
 
-// parseRange is the window of ?range= (case-insensitive, default 1y); ok is
-// false for any other value, an empty one included.
+// parseRange is the window of ?range= (case-insensitive); absent, empty or
+// blank is the default, 1y. ok is false for any other value.
 func parseRange(raw *string) (days int, ok bool) {
-	key := defaultRange
+	key := ""
 	if raw != nil {
 		key = strings.ToLower(strings.TrimSpace(*raw))
+	}
+	if key == "" {
+		key = defaultRange
 	}
 	days, ok = rangeDays[key]
 	return days, ok

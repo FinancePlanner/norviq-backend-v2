@@ -17,6 +17,7 @@ import (
 	"norviq-api/internal/features/statistics"
 	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/marketdata"
+	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/portfoliodb"
 	"norviq-api/internal/testutil"
@@ -65,6 +66,11 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	// One clock for the fixtures and the handlers: "today" cannot move
+	// between seeding and the request, even across midnight UTC.
+	pinned, restore := time.Now().UTC(), portfolios.Now
+	portfolios.Now = func() time.Time { return pinned }
+	t.Cleanup(func() { portfolios.Now = restore })
 	h := &harness{quotes: &stubQuotes{}}
 	h.App = testutil.NewApp(t, []server.Feature{
 		portfolio.Feature{Quotes: h.quotes},
@@ -134,8 +140,9 @@ func (h *harness) snapRow(user, list uuid.UUID, day, currency string, market, ca
 
 func (h *harness) quoteSet(q map[string]marketdata.QuoteResponse) { h.quotes.quotes = q }
 
-// today is the UTC date back days ago, YYYY-MM-DD.
-func today(back int) string { return time.Now().UTC().AddDate(0, 0, -back).Format("2006-01-02") }
+// today is the date back days before the handlers' (pinned) clock,
+// YYYY-MM-DD.
+func today(back int) string { return portfolios.Now().AddDate(0, 0, -back).Format("2006-01-02") }
 
 func cents(x float64) float64 { return math.Round(x*100) / 100 }
 
@@ -410,14 +417,15 @@ func TestNetWorthLocaleFallback(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&b); err != nil {
 		t.Fatal(err)
 	}
-	if b.Currency != "CAD" || b.DisplayCurrencySource != "locale" || b.Components[0].Currency != "CAD" {
+	if b.Currency != "CAD" || b.DisplayCurrencySource != "locale" || len(b.Components) != 2 || b.Components[0].Currency != "CAD" {
 		t.Fatalf("%+v", b)
 	}
 }
 
 // The range is a window back from today, its first day included, as the
 // performance series cuts it: 1m = 30 days, 3m = 90, 6m = 182, 1y = 365 (the
-// default); all is everything stored. Case does not matter.
+// default, also for an empty or blank range); all is everything stored.
+// Case does not matter.
 func TestNetWorthRangeWindows(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "true")
 	h := newHarness(t)
@@ -428,7 +436,7 @@ func TestNetWorthRangeWindows(t *testing.T) {
 	for i, back := range backs {
 		h.snapRow(user, l, today(back), "USD", float64(100+i), 0, 100, true)
 	}
-	firstDay := map[string]int{"range=1m": 30, "range=3M": 90, "range=6m": 182, "range=1Y": 365, "": 365, "range=all": 400, "range=ALL": 400}
+	firstDay := map[string]int{"range=1m": 30, "range=3M": 90, "range=6m": 182, "range=1Y": 365, "": 365, "range=": 365, "range=%20": 365, "range=all": 400, "range=ALL": 400}
 	for query, back := range firstDay {
 		b, raw := h.netWorth(t, user, query)
 		if len(b.History) == 0 || b.History[0].Date != today(back) || b.History[len(b.History)-1].Date != today(0) {
@@ -448,7 +456,7 @@ func TestNetWorthUnknownRangeIs400(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "true")
 	h := newHarness(t)
 	user, _ := h.crossFixture("networth-badrange@example.com")
-	for _, q := range []string{"range=2y", "range=1w", "range="} {
+	for _, q := range []string{"range=2y", "range=1w", "range=x"} {
 		r := h.Do(http.MethodGet, "/v1/net-worth?"+q, h.Token(user), nil)
 		var e struct {
 			Error  bool   `json:"error"`
@@ -574,7 +582,7 @@ func TestNetWorthDisplayCurrencyWithoutRate(t *testing.T) {
 	})
 	b, raw := h.netWorth(t, user, "range=all")
 	if b.Currency != "CHF" || !slices.Contains(b.FxMissing, "CHF") || !slices.Contains(b.FxMissing, "USD") ||
-		b.Latest.Value != 100 || b.Components[0].Value != 100 {
+		b.Latest.Value != 100 || len(b.Components) != 2 || b.Components[0].Value != 100 {
 		t.Fatalf("%s", raw)
 	}
 	if !strings.Contains(raw, `"history":[]`) || !slices.Equal(b.HistoryFxMissing, []string{"CHF"}) {

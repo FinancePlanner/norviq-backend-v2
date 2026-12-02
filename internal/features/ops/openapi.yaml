@@ -6484,7 +6484,7 @@ paths:
         Holdings plus cash across the user's actual portfolios, in their display
         currency. `latest` and `components` come from one live valuation, the
         same one the all-portfolios summary reads, so `latest.value` equals its
-        `totalValue` and the components sum exactly to `latest.value`.
+        `totalValue` and the components sum to `latest.value` to the cent.
         `history` is the stored daily series (the all-portfolios performance
         points); today's live value is only in `latest`. An amount with no FX
         rate is left out, never converted 1:1, and its currency is listed.
@@ -6498,8 +6498,8 @@ paths:
           description: >-
             Window of `history`, back from today with its first day included
             (1m = 30 days, 3m = 90, 6m = 182, 1y = 365; all = everything
-            stored). Case-insensitive. Any other value, an empty one included,
-            is a 400.
+            stored). Case-insensitive. Absent, empty or blank is the default
+            (1y); any other value is a 400.
           schema:
             type: string
             enum: ['1m', '3m', '6m', '1y', 'all']
@@ -17936,8 +17936,8 @@ components:
         components:
           type: array
           description: >-
-            `investments` then `cash`, each rounded to the cent; they sum
-            exactly to `latest.value`.
+            `investments` then `cash`, each rounded to the cent; they sum to
+            `latest.value` to the cent.
           items:
             type: object
             properties:

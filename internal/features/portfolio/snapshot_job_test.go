@@ -617,3 +617,42 @@ func TestCaptureSnapshotFlagOnGBXHoldingIsMajorUnits(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func (h *jobHarness) fxConverted(user uuid.UUID) bool {
+	h.T.Helper()
+	var converted bool
+	if err := h.Deps.DB.QueryRow(h.ctx, `SELECT fx_converted FROM portfolio_value_snapshots WHERE user_id = $1`, user).Scan(&converted); err != nil {
+		h.T.Fatal(err)
+	}
+	return converted
+}
+
+// A capture with converting rates (the flag on) marks its row converted; with
+// the flag off the row stays unconverted.
+func TestSnapshotMarksConverted(t *testing.T) {
+	h := newJobHarness(t)
+	h.bar("AAPL", friday, 200)
+	h.fxRate(friday.AddDate(0, 0, -1), "USD", "1.05")
+
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	on := h.CreateUser("snap-converted-on@example.com")
+	lOn := h.listRow(on, "On", "actual")
+	h.stock(on, lOn.ID, "AAPL", 10, 150)
+	if out := h.capture(lOn, friday); out.Kind != portfolio.CaptureCaptured {
+		t.Fatalf("flag on %+v", out)
+	}
+	if !h.fxConverted(on) {
+		t.Fatal("flag on: row not marked converted")
+	}
+
+	t.Setenv("FX_VALUATION_ENABLED", "false")
+	off := h.CreateUser("snap-converted-off@example.com")
+	lOff := h.listRow(off, "Off", "actual")
+	h.stock(off, lOff.ID, "AAPL", 10, 150)
+	if out := h.capture(lOff, friday); out.Kind != portfolio.CaptureCaptured {
+		t.Fatalf("flag off %+v", out)
+	}
+	if h.fxConverted(off) {
+		t.Fatal("flag off: row marked converted")
+	}
+}

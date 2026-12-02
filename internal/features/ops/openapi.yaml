@@ -17922,6 +17922,14 @@ components:
             How the point was arrived at. `live` was observed on the day it is
             dated; `backfill` was reconstructed afterwards from historical
             prices and is approximate.
+        converted:
+          type: boolean
+          description: >-
+            Present only on the all-portfolios series while FX valuation is
+            enabled. True when every portfolio's row in this point was recorded
+            with currency conversion; false when any was recorded without it
+            (holdings in other currencies were added to that portfolio's amount
+            unconverted). Points with different values here do not compare.
       required: [date, value]
     DividendProjectedItem:
       type: object
@@ -18001,6 +18009,12 @@ components:
       properties:
         baseCurrency:
           type: string
+          description: >-
+            Currency of every amount. For one portfolio it is that portfolio's
+            base currency. For all portfolios it is the user's display
+            currency while FX valuation is enabled (each day converted at that
+            day's ECB rate, so changes include currency moves), and USD while
+            it is disabled.
         points:
           type: array
           items:
@@ -18014,7 +18028,23 @@ components:
           format: date
           description: Date of the most recent recorded point.
         changes:
-          $ref: '#/components/schemas/PortfolioChanges'
+          allOf:
+            - $ref: '#/components/schemas/PortfolioChanges'
+          description: >-
+            Computed over the full recorded history. On the all-portfolios
+            series while FX valuation is enabled, a change is omitted when its
+            two end points differ in `converted` or either end left a currency
+            out (see `fxMissing`).
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Present only on the all-portfolios series while FX valuation is
+            enabled, and only when non-empty. Currencies (sorted, unique) with
+            no FX rate on some returned point's day; those portfolios are left
+            out of that point's value and cost basis, never converted 1:1. A
+            day on which every portfolio is left out has no point.
       required: [baseCurrency, points]
     TransactionResponse:
       type: object

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"norviq-api/internal/apijson"
@@ -494,12 +495,32 @@ func (h *handlers) performance(c *echo.Context) error {
 		return err
 	}
 	rng := ParsePerformanceRange(httpx.QueryString(c, "range"))
+	if filter.PortfolioID == nil && FxValuationEnabled() {
+		return h.crossPerformance(c, filter.DataOwnerUserID, rng)
+	}
 	snapshots, err := portfoliodb.New(h.d.DB).SnapshotsForUserLists(ctx, portfoliodb.SnapshotsForUserListsParams{UserID: filter.DataOwnerUserID, ListIds: filter.PortfolioIDs})
 	if err != nil {
 		return err
 	}
 	days := PerformanceDays(snapshots, filter.PortfolioIDs)
 	return httpx.OK(c, BuildPerformanceResponse(days, rng, filter.BaseCurrency, portfolios.Now()))
+}
+
+// crossPerformance is the all-portfolios series while FX valuation is
+// enabled: in the display currency, each day converted at its own rate. The
+// whole history is read, as changes need it.
+func (h *handlers) crossPerformance(c *echo.Context, userID uuid.UUID, rng PerformanceRange) error {
+	ctx := c.Request().Context()
+	display, _, err := ResolveDisplayCurrency(ctx, h.d.DB, userID, c.Request().Header.Get("Accept-Language"))
+	if err != nil {
+		return err
+	}
+	now := portfolios.Now()
+	series, err := CrossSeries(ctx, h.d.DB, userID, display, RatesFor(h.d.DB), time.Time{}, now)
+	if err != nil {
+		return err
+	}
+	return httpx.OK(c, BuildCrossPerformanceResponse(series, rng, display, now))
 }
 
 // MARK: - lots

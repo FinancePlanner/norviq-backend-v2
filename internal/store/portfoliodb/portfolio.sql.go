@@ -361,8 +361,8 @@ const insertSnapshot = `-- name: InsertSnapshot :exec
 INSERT INTO portfolio_value_snapshots (
     id, user_id, portfolio_list_id, captured_on, currency, market_value,
     cost_basis, cash_balance, position_count, source, priced_symbols,
-    missing_symbols, created_at, fx_as_of, fx_missing
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+    missing_symbols, created_at, fx_as_of, fx_missing, fx_converted
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 `
 
 type InsertSnapshotParams struct {
@@ -381,6 +381,7 @@ type InsertSnapshotParams struct {
 	CreatedAt       time.Time
 	FxAsOf          *time.Time
 	FxMissing       []string
+	FxConverted     bool
 }
 
 func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error {
@@ -400,6 +401,7 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.CreatedAt,
 		arg.FxAsOf,
 		arg.FxMissing,
+		arg.FxConverted,
 	)
 	return err
 }

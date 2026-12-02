@@ -72,6 +72,9 @@ type Edition struct {
 	// Curve is the US 5s10s slope, set only when both yields are quoted
 	// within curveMaxSkew of each other; absent otherwise.
 	Curve *EditionCurve `json:"curve,omitempty"`
+	// Sources are the sources the kept items cite, de-duplicated by
+	// canonical URL, in item order (en items first, then pt-PT).
+	Sources []EditionSource `json:"sources,omitempty"`
 }
 
 // EditionCurve is the US 10-year minus 5-year yield, in basis points.

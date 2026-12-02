@@ -254,7 +254,7 @@ func TestValidatorOfflineSources(t *testing.T) {
 	out, err := validateSection(section(withFiller(
 		draftItem{Kind: KindHighlight, Text: "Brent near $104.50.", SourceURL: ptr("https://evil.example/x")},
 		draftItem{Kind: KindHighlight, Text: "Exports fell 0,8%.", SourceURL: ptr("https://example.com/34")},
-	)), SlotMorning, LanguageEn, nil, map[string]bool{"https://example.com/34": true})
+	)), SlotMorning, LanguageEn, nil, newSourceIndex(nil, []FactHeadline{{URL: ptr("https://example.com/34")}}))
 	if err != nil || out.Dropped != 1 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://example.com/34" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -358,7 +358,7 @@ func TestPromptMessages(t *testing.T) {
 		t.Fatalf("%+v", web)
 	}
 	user := web[1].ContentString()
-	if !strings.Contains(user, `"tradingDate":"2026-10-08"`) || !strings.HasPrefix(user, "Use web search") {
+	if !strings.Contains(user, `"tradingDate":"2026-10-08"`) || !strings.HasPrefix(user, "Use web search for today's market news. Set sourceUrl to the exact URL of a search result you used, or a headline url from FACTS; never write any other URL.") {
 		t.Fatal(user)
 	}
 	off := offline[1].ContentString()

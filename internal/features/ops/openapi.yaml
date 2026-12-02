@@ -15739,6 +15739,25 @@ components:
             changeBps: { type: number, example: -0.4, description: 'The 10-year''s move minus the 5-year''s, in basis points, one decimal' }
             asOf: { type: string, format: date-time, description: The later of the two quotes' exchange times }
           required: [name, bps, changeBps, asOf]
+        sources:
+          type: array
+          description: >-
+            The sources the kept items cite, de-duplicated by canonical URL, in
+            item order (English items first, then Portuguese). Absent when no
+            item cites one.
+          items:
+            type: object
+            properties:
+              url: { type: string, format: uri }
+              title: { type: string }
+              publisher: { type: string, example: reuters.com, description: 'The headline''s source name, else the page host' }
+              pageAge: { type: string, description: 'Web results only; the provider''s own wording, opaque' }
+              publishedAt: { type: string, format: date-time, description: Headlines only }
+              via:
+                type: string
+                enum: [web_search, headline, model]
+                description: 'web_search or headline: a page the search returned or a FACTS headline. model: cited by a rung that reports no sources, not checked.'
+            required: [url, publisher, via]
       required: [schemaVersion, id, kind, revision, status, publishedAt, timezone, instruments, series, quality]
     MarketBriefEditionInstrument:
       type: object

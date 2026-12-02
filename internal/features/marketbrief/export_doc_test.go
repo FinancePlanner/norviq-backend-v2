@@ -791,3 +791,163 @@ func TestExportSnapshotMetadataRenders(t *testing.T) {
 		})
 	}
 }
+
+// crossAssetEdition is docEdition with one instrument per cross-asset class
+// and the 5s10s curve, as a full Close stores them.
+func crossAssetEdition() *Edition {
+	e := docEdition()
+	row := func(sym, name, class, unit string, prec int, last, chg float64) EditionInstrument {
+		return EditionInstrument{Symbol: sym, Name: name, AssetClass: class, Unit: unit, Precision: prec, Last: last, PreviousClose: last, ChangePct: chg}
+	}
+	e.Instruments = append(e.Instruments,
+		EditionInstrument{Symbol: "^FVX", Name: "US 5-year Treasury yield", AssetClass: AssetRate, Region: "US", Unit: UnitPercent, Precision: 3, Last: 4.722, PreviousClose: 4.8, Change: -0.078, ChangePct: -1.6, ChangeBps: f64Ptr(-7.8)},
+		row("DX-Y.NYB", "US dollar index", AssetFX, UnitPoints, 2, 99.41, 0.25),
+		row("EURUSD=X", "EUR/USD", AssetFX, UnitFX, 4, 1.0975, -0.31),
+		row("USDJPY=X", "USD/JPY", AssetFX, UnitFX, 3, 159.259, 0.44),
+		row("CL=F", "WTI crude", AssetCommodity, UnitUSDBbl, 2, 84.1, -0.6),
+		row("GC=F", "Gold", AssetCommodity, UnitUSDOz, 2, 3593.4, 1.2),
+		row("HG=F", "Copper", AssetCommodity, UnitUSDLb, 4, 5.4335, 0.9),
+		row("^VIX", "VIX", AssetVolatility, UnitPoints, 2, 21.37, 6.5),
+		row("BTC-USD", "Bitcoin", AssetCrypto, UnitUSD, 0, 60657, -2.1),
+		row("^N225", "Nikkei 225", AssetIndex, UnitPoints, 2, 48625.88, -2.4),
+		row("^HSI", "Hang Seng", AssetIndex, UnitPoints, 2, 25835.57, -1.38),
+		row("^KS11", "KOSPI", AssetIndex, UnitPoints, 2, 2711.5, 0.5),
+		row("000300.SS", "CSI 300", AssetIndex, UnitPoints, 2, 3601.25, -0.2),
+		row("^TWII", "Taiwan Weighted", AssetIndex, UnitPoints, 2, 22100.4, 0.1),
+	)
+	e.Curve = &EditionCurve{Name: "5s10s", Bps: 18.8, ChangeBps: -6.1, AsOf: "2026-11-20T21:00:00Z"}
+	return e
+}
+
+func TestDocCrossAssetSections(t *testing.T) {
+	type want struct{ section, name, level, change string }
+	cases := map[string][]want{
+		LanguageEn: {
+			{"Rates", "US 10-year Treasury yield", "4.910%", "−13.9 bp"},
+			{"Rates", "US 5-year Treasury yield", "4.722%", "−7.8 bp"},
+			{"Rates", "US 5s10s spread", "18.8 bp", "−6.1 bp"},
+			{"Currencies", "US dollar index", "99.41", "+0.25%"},
+			{"Currencies", "EUR/USD", "1.0975", "−0.31%"},
+			{"Currencies", "USD/JPY", "159.259", "+0.44%"},
+			{"Commodities", "Brent crude", "$89.87", "+0.48%"},
+			{"Commodities", "WTI crude", "$84.10", "−0.60%"},
+			{"Commodities", "Gold", "$3,593.40", "+1.20%"},
+			{"Commodities", "Copper", "$5.4335", "+0.90%"},
+			{"Volatility", "VIX", "21.37", "+6.50%"},
+			{"Crypto", "Bitcoin", "$60,657", "−2.10%"},
+			{"Asia", "Nikkei 225", "48,625.88", "−2.40%"},
+			{"Asia", "Hang Seng", "25,835.57", "−1.38%"},
+			{"Asia", "KOSPI", "2,711.50", "+0.50%"},
+			{"Asia", "CSI 300", "3,601.25", "−0.20%"},
+			{"Asia", "Taiwan Weighted", "22,100.40", "+0.10%"},
+		},
+		LanguagePtPT: {
+			{"Taxas de juro", "Yield do Tesouro dos EUA a 10 anos", "4,910%", "−13,9 p.b."},
+			{"Taxas de juro", "Yield do Tesouro dos EUA a 5 anos", "4,722%", "−7,8 p.b."},
+			{"Taxas de juro", "Spread 5s10s dos EUA", "18,8 p.b.", "−6,1 p.b."},
+			{"Câmbio", "Índice do dólar", "99,41", "+0,25%"},
+			{"Câmbio", "EUR/USD", "1,0975", "−0,31%"},
+			{"Câmbio", "USD/JPY", "159,259", "+0,44%"},
+			{"Matérias-primas", "Petróleo Brent", "$89,87", "+0,48%"},
+			{"Matérias-primas", "Crude WTI", "$84,10", "−0,60%"},
+			{"Matérias-primas", "Ouro", "$3.593,40", "+1,20%"},
+			{"Matérias-primas", "Cobre", "$5,4335", "+0,90%"},
+			{"Volatilidade", "VIX", "21,37", "+6,50%"},
+			{"Cripto", "Bitcoin", "$60.657", "−2,10%"},
+			{"Ásia", "Nikkei 225", "48.625,88", "−2,40%"},
+			{"Ásia", "Hang Seng", "25.835,57", "−1,38%"},
+			{"Ásia", "KOSPI", "2.711,50", "+0,50%"},
+			{"Ásia", "CSI 300", "3.601,25", "−0,20%"},
+			{"Ásia", "Taiwan Weighted", "22.100,40", "+0,10%"},
+		},
+	}
+	for lang, rows := range cases {
+		t.Run(lang, func(t *testing.T) {
+			d := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
+			if len(d.CrossAsset) != len(rows) {
+				t.Fatalf("%d rows, want %d: %+v", len(d.CrossAsset), len(rows), d.CrossAsset)
+			}
+			for i, w := range rows {
+				got := d.CrossAsset[i]
+				if got.Section != w.section || got.Name != w.name || got.Level != w.level || got.Change != w.change {
+					t.Errorf("row %d = %+v, want %+v", i, got, w)
+				}
+			}
+			if dir := d.CrossAsset[2].Dir; dir != DirectionDown {
+				t.Errorf("curve direction %q, want down", dir)
+			}
+		})
+	}
+
+	// An edition with none of the new rows draws what it drew before.
+	old := BuildDoc(docBrief(LanguageEn), docEdition(), "https://www.norviq.org")
+	if want := []export.Row{
+		{Section: "Rates", Name: "US 10-year Treasury yield", Level: "4.910%", Change: "−13.9 bp", Dir: DirectionDown},
+		{Section: "Commodities", Name: "Brent crude", Level: "$89.87", Change: "+0.48%", Dir: DirectionUp},
+	}; !reflect.DeepEqual(old.CrossAsset, want) {
+		t.Errorf("old edition rows: %+v", old.CrossAsset)
+	}
+	// No curve, no spread row.
+	e := crossAssetEdition()
+	e.Curve = nil
+	if d := BuildDoc(docBrief(LanguageEn), e, ""); len(d.CrossAsset) != 16 || d.CrossAsset[2].Section != "Currencies" {
+		t.Errorf("without a curve: %+v", d.CrossAsset)
+	}
+}
+
+func TestDocBitcoinNote(t *testing.T) {
+	notes := map[string]string{
+		LanguageEn:   "Bitcoin's move is from 00:00 UTC.",
+		LanguagePtPT: "A variação da Bitcoin é desde as 00:00 UTC.",
+	}
+	for lang, note := range notes {
+		d := BuildDoc(docBrief(lang), crossAssetEdition(), "")
+		if !reflect.DeepEqual(d.MarketNotes, []string{note}) {
+			t.Errorf("%s notes = %q, want %q", lang, d.MarketNotes, note)
+		}
+		if d := BuildDoc(docBrief(lang), docEdition(), ""); len(d.MarketNotes) != 0 {
+			t.Errorf("%s: a brief with no crypto row has notes %q", lang, d.MarketNotes)
+		}
+	}
+}
+
+// A full Close and a full Open, with every cross-asset row, render the same
+// twice and carry the six sections. MARKET_BRIEF_EXPORT_OUT=<dir> writes the
+// PDFs for a look.
+func TestExportFullCrossAssetRenders(t *testing.T) {
+	out := os.Getenv("MARKET_BRIEF_EXPORT_OUT")
+	for _, lang := range []string{LanguageEn, LanguagePtPT} {
+		closeDoc := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
+		r, e := snapshotMorning(lang)
+		e.Instruments = append(e.Instruments, crossAssetEdition().Instruments[5:]...)
+		e.Curve = crossAssetEdition().Curve
+		openDoc := BuildDoc(r, e, "https://www.norviq.org")
+		for name, d := range map[string]export.Doc{"close": closeDoc, "open": openDoc} {
+			t.Run(name+"-"+lang, func(t *testing.T) {
+				sections := map[string]bool{}
+				for _, row := range d.CrossAsset {
+					sections[row.Section] = true
+				}
+				if len(sections) != 6 {
+					t.Fatalf("%d sections in %+v", len(sections), d.CrossAsset)
+				}
+				b, _, err := export.Render(export.FormatPDF, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if again, _, err := export.Render(export.FormatPDF, d); err != nil || !bytes.Equal(b, again) {
+					t.Errorf("two renders differ (err %v)", err)
+				}
+				if out == "" {
+					return
+				}
+				if err := os.MkdirAll(out, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(out, "s4-"+name+"-report-"+lang+".pdf"), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}

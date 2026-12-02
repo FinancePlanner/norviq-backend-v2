@@ -698,6 +698,9 @@ func (r *report) methodBlocks() []reportBlock {
 		})
 	}
 	market := []textRun{body(str.marketDataMethod)}
+	for _, n := range d.MarketNotes {
+		market = append(market, body(n))
+	}
 	if d.Revision == 0 {
 		market = append(market, body(str.legacyNote))
 	}

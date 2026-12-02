@@ -16,8 +16,12 @@ type Doc struct {
 	Chart   *ChartData
 	Lead    *Story
 	Stories []Story
-	// CrossAsset holds rates (in bp), commodities and Asia.
+	// CrossAsset holds rates (in bp), currencies, commodities, volatility,
+	// crypto and Asia.
 	CrossAsset []Row
+	// MarketNotes are extra lines for the "Market data" block of the
+	// methodology, one paragraph each; nil when the brief needs none.
+	MarketNotes []string
 	// Sources are cited hosts, de-duplicated, in item order.
 	Sources []string
 	// Provenance is the one-line credit, e.g.
@@ -84,6 +88,6 @@ type Story struct {
 	SourceHost string
 }
 
-// Row is one cross-asset line. Section is "Rates", "Commodities" or "Asia",
-// localized.
+// Row is one cross-asset line. Section is "Rates", "Currencies",
+// "Commodities", "Volatility", "Crypto" or "Asia", localized.
 type Row struct{ Section, Name, Level, Change, Dir string }

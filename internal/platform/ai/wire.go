@@ -160,8 +160,11 @@ type Parameter struct {
 	Description *string  `json:"description,omitempty"`
 	EnumValues  []string `json:"enum,omitempty"`
 	// Items is the element schema of an array parameter.
-	Items any    `json:"items,omitempty"`
-	Type  string `json:"type"`
+	Items any `json:"items,omitempty"`
+	// MaxItems caps an array parameter. Providers treat it as a hint; the
+	// tool still validates the length itself.
+	MaxItems *int   `json:"maxItems,omitempty"`
+	Type     string `json:"type"`
 }
 
 // JSONSchema is OpenAIJSONSchema. A tool without parameters encodes as

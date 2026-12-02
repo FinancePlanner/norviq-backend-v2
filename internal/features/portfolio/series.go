@@ -31,24 +31,35 @@ type SeriesPoint struct {
 	Backfilled bool
 }
 
+// Series is CrossSeries' result: the points, and every currency that had no
+// rate anywhere in the history evaluated, dropped days included, so a series
+// emptied by a missing rate still says why.
+type Series struct {
+	Points []SeriesPoint
+	// FxMissing is sorted and unique.
+	FxMissing []string
+}
+
 // CrossSeries is the history of the user's actual portfolios (the
 // all-portfolios set) in display, one point per day in [from, to]. Days are
 // those PerformanceDays keeps, by the same rule over the whole history; each
 // row converts from its own currency into display at its own day's rate. A row
-// with no rate is left out of Value and CostBasis (never 1:1) and its currency
-// is listed in FxMissing; a day whose every row is left out is dropped.
-func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, display string, rates fx.Rates, from, to time.Time) ([]SeriesPoint, error) {
+// with no rate is left out of Value and CostBasis (never 1:1) and a day whose
+// every row is left out is dropped. The currency named missing is display when
+// its own leg (EUR→display) has no rate that day, as ValueAcross names it,
+// else the row's currency; it is listed on the point and in the Series.
+func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, display string, rates fx.Rates, from, to time.Time) (Series, error) {
 	if rates == nil {
 		rates = fx.Passthrough{}
 	}
-	out := []SeriesPoint{}
+	out := Series{Points: []SeriesPoint{}}
 	ids, err := portfoliocoredb.New(db).ActualPortfolioListIDs(ctx, userID)
 	if err != nil || len(ids) == 0 {
 		return out, err
 	}
 	snapshots, err := portfoliodb.New(db).SnapshotsForUserLists(ctx, portfoliodb.SnapshotsForUserListsParams{UserID: userID, ListIds: ids})
 	if err != nil {
-		return nil, err
+		return Series{}, err
 	}
 	from, to = StartOfDay(from), StartOfDay(to)
 	var days []completeDay
@@ -70,7 +81,7 @@ func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, dis
 			}
 		}
 		if err := store.Preload(ctx, quotes, days[0].day, days[len(days)-1].day); err != nil {
-			return nil, err
+			return Series{}, err
 		}
 	}
 	type key struct {
@@ -94,7 +105,20 @@ func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, dis
 		}
 		return 0, false, err
 	}
+	// missingName is the currency to report for a row in ccy with no rate on
+	// day: display when EUR→display itself is missing (EUR→EUR never is).
+	missingName := func(ccy string, day time.Time) (string, error) {
+		_, ok, err := rateOn("EUR", day)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return display, nil
+		}
+		return ccy, nil
+	}
 
+	allMissing := map[string]bool{}
 	for _, d := range days {
 		var total, cost float64
 		counted, converted, backfilled := false, true, false
@@ -103,10 +127,14 @@ func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, dis
 			r := &d.rows[i]
 			rate, ok, err := rateOn(r.Currency, d.day)
 			if err != nil {
-				return nil, err
+				return Series{}, err
 			}
 			if !ok {
-				missing[r.Currency] = true
+				name, err := missingName(r.Currency, d.day)
+				if err != nil {
+					return Series{}, err
+				}
+				missing[name], allMissing[name] = true, true
 				continue
 			}
 			counted = true
@@ -118,12 +146,21 @@ func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, dis
 		if !counted {
 			continue
 		}
-		p := SeriesPoint{Day: d.day, Value: round2(total), Converted: converted, CostBasis: round2(cost), Backfilled: backfilled}
-		for ccy := range missing {
-			p.FxMissing = append(p.FxMissing, ccy)
-		}
-		sort.Strings(p.FxMissing)
-		out = append(out, p)
+		out.Points = append(out.Points, SeriesPoint{
+			Day: d.day, Value: round2(total), Converted: converted, FxMissing: sortedKeys(missing),
+			CostBasis: round2(cost), Backfilled: backfilled,
+		})
 	}
+	out.FxMissing = sortedKeys(allMissing)
 	return out, nil
+}
+
+// sortedKeys is set's keys, sorted; nil when it is empty.
+func sortedKeys(set map[string]bool) []string {
+	var keys []string
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

@@ -113,8 +113,8 @@ type PerformanceResponse struct {
 	AsOf         *string            `json:"asOf,omitempty"`
 	Changes      *PortfolioChanges  `json:"changes,omitempty"`
 	// FxMissing is set only on the all-portfolios series while FX valuation
-	// is enabled: the currencies left out of the returned points for want of
-	// a rate, sorted.
+	// is enabled: the currencies with no rate anywhere in the history used
+	// (not only the returned points), sorted.
 	FxMissing []string `json:"fxMissing,omitempty"`
 }
 
@@ -334,30 +334,23 @@ func BuildPerformanceResponse(days []PerformanceDay, r PerformanceRange, baseCur
 
 // BuildCrossPerformanceResponse is BuildPerformanceResponse over a
 // CrossSeries, labeled with its display currency. Each point says whether it
-// was converted; FxMissing is the union over the returned points. Changes come
-// from the converted values, so they include FX moves, and one is left out
-// when its two ends differ in Converted or either end left a currency out.
-func BuildCrossPerformanceResponse(series []SeriesPoint, r PerformanceRange, display string, now time.Time) PerformanceResponse {
-	days := make([]PerformanceDay, len(series))
-	byDate := make(map[string]SeriesPoint, len(series))
-	for i, p := range series {
+// was converted; FxMissing is the series' own, over the whole history used.
+// Changes come from the converted values, so they include FX moves, and one
+// is left out when its two ends differ in Converted or either end left a
+// currency out.
+func BuildCrossPerformanceResponse(series Series, r PerformanceRange, display string, now time.Time) PerformanceResponse {
+	days := make([]PerformanceDay, len(series.Points))
+	byDate := make(map[string]SeriesPoint, len(series.Points))
+	for i, p := range series.Points {
 		days[i] = PerformanceDay{Date: p.Day, TotalValue: p.Value, CostBasis: p.CostBasis, IsBackfilled: p.Backfilled}
 		byDate[portfolios.FormatDateOnly(p.Day)] = p
 	}
 	resp := BuildPerformanceResponse(days, r, display, now)
-	missing := map[string]bool{}
 	for i := range resp.Points {
-		p := byDate[resp.Points[i].Date]
-		converted := p.Converted
+		converted := byDate[resp.Points[i].Date].Converted
 		resp.Points[i].Converted = &converted
-		for _, ccy := range p.FxMissing {
-			missing[ccy] = true
-		}
 	}
-	for ccy := range missing {
-		resp.FxMissing = append(resp.FxMissing, ccy)
-	}
-	sort.Strings(resp.FxMissing)
+	resp.FxMissing = series.FxMissing
 	if c := resp.Changes; c != nil {
 		alike := func(ch *PortfolioChange) *PortfolioChange {
 			if ch == nil {

@@ -18042,9 +18042,12 @@ components:
           description: >-
             Present only on the all-portfolios series while FX valuation is
             enabled, and only when non-empty. Currencies (sorted, unique) with
-            no FX rate on some returned point's day; those portfolios are left
-            out of that point's value and cost basis, never converted 1:1. A
-            day on which every portfolio is left out has no point.
+            no FX rate on some day anywhere in the history used, including
+            days outside the returned range and days with no point; the
+            portfolios concerned are left out of that day's value and cost
+            basis, never converted 1:1, and a day on which every portfolio is
+            left out has no point. When the display currency itself has no
+            rate on a day, it is the display currency that is listed.
       required: [baseCurrency, points]
     TransactionResponse:
       type: object

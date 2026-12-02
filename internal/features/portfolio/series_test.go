@@ -52,13 +52,13 @@ var (
 	seriesTo   = time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 )
 
-func (h *harness) crossSeries(t *testing.T, user uuid.UUID, display string, from, to time.Time) []portfolio.SeriesPoint {
+func (h *harness) crossSeries(t *testing.T, user uuid.UUID, display string, from, to time.Time) portfolio.Series {
 	t.Helper()
-	pts, err := portfolio.CrossSeries(context.Background(), h.Deps.DB, user, display, h.ecb(), from, to)
+	s, err := portfolio.CrossSeries(context.Background(), h.Deps.DB, user, display, h.ecb(), from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pts
+	return s
 }
 
 func seriesDay(p portfolio.SeriesPoint) string { return p.Day.Format("2006-01-02") }
@@ -88,7 +88,7 @@ func (h *harness) twoBaseSeries(email string, firstConverted bool) (user, usd uu
 func TestCrossSeriesConvertsPerDay(t *testing.T) {
 	h := newHarness(t)
 	user, _ := h.twoBaseSeries("series-per-day@example.com", true)
-	pts := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo)
+	pts := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo).Points
 	if len(pts) != 2 || seriesDay(pts[0]) != "2026-07-01" || seriesDay(pts[1]) != "2026-07-02" {
 		t.Fatalf("%+v", pts)
 	}
@@ -110,7 +110,7 @@ func TestCrossSeriesConvertsPerDay(t *testing.T) {
 func TestCrossSeriesMarksUnconvertedDays(t *testing.T) {
 	h := newHarness(t)
 	user, _ := h.twoBaseSeries("series-unconverted@example.com", false)
-	pts := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo)
+	pts := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo).Points
 	if len(pts) != 2 || pts[0].Converted || !pts[1].Converted {
 		t.Fatalf("%+v", pts)
 	}
@@ -127,7 +127,7 @@ func TestCrossSeriesMissingRateLeavesRowOut(t *testing.T) {
 	h.snapRow(user, usd, "2026-07-01", "USD", 1000, 0, 900, true)
 	h.snapRow(user, dkk, "2026-07-01", "DKK", 1400, 0, 1300, false)
 	h.fxOn("2026-07-01", "USD", "1.25")
-	pts := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo)
+	pts := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo).Points
 	if len(pts) != 1 || pts[0].Value != 800 || pts[0].CostBasis != 720 || !pts[0].Converted ||
 		!slices.Equal(pts[0].FxMissing, []string{"DKK"}) {
 		t.Fatalf("%+v", pts)
@@ -136,8 +136,9 @@ func TestCrossSeriesMissingRateLeavesRowOut(t *testing.T) {
 	only := h.CreateUser("series-missing-only@example.com")
 	l := h.listIn(only, "DKK", "DKK", true)
 	h.snapRow(only, l, "2026-07-01", "DKK", 1400, 0, 1300, true)
-	if pts := h.crossSeries(t, only, "EUR", seriesFrom, seriesTo); len(pts) != 0 {
-		t.Fatalf("all rows left out, day kept: %+v", pts)
+	// The dropped day still reports its missing currency.
+	if s := h.crossSeries(t, only, "EUR", seriesFrom, seriesTo); len(s.Points) != 0 || !slices.Equal(s.FxMissing, []string{"DKK"}) {
+		t.Fatalf("all rows left out: %+v", s)
 	}
 }
 
@@ -154,7 +155,7 @@ func TestCrossSeriesWindowKeepsDayRule(t *testing.T) {
 	h.snapRow(user, a, "2026-07-02", "USD", 110, 0, 100, true)
 	h.snapRow(user, a, "2026-07-03", "USD", 120, 0, 100, true)
 	h.snapRow(user, b, "2026-07-03", "USD", 210, 0, 200, true)
-	pts := h.crossSeries(t, user, "USD", time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), time.Date(2026, 7, 3, 0, 0, 0, 0, time.UTC))
+	pts := h.crossSeries(t, user, "USD", time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), time.Date(2026, 7, 3, 0, 0, 0, 0, time.UTC)).Points
 	if len(pts) != 1 || seriesDay(pts[0]) != "2026-07-03" || pts[0].Value != 330 {
 		t.Fatalf("%+v", pts)
 	}
@@ -266,12 +267,12 @@ func TestCrossSeriesLooksUpOncePerCurrencyAndDay(t *testing.T) {
 		h.snapRow(user, b, day, "USD", 200, 0, 200, true)
 	}
 	rates := &countingRates{Rates: fx.Static([]fx.DailyRate{{Date: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), Quote: "USD", Rate: "1.25"}})}
-	pts, err := portfolio.CrossSeries(context.Background(), h.Deps.DB, user, "EUR", rates, seriesFrom, seriesTo)
+	s, err := portfolio.CrossSeries(context.Background(), h.Deps.DB, user, "EUR", rates, seriesFrom, seriesTo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pts) != 2 || pts[0].Value != 240 || pts[1].Value != 240 || rates.calls != 2 {
-		t.Fatalf("calls %d, %+v", rates.calls, pts)
+	if pts := s.Points; len(pts) != 2 || pts[0].Value != 240 || pts[1].Value != 240 || rates.calls != 2 {
+		t.Fatalf("calls %d, %+v", rates.calls, s)
 	}
 }
 
@@ -297,5 +298,70 @@ func TestPerformanceAllPortfoliosFlagOnSkipsChangesWithFxMissing(t *testing.T) {
 	}
 	if p.Changes != nil {
 		t.Fatalf("changes kept: %s", raw)
+	}
+}
+
+// A display currency the ECB job has not fetched yet: every row is left out,
+// but the response still says which currency is missing, never an empty
+// series with no reason.
+func TestPerformanceAllPortfoliosFlagOnMissingDisplayRate(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user, _ := h.twoBaseSeries("perf-on-missing-display@example.com", true)
+	h.displayCurrency(user, "CHF")
+	p, raw := h.perf(t, user, "range=ALL")
+	if p.BaseCurrency != "CHF" || len(p.Points) != 0 || !slices.Equal(p.FxMissing, []string{"CHF"}) {
+		t.Fatalf("%s", raw)
+	}
+}
+
+// fxMissing covers the whole history used, not only the windowed points: a
+// change dropped for a missing rate on a baseline day outside the window
+// still has its currency listed.
+func TestPerformanceAllPortfoliosFlagOnFxMissingOutsideWindow(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("perf-on-missing-outside@example.com")
+	usd := h.listIn(user, "USD", "USD", true)
+	dkk := h.listIn(user, "DKK", "DKK", false)
+	h.displayCurrency(user, "EUR")
+	today := time.Now().UTC()
+	day := func(back int) string { return today.AddDate(0, 0, -back).Format("2006-01-02") }
+	h.fxOn(day(42), "USD", "1.25")
+	h.fxOn(day(5), "USD", "1.25")
+	h.fxOn(day(5), "DKK", "7.0")
+	for _, back := range []int{40, 1, 0} {
+		h.snapRow(user, usd, day(back), "USD", 1000, 0, 900, true)
+		h.snapRow(user, dkk, day(back), "DKK", 1400, 0, 1300, true)
+	}
+	p, raw := h.perf(t, user, "range=1W")
+	if len(p.Points) != 2 || p.Points[0].Value != 1000 || !slices.Equal(p.FxMissing, []string{"DKK"}) {
+		t.Fatalf("%s", raw)
+	}
+	if p.Changes == nil || p.Changes.Day == nil || p.Changes.SinceInception != nil {
+		t.Fatalf("changes %s", raw)
+	}
+}
+
+// With no EUR→display rate the display currency is what is missing (as
+// ValueAcross names it), not each row's currency; the series lists it even
+// though every day is dropped.
+func TestCrossSeriesMissingDisplayRate(t *testing.T) {
+	h := newHarness(t)
+	user, _ := h.twoBaseSeries("series-missing-display@example.com", true)
+	s := h.crossSeries(t, user, "CHF", seriesFrom, seriesTo)
+	if len(s.Points) != 0 || !slices.Equal(s.FxMissing, []string{"CHF"}) {
+		t.Fatalf("%+v", s)
+	}
+
+	// A CHF row converts 1:1 into CHF, so its day stays, and names CHF for
+	// the rows left out.
+	chf := h.listIn(user, "CHF", "CHF", false)
+	h.snapRow(user, chf, "2026-07-01", "CHF", 500, 0, 400, true)
+	h.snapRow(user, chf, "2026-07-02", "CHF", 500, 0, 400, true)
+	s = h.crossSeries(t, user, "CHF", seriesFrom, seriesTo)
+	if len(s.Points) != 2 || s.Points[0].Value != 500 || !slices.Equal(s.Points[0].FxMissing, []string{"CHF"}) ||
+		!slices.Equal(s.FxMissing, []string{"CHF"}) {
+		t.Fatalf("%+v", s)
 	}
 }

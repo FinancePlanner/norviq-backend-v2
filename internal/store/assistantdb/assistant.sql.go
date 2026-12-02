@@ -532,8 +532,8 @@ func (q *Queries) InsertMemo(ctx context.Context, arg InsertMemoParams) error {
 }
 
 const insertMessage = `-- name: InsertMessage :exec
-INSERT INTO ai_messages (id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO ai_messages (id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label, chart_encrypted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 `
 
 type InsertMessageParams struct {
@@ -545,6 +545,7 @@ type InsertMessageParams struct {
 	CreatedAt        *time.Time
 	Origin           *string
 	SourceLabel      *string
+	ChartEncrypted   []byte
 }
 
 func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) error {
@@ -557,6 +558,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) er
 		arg.CreatedAt,
 		arg.Origin,
 		arg.SourceLabel,
+		arg.ChartEncrypted,
 	)
 	return err
 }
@@ -691,7 +693,7 @@ func (q *Queries) InsertWatch(ctx context.Context, arg InsertWatchParams) error 
 }
 
 const listConversationMessages = `-- name: ListConversationMessages :many
-SELECT id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label FROM ai_messages
+SELECT id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label, chart_encrypted FROM ai_messages
 WHERE conversation_id = $1 AND user_id = $2
 ORDER BY created_at ASC
 `
@@ -719,6 +721,7 @@ func (q *Queries) ListConversationMessages(ctx context.Context, arg ListConversa
 			&i.CreatedAt,
 			&i.Origin,
 			&i.SourceLabel,
+			&i.ChartEncrypted,
 		); err != nil {
 			return nil, err
 		}
@@ -1016,7 +1019,7 @@ func (q *Queries) NewestConversation(ctx context.Context, arg NewestConversation
 }
 
 const recentConversationMessages = `-- name: RecentConversationMessages :many
-SELECT id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label FROM ai_messages
+SELECT id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label, chart_encrypted FROM ai_messages
 WHERE conversation_id = $1 AND user_id = $2
 ORDER BY created_at DESC
 LIMIT $3
@@ -1046,6 +1049,7 @@ func (q *Queries) RecentConversationMessages(ctx context.Context, arg RecentConv
 			&i.CreatedAt,
 			&i.Origin,
 			&i.SourceLabel,
+			&i.ChartEncrypted,
 		); err != nil {
 			return nil, err
 		}

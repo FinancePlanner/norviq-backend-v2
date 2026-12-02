@@ -19,13 +19,15 @@ const (
 )
 
 // qToolsAllowed decides whether this turn may be offered a Q chart or
-// sentiment tool. It has the same session rules as extendedToolsAllowed: a
-// first-party session, a client that sends context, and a conversation no
-// messaging chat reads, since a later Telegram turn replays this thread. A
-// failed lookup denies. Past those, the tool's flag or the user's allowlist
-// entry opens it.
-func (h *handlers) qToolsAllowed(ctx context.Context, flag bool, userID uuid.UUID, scoped bool, client clientContext, conversationID uuid.UUID) bool {
-	if scoped || !client.present {
+// sentiment tool. It denies scoped (PAT) sessions, then anything the flag or
+// the user's allowlist entry has not opened, without touching the database.
+// Last it denies a conversation that a messaging chat reads, since a later
+// Telegram turn replays this thread; a failed lookup denies. It ignores the
+// client context on purpose: the tools read only public market data and AI
+// consent is enforced elsewhere. File and read-only turns are the callers'
+// to exclude.
+func (h *handlers) qToolsAllowed(ctx context.Context, flag bool, userID uuid.UUID, scoped bool, conversationID uuid.UUID) bool {
+	if scoped || !(flag || h.qChartsAllowlist[userID]) {
 		return false
 	}
 	bound, err := h.q.ConversationHasMessagingLink(ctx, &conversationID)
@@ -33,10 +35,7 @@ func (h *handlers) qToolsAllowed(ctx context.Context, flag bool, userID uuid.UUI
 		h.d.Logger.Warn("ai_q_tools_link_lookup_failed", "error", err)
 		return false
 	}
-	if bound {
-		return false
-	}
-	return flag || h.qChartsAllowlist[userID]
+	return !bound
 }
 
 // parseUUIDAllowlist reads a comma-separated list of UUIDs. Blank entries are

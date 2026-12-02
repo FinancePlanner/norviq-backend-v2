@@ -274,3 +274,28 @@ func TestCrossSeriesLooksUpOncePerCurrencyAndDay(t *testing.T) {
 		t.Fatalf("calls %d, %+v", rates.calls, pts)
 	}
 }
+
+// A change with an end point that left a currency out is omitted, even when
+// both ends are converted.
+func TestPerformanceAllPortfoliosFlagOnSkipsChangesWithFxMissing(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("perf-on-fxmissing-changes@example.com")
+	usd := h.listIn(user, "USD", "USD", true)
+	dkk := h.listIn(user, "DKK", "DKK", false)
+	h.displayCurrency(user, "EUR")
+	today := time.Now().UTC()
+	day := func(back int) string { return today.AddDate(0, 0, -back).Format("2006-01-02") }
+	h.fxOn(day(5), "USD", "1.25")
+	for back, v := range []float64{1210, 1100} {
+		h.snapRow(user, usd, day(back), "USD", v, 0, 900, true)
+		h.snapRow(user, dkk, day(back), "DKK", 1400, 0, 1300, true)
+	}
+	p, raw := h.perf(t, user, "range=ALL")
+	if len(p.Points) != 2 || p.Points[0].Value != 880 || p.Points[1].Value != 968 || !slices.Equal(p.FxMissing, []string{"DKK"}) {
+		t.Fatalf("%s", raw)
+	}
+	if p.Changes != nil {
+		t.Fatalf("changes kept: %s", raw)
+	}
+}

@@ -221,6 +221,27 @@ func TestDashboardFlagOnTwoRowsPerSymbol(t *testing.T) {
 	}
 }
 
+// With the flag on a holding whose day change rounds to a 0.00 % move still
+// moved the portfolio: it is a mover, and the contributions sum to the
+// change value. BIG 1000 × 1000 USD moves 0.04 USD a share (0.004 %), 32 EUR.
+func TestWhyMovedFlagOnTinyPercentIsAMover(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	listA, _ := a.fxSeed(t)
+	a.stock(t, listA, "BIG", 1000, 900)
+	a.quotes["BIG"] = liveQuote("BIG", "USD", 1000, 0.04)
+
+	w := a.whyMoved(t)
+	sum, big := 0.0, false
+	for _, m := range w.Movers {
+		sum += *m.Contribution
+		big = big || m.Symbol == "BIG" && *m.Contribution == 32 && m.ChangePercent == 0
+	}
+	if w.PortfolioChangeValue == nil || *w.PortfolioChangeValue != 52 || !big || len(w.Movers) != 3 || math.Round(sum*100)/100 != 52 {
+		t.Fatalf("why-moved %+v (sum %v)", w, sum)
+	}
+}
+
 // The why-moved AI cache key carries the display currency while FX valuation
 // is enabled, so a currency change never serves a summary of old amounts;
 // without one it is the key as before.

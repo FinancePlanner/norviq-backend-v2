@@ -181,7 +181,7 @@ func (w *WhyMoved) WhyMoved(c *echo.Context, userID uuid.UUID) (WhyMovedResponse
 
 	var gainers, losers []statistics.StockStatisticsSummaryDTO
 	for _, s := range summaries {
-		switch p := dailyPct(s); {
+		switch p := moverSign(s); {
 		case p > 0:
 			gainers = append(gainers, s)
 		case p < 0:
@@ -223,6 +223,17 @@ func (w *WhyMoved) WhyMoved(c *echo.Context, userID uuid.UUID) (WhyMovedResponse
 		resp.PortfolioChangeValue = &dailyChange
 	}
 	return resp, nil
+}
+
+// moverSign is what makes a row a gainer (> 0) or a loser (< 0): its daily
+// percent, as before; while FX valuation is enabled (the row carries its own
+// change) the change it adds to portfolioChangeValue, so every row counted
+// there is eligible, even one whose percent rounds to 0.00 or is unknown.
+func moverSign(s statistics.StockStatisticsSummaryDTO) float64 {
+	if s.DailyChange != nil {
+		return absoluteDailyChange(s)
+	}
+	return dailyPct(s)
 }
 
 func derefF(p *float64) float64 {

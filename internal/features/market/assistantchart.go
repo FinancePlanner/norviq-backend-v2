@@ -27,7 +27,7 @@ type ChartQuery struct {
 
 // MissingSymbol is a requested symbol that is not in the chart.
 // Reason is "unavailable" (the provider has no data plan or no such symbol)
-// or "no_data".
+// or "no_data" (served, but no statement rows).
 type MissingSymbol struct{ Symbol, Reason string }
 
 // NormalizeChartSymbol matches marketdata's symbol normalisation.
@@ -121,6 +121,11 @@ func BuildChartPartial(ctx context.Context, svc *marketdata.Service, q ChartQuer
 	for i, sym := range symbols {
 		switch err := results[i].err; {
 		case err == nil:
+			b := results[i].bundle
+			if len(chartPeriodEntries(&b, period != chartPeriodAnnual)) == 0 {
+				missing = append(missing, MissingSymbol{Symbol: sym, Reason: "no_data"})
+				continue
+			}
 			kept = append(kept, sym)
 			bundles[sym] = results[i].bundle
 			companies[sym] = results[i].company

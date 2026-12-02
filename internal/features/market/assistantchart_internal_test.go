@@ -53,6 +53,9 @@ func stubFetchSymbol(t *testing.T, failures map[string]error) *[]seamCall {
 		if err := failures[sym]; err != nil {
 			return chartBundle{}, ChartBuilderCompany{}, err
 		}
+		if strings.HasPrefix(sym, "EMPTY") {
+			return chartBundle{}, ChartBuilderCompany{Symbol: sym}, nil
+		}
 		b := chartBundle{income: []marketdata.IncomeStatementResponse{income(t, sym, "2024-12-31", "2024", "FY", map[string]any{"revenue": 100.0})}}
 		return b, ChartBuilderCompany{Symbol: sym}, nil
 	}
@@ -157,4 +160,20 @@ func TestNormalizeChartSymbol(t *testing.T) {
 	if !ChartCatalogHas("revenue") || ChartCatalogHas("nope") {
 		t.Fatal("ChartCatalogHas wrong")
 	}
+}
+
+func TestBuildChartPartialEmptyBundleNotPrimary(t *testing.T) {
+	stubFetchSymbol(t, nil)
+	resp, missing, err := BuildChartPartial(context.Background(), nil, baseQuery("EMPTY", "AAPL"))
+	noErr(t, err)
+	eq(t, 1, len(resp.Companies))
+	eq(t, "AAPL", resp.Companies[0].Symbol)
+	eq(t, []MissingSymbol{{Symbol: "EMPTY", Reason: "no_data"}}, missing)
+}
+
+func TestBuildChartPartialAllEmpty(t *testing.T) {
+	stubFetchSymbol(t, nil)
+	_, missing, err := BuildChartPartial(context.Background(), nil, baseQuery("EMPTY"))
+	isErr(t, err)
+	eq(t, []MissingSymbol{{Symbol: "EMPTY", Reason: "no_data"}}, missing)
 }

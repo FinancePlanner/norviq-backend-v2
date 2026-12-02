@@ -21,6 +21,7 @@ import (
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/assistantdb"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 )
 
@@ -53,6 +54,12 @@ func (Feature) Name() string { return "assistant" }
 type handlers struct {
 	// extendedTools is ASSISTANT_EXTENDED_TOOLS_ENABLED.
 	extendedTools bool
+
+	// chartTool is ASSISTANT_CHART_TOOL_ENABLED and sentimentTools is
+	// ASSISTANT_SENTIMENT_TOOLS_ENABLED; qChartsAllowlist is
+	// ASSISTANT_Q_CHARTS_ALLOWLIST. See qToolsAllowed.
+	chartTool, sentimentTools bool
+	qChartsAllowlist          map[uuid.UUID]bool
 
 	d   *server.Deps
 	q   *assistantdb.Queries
@@ -138,6 +145,13 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	}
 	h.imagesEnabled = config.Bool(env(imagesEnabledEnv), false)
 	h.documentsEnabled = config.Bool(env(documentsEnabledEnv), false)
+	h.chartTool = config.Bool(env(chartToolEnv), false)
+	h.sentimentTools = config.Bool(env(sentimentToolsEnv), false)
+	var invalid int
+	h.qChartsAllowlist, invalid = parseUUIDAllowlist(env(qChartsAllowlistEnv))
+	if invalid > 0 {
+		d.Logger.Warn("assistant_q_charts_allowlist_invalid_entries", "env", qChartsAllowlistEnv, "invalid", invalid)
+	}
 	tg := f.Telegram
 	if tg == nil {
 		tg = telegram.Load(nil, d.Config.IsProduction(), d.Logger)

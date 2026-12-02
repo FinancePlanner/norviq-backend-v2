@@ -2,6 +2,7 @@ package networth_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -374,12 +375,44 @@ func TestNetWorthHistoryPartialPoint(t *testing.T) {
 	h.snapRow(user, usd, "2026-07-01", "USD", 1000, 0, 900, true)
 	h.snapRow(user, dkk, "2026-07-01", "DKK", 1400, 0, 1300, true)
 	h.fxOn("2026-07-01", "USD", "1.25")
+	// The USD row's capture itself left a SEK holding out: that gap is the
+	// point's too.
+	h.exec(`UPDATE portfolio_value_snapshots SET fx_missing = ARRAY['SEK'] WHERE portfolio_list_id = $1`, usd)
 	b, raw := h.netWorth(t, user, "range=all")
-	if len(b.History) != 1 || b.History[0].Value != 800 || !slices.Equal(b.History[0].FxMissing, []string{"DKK"}) ||
-		!slices.Equal(b.HistoryFxMissing, []string{"DKK"}) || len(b.FxMissing) != 0 || strings.Contains(raw, `"fxMissing":[]`) {
+	if len(b.History) != 1 || b.History[0].Value != 800 || !slices.Equal(b.History[0].FxMissing, []string{"DKK", "SEK"}) ||
+		!slices.Equal(b.HistoryFxMissing, []string{"DKK", "SEK"}) || len(b.FxMissing) != 0 || strings.Contains(raw, `"fxMissing":[]`) {
 		t.Fatalf("%s", raw)
 	}
 	sameHistory(t, b, h.performance(t, user, "ALL"))
+}
+
+// With no display currency and no portfolio, the request's Accept-Language
+// region picks it, as the summary's run does.
+func TestNetWorthLocaleFallback(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("networth-locale@example.com")
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, h.Server.URL+"/v1/net-worth", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.Token(user))
+	req.Header.Set("Accept-Language", "en-CA")
+	resp, err := h.Server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var b netWorthBody
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Currency != "CAD" || b.DisplayCurrencySource != "locale" || b.Components[0].Currency != "CAD" {
+		t.Fatalf("%+v", b)
+	}
 }
 
 // The range is a window back from today, its first day included, as the

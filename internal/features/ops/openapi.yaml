@@ -17930,6 +17930,16 @@ components:
             with currency conversion; false when any was recorded without it
             (holdings in other currencies were added to that portfolio's amount
             unconverted). Points with different values here do not compare.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Present only on the all-portfolios series while FX valuation is
+            enabled, and only when non-empty. Currencies (sorted, unique) left
+            out of this point's value and cost basis for want of an FX rate:
+            portfolios that could not be converted that day, and holdings left
+            out when the day was recorded. The point is a partial total.
       required: [date, value]
     DividendProjectedItem:
       type: object
@@ -18033,8 +18043,9 @@ components:
           description: >-
             Computed over the full recorded history. On the all-portfolios
             series while FX valuation is enabled, a change is omitted when its
-            two end points differ in `converted` or either end left a currency
-            out (see `fxMissing`).
+            two end points differ in `converted` or in the currencies they
+            left out (their `fxMissing`); ends that leave out the same
+            currencies compare and keep the change.
         fxMissing:
           type: array
           items:
@@ -18044,10 +18055,11 @@ components:
             enabled, and only when non-empty. Currencies (sorted, unique) with
             no FX rate on some day anywhere in the history used, including
             days outside the returned range and days with no point; the
-            portfolios concerned are left out of that day's value and cost
-            basis, never converted 1:1, and a day on which every portfolio is
-            left out has no point. When the display currency itself has no
-            rate on a day, it is the display currency that is listed.
+            portfolios (or, when the day was recorded, holdings) concerned are
+            left out of that day's value and cost basis, never converted 1:1,
+            and a day on which every portfolio is left out has no point. When
+            the display currency itself has no rate on a day, it is the
+            display currency that is listed.
       required: [baseCurrency, points]
     TransactionResponse:
       type: object

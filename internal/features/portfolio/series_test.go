@@ -17,9 +17,16 @@ import (
 // snapRow stores one portfolio_value_snapshots row for list on day (YYYY-MM-DD).
 func (h *harness) snapRow(user, list uuid.UUID, day, currency string, market, cash, cost float64, converted bool) {
 	h.T.Helper()
+	h.snapRowWith(user, list, day, currency, market, cash, cost, converted, "live", nil)
+}
+
+// snapRowWith is snapRow with a source and the capture's own fx_missing.
+func (h *harness) snapRowWith(user, list uuid.UUID, day, currency string, market, cash, cost float64, converted bool, source string, fxMissing []string) {
+	h.T.Helper()
 	h.exec(`INSERT INTO portfolio_value_snapshots (id, user_id, portfolio_list_id, captured_on, currency, market_value, cost_basis,
-		cash_balance, position_count, source, priced_symbols, missing_symbols, created_at, fx_converted)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, 'live', 1, 0, now(), $9)`, uuid.New(), user, list, day, currency, market, cost, cash, converted)
+		cash_balance, position_count, source, priced_symbols, missing_symbols, created_at, fx_converted, fx_missing)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $10, 1, 0, now(), $9, $11)`,
+		uuid.New(), user, list, day, currency, market, cost, cash, converted, source, fxMissing)
 }
 
 // Characterisation: the all-portfolios performance series with the flag off,
@@ -167,7 +174,9 @@ type perfBody struct {
 		Date      string   `json:"date"`
 		Value     float64  `json:"value"`
 		CostBasis *float64 `json:"costBasis"`
+		Source    *string  `json:"source"`
 		Converted *bool    `json:"converted"`
+		FxMissing []string `json:"fxMissing"`
 	} `json:"points"`
 	FxMissing []string                    `json:"fxMissing"`
 	Changes   *portfolio.PortfolioChanges `json:"changes"`
@@ -278,10 +287,10 @@ func TestCrossSeriesLooksUpOncePerCurrencyAndDay(t *testing.T) {
 
 // A change with an end point that left a currency out is omitted, even when
 // both ends are converted.
-func TestPerformanceAllPortfoliosFlagOnSkipsChangesWithFxMissing(t *testing.T) {
+func TestPerformanceAllPortfoliosFlagOnKeepsChangesWithEqualFxMissing(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "true")
 	h := newHarness(t)
-	user := h.CreateUser("perf-on-fxmissing-changes@example.com")
+	user := h.CreateUser("perf-on-fxmissing-equal@example.com")
 	usd := h.listIn(user, "USD", "USD", true)
 	dkk := h.listIn(user, "DKK", "DKK", false)
 	h.displayCurrency(user, "EUR")
@@ -293,11 +302,100 @@ func TestPerformanceAllPortfoliosFlagOnSkipsChangesWithFxMissing(t *testing.T) {
 		h.snapRow(user, dkk, day(back), "DKK", 1400, 0, 1300, true)
 	}
 	p, raw := h.perf(t, user, "range=ALL")
-	if len(p.Points) != 2 || p.Points[0].Value != 880 || p.Points[1].Value != 968 || !slices.Equal(p.FxMissing, []string{"DKK"}) {
+	if len(p.Points) != 2 || p.Points[0].Value != 880 || p.Points[1].Value != 968 || !slices.Equal(p.FxMissing, []string{"DKK"}) ||
+		!slices.Equal(p.Points[0].FxMissing, []string{"DKK"}) || !slices.Equal(p.Points[1].FxMissing, []string{"DKK"}) {
+		t.Fatalf("%s", raw)
+	}
+	// Both totals leave the same currency out, so they compare.
+	if p.Changes == nil || p.Changes.Day == nil || p.Changes.Day.Absolute != 88 || p.Changes.SinceInception == nil {
+		t.Fatalf("changes dropped: %s", raw)
+	}
+}
+
+// A change whose ends leave different currencies out compares a partial
+// total with a full one: it is omitted.
+func TestPerformanceAllPortfoliosFlagOnSkipsChangesWhenFxMissingDiffers(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("perf-on-fxmissing-differs@example.com")
+	usd := h.listIn(user, "USD", "USD", true)
+	dkk := h.listIn(user, "DKK", "DKK", false)
+	h.displayCurrency(user, "EUR")
+	today := time.Now().UTC()
+	day := func(back int) string { return today.AddDate(0, 0, -back).Format("2006-01-02") }
+	h.fxOn(day(5), "USD", "1.25")
+	h.fxOn(day(0), "DKK", "7.0") // none on or before day(1)
+	for back, v := range []float64{1210, 1100} {
+		h.snapRow(user, usd, day(back), "USD", v, 0, 900, true)
+		h.snapRow(user, dkk, day(back), "DKK", 1400, 0, 1300, true)
+	}
+	p, raw := h.perf(t, user, "range=ALL")
+	if len(p.Points) != 2 || p.Points[0].Value != 880 || p.Points[1].Value != 1168 || !slices.Equal(p.FxMissing, []string{"DKK"}) ||
+		!slices.Equal(p.Points[0].FxMissing, []string{"DKK"}) || p.Points[1].FxMissing != nil {
 		t.Fatalf("%s", raw)
 	}
 	if p.Changes != nil {
 		t.Fatalf("changes kept: %s", raw)
+	}
+}
+
+// Two unconverted ends compare with each other: the change is kept.
+func TestPerformanceAllPortfoliosFlagOnKeepsChangesBetweenUnconvertedEnds(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("perf-on-unconverted-ends@example.com")
+	l := h.listIn(user, "USD", "USD", true)
+	h.displayCurrency(user, "EUR")
+	today := time.Now().UTC()
+	day := func(back int) string { return today.AddDate(0, 0, -back).Format("2006-01-02") }
+	h.fxOn(day(5), "USD", "1.25")
+	h.snapRow(user, l, day(1), "USD", 1100, 0, 900, false)
+	h.snapRow(user, l, day(0), "USD", 1210, 0, 900, false)
+	p, raw := h.perf(t, user, "range=ALL")
+	if len(p.Points) != 2 || *p.Points[0].Converted || *p.Points[1].Converted {
+		t.Fatalf("%s", raw)
+	}
+	if p.Changes == nil || p.Changes.Day == nil || p.Changes.Day.Absolute != 88 || p.Changes.SinceInception == nil {
+		t.Fatalf("changes %s", raw)
+	}
+}
+
+// A holding the capture itself left out for want of a rate (the row's own
+// fx_missing) is listed on that point and in the series, and on the wire.
+func TestCrossSeriesCarriesCaptureFxMissing(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("series-capture-missing@example.com")
+	l := h.listIn(user, "USD", "USD", true)
+	h.displayCurrency(user, "EUR")
+	h.fxOn("2026-07-01", "USD", "1.25")
+	h.snapRowWith(user, l, "2026-07-01", "USD", 1000, 0, 900, true, "live", []string{"GBP"})
+	h.snapRow(user, l, "2026-07-02", "USD", 1000, 0, 900, true)
+	s := h.crossSeries(t, user, "EUR", seriesFrom, seriesTo)
+	if len(s.Points) != 2 || s.Points[0].Value != 800 || !slices.Equal(s.Points[0].FxMissing, []string{"GBP"}) ||
+		s.Points[1].FxMissing != nil || !slices.Equal(s.FxMissing, []string{"GBP"}) {
+		t.Fatalf("%+v", s)
+	}
+	p, raw := h.perf(t, user, "range=ALL")
+	if len(p.Points) != 2 || !slices.Equal(p.Points[0].FxMissing, []string{"GBP"}) || p.Points[1].FxMissing != nil ||
+		!slices.Equal(p.FxMissing, []string{"GBP"}) || strings.Count(raw, "fxMissing") != 2 {
+		t.Fatalf("%s", raw)
+	}
+}
+
+// A backfilled row keeps its point's source on the converted series.
+func TestPerformanceAllPortfoliosFlagOnKeepsBackfillSource(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user := h.CreateUser("perf-on-backfill@example.com")
+	l := h.listIn(user, "USD", "USD", true)
+	h.displayCurrency(user, "EUR")
+	h.fxOn("2026-07-01", "USD", "1.25")
+	h.snapRowWith(user, l, "2026-07-01", "USD", 1000, 0, 900, true, "backfill", nil)
+	h.snapRow(user, l, "2026-07-02", "USD", 1000, 0, 900, true)
+	p, raw := h.perf(t, user, "range=ALL")
+	if len(p.Points) != 2 || *p.Points[0].Source != "backfill" || *p.Points[1].Source != "live" {
+		t.Fatalf("%s", raw)
 	}
 }
 

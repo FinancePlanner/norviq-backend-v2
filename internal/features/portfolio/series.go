@@ -23,7 +23,8 @@ type SeriesPoint struct {
 	// Converted is true when every row in Value was captured with converting
 	// rates (fx_converted). A day mixing converted and unconverted rows is not.
 	Converted bool
-	// FxMissing is the currencies, sorted, of rows left out for want of a rate.
+	// FxMissing is the currencies, sorted, left out of Value for want of a
+	// rate: rows left out here, and holdings their capture left out.
 	FxMissing []string
 	// CostBasis is Σ cost_basis of the same rows, converted the same way.
 	CostBasis float64
@@ -47,15 +48,19 @@ type Series struct {
 // with no rate is left out of Value and CostBasis (never 1:1) and a day whose
 // every row is left out is dropped. The currency named missing is display when
 // its own leg (EUR→display) has no rate that day, as ValueAcross names it,
-// else the row's currency; it is listed on the point and in the Series.
+// else the row's currency; it is listed on the point and in the Series, as are
+// the currencies a row's capture itself left out (its stored fx_missing).
 func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, display string, rates fx.Rates, from, to time.Time) (Series, error) {
 	if rates == nil {
 		rates = fx.Passthrough{}
 	}
 	out := Series{Points: []SeriesPoint{}}
 	ids, err := portfoliocoredb.New(db).ActualPortfolioListIDs(ctx, userID)
-	if err != nil || len(ids) == 0 {
-		return out, err
+	if err != nil {
+		return Series{}, err
+	}
+	if len(ids) == 0 {
+		return out, nil
 	}
 	snapshots, err := portfoliodb.New(db).SnapshotsForUserLists(ctx, portfoliodb.SnapshotsForUserListsParams{UserID: userID, ListIds: ids})
 	if err != nil {
@@ -125,6 +130,10 @@ func CrossSeries(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, dis
 		missing := map[string]bool{}
 		for i := range d.rows {
 			r := &d.rows[i]
+			// Holdings the capture itself left out for want of a rate.
+			for _, ccy := range r.FxMissing {
+				missing[ccy], allMissing[ccy] = true, true
+			}
 			rate, ok, err := rateOn(r.Currency, d.day)
 			if err != nil {
 				return Series{}, err

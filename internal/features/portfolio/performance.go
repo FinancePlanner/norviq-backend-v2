@@ -1,6 +1,7 @@
 package portfolio
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -103,6 +104,9 @@ type PerformancePoint struct {
 	// Converted is set only on the all-portfolios series while FX valuation
 	// is enabled: whether every row in Value was captured converted.
 	Converted *bool `json:"converted,omitempty"`
+	// FxMissing is set only there too: the currencies left out of this
+	// point's value for want of a rate, sorted; absent when none.
+	FxMissing []string `json:"fxMissing,omitempty"`
 }
 
 // PerformanceResponse is StockPlanShared.PortfolioPerformanceResponse.
@@ -336,8 +340,8 @@ func BuildPerformanceResponse(days []PerformanceDay, r PerformanceRange, baseCur
 // CrossSeries, labeled with its display currency. Each point says whether it
 // was converted; FxMissing is the series' own, over the whole history used.
 // Changes come from the converted values, so they include FX moves, and one
-// is left out when its two ends differ in Converted or either end left a
-// currency out.
+// is left out when its two ends differ in Converted or in the currencies they
+// left out (FxMissing).
 func BuildCrossPerformanceResponse(series Series, r PerformanceRange, display string, now time.Time) PerformanceResponse {
 	days := make([]PerformanceDay, len(series.Points))
 	byDate := make(map[string]SeriesPoint, len(series.Points))
@@ -347,8 +351,10 @@ func BuildCrossPerformanceResponse(series Series, r PerformanceRange, display st
 	}
 	resp := BuildPerformanceResponse(days, r, display, now)
 	for i := range resp.Points {
-		converted := byDate[resp.Points[i].Date].Converted
+		p := byDate[resp.Points[i].Date]
+		converted := p.Converted
 		resp.Points[i].Converted = &converted
+		resp.Points[i].FxMissing = p.FxMissing
 	}
 	resp.FxMissing = series.FxMissing
 	if c := resp.Changes; c != nil {
@@ -357,7 +363,8 @@ func BuildCrossPerformanceResponse(series Series, r PerformanceRange, display st
 				return nil
 			}
 			from, to := byDate[ch.FromDate], byDate[ch.ToDate]
-			if from.Converted != to.Converted || len(from.FxMissing) > 0 || len(to.FxMissing) > 0 {
+			// Equal sets leave the same currencies out of both totals.
+			if from.Converted != to.Converted || !slices.Equal(from.FxMissing, to.FxMissing) {
 				return nil
 			}
 			return ch

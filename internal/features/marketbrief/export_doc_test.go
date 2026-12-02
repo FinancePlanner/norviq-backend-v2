@@ -919,7 +919,11 @@ func TestExportFullCrossAssetRenders(t *testing.T) {
 	for _, lang := range []string{LanguageEn, LanguagePtPT} {
 		closeDoc := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
 		r, e := snapshotMorning(lang)
-		e.Instruments = append(e.Instruments, crossAssetEdition().Instruments[5:]...)
+		for _, in := range crossAssetEdition().Instruments {
+			if in.Group == nil && in.Symbol != "^TNX" && in.Symbol != "BZ=F" {
+				e.Instruments = append(e.Instruments, in)
+			}
+		}
 		e.Curve = crossAssetEdition().Curve
 		openDoc := BuildDoc(r, e, "https://www.norviq.org")
 		for name, d := range map[string]export.Doc{"close": closeDoc, "open": openDoc} {
@@ -948,6 +952,34 @@ func TestExportFullCrossAssetRenders(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+		}
+	}
+}
+
+// A missing context symbol is named, never printed as its raw ticker.
+func TestDocMissingNamesEveryCatalogSymbol(t *testing.T) {
+	e := &Edition{Quality: EditionQuality{Missing: []string{
+		"quote:^FVX", "quote:EURUSD=X", "quote:000300.SS", "quote:BTC-USD", "quote:DX-Y.NYB", "series:^VIX",
+	}}}
+	want := map[string][]string{
+		LanguageEn: {
+			"US 5-year Treasury yield — quote", "EUR/USD — quote", "CSI 300 — quote", "Bitcoin — quote",
+			"US dollar index — quote", "VIX — intraday chart",
+		},
+		LanguagePtPT: {
+			"Yield do Tesouro dos EUA a 5 anos — cotação", "EUR/USD — cotação", "CSI 300 — cotação", "Bitcoin — cotação",
+			"Índice do dólar — cotação", "VIX — gráfico intradiário",
+		},
+	}
+	for lang, lines := range want {
+		_, missing := docLines(e, lang)
+		if !sameLines(missing, lines) {
+			t.Errorf("%s: missing %q, want %q", lang, missing, lines)
+		}
+	}
+	for _, in := range catalogInstruments(SlotEvening) {
+		if docMissingName(in.Symbol, docStringsFor(LanguageEn)) == in.Symbol {
+			t.Errorf("%s has no name", in.Symbol)
 		}
 	}
 }

@@ -75,7 +75,7 @@ var (
 		{"^FVX", "", "US 5-year Treasury yield"},
 		{"DX-Y.NYB", "", "US dollar index"},
 		{"EURUSD=X", "", "EUR/USD"},
-		// Yahoo is asked for JPY=X but answers as USDJPY=X.
+		// We request USDJPY=X: JPY=X answers under a different meta symbol and would never match.
 		{"USDJPY=X", "", "USD/JPY"},
 		{"BZ=F", "🛢️", "Brent crude"},
 		{"CL=F", "", "WTI crude"},

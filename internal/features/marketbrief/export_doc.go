@@ -727,7 +727,7 @@ func docMissing(e *Edition, str docStrings) []string {
 			continue
 		}
 		kind, symbol, _ := strings.Cut(m, ":")
-		name := str.name(symbol, symbol)
+		name := docMissingName(symbol, str)
 		if kind == "series" {
 			out = append(out, drawable(name+" — "+str.intradayChart))
 		} else {
@@ -735,6 +735,18 @@ func docMissing(e *Edition, str docStrings) []string {
 		}
 	}
 	return out
+}
+
+// docMissingName is a missing symbol's display name: the doc name maps, then
+// the catalog's own name, and the raw symbol only for one neither knows.
+func docMissingName(symbol string, str docStrings) string {
+	if n, ok := str.names[symbol]; ok {
+		return n
+	}
+	if in, ok := catalogInstrument(symbol); ok {
+		return in.Name
+	}
+	return symbol
 }
 
 // sessionLine words one market session. The holiday's English name is

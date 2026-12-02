@@ -684,6 +684,7 @@ func TestSystemPromptSessionsRule(t *testing.T) {
 		"Never state trading hours",
 		"today's closed or shortened markets (sessions)",
 		"25 minutes after the European open",
+		"changePercent in FACTS is measured from 00:00 UTC, so never call it a 24-hour or daily move",
 	} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Errorf("prompt lacks %q", want)

@@ -554,11 +554,13 @@ func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time)
 			continue
 		}
 		for _, b := range history[r.symbol] {
-			v := r.shares * b.close
-			if r.rate != nil {
-				v *= *r.rate
+			if r.rate == nil {
+				// The legacy expression, verbatim: some targets (arm64) fuse
+				// the multiply-add, so any rewrite can move the last bit.
+				byDate[startOfDay(b.date)] += r.shares * b.close
+			} else {
+				byDate[startOfDay(b.date)] += r.shares * b.close * *r.rate
 			}
-			byDate[startOfDay(b.date)] += v
 		}
 	}
 	if len(byDate) == 0 {

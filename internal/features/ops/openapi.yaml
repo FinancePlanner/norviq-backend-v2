@@ -15688,16 +15688,67 @@ components:
                 type: string
                 enum: [unavailable, pre_open, previous_session, no_bars, holiday]
           required: [degraded, model, missing]
+        provenance:
+          type: object
+          description: >-
+            How the narrative was written. Absent on editions saved before it
+            was recorded.
+          properties:
+            attempts:
+              type: array
+              description: Every writer tried, in order; the last one wrote the brief.
+              items:
+                type: object
+                properties:
+                  model: { type: string, example: claude-haiku-5-5+web_search, description: 'The attempt''s label, as in `quality.model`; `fallback-chain` for the app''s ordinary chain' }
+                  outcome: { type: string, enum: [ok, failed] }
+                  error:
+                    type: string
+                    example: 429_rate_limited
+                    description: >-
+                      Why a failed attempt failed, as a class and never the
+                      provider's message. One of `429_rate_limited`,
+                      `provider_unavailable` (the provider rejected the key or
+                      the account is out of credit; which one is not
+                      published), `timeout`, `cancelled`, `200_no_usable_output`
+                      (a 200 with nothing usable, including a web search that
+                      found nothing), `unparseable_draft`, `too_few_items`, or
+                      `error` for anything else. A bare HTTP status code (such
+                      as `500` or `503`) is any other non-2xx answer from the
+                      provider, or `200` when Claude refused. Absent when the
+                      attempt succeeded.
+                  durationMs: { type: integer, format: int64, minimum: 0 }
+                required: [model, outcome, durationMs]
+            webSearches: { type: integer, minimum: 0, description: 'Web searches the winning attempt''s model ran (billed, or returned with results, whichever is higher); absent when its provider reports no count' }
+            droppedItems:
+              type: object
+              description: Drafted items removed because a figure was not in the data the model was given, per language; only languages with at least one are listed.
+              additionalProperties: { type: integer, minimum: 1 }
+              example: { en: 1 }
+            durationMs: { type: integer, format: int64, minimum: 0, description: Time from the start of generation to the winning draft }
+          required: [attempts, durationMs]
+        curve:
+          type: object
+          description: >-
+            The US 5s10s curve: the 10-year yield (^TNX) minus the 5-year
+            (^FVX). Absent unless both are quoted and their exchange times are
+            within 60 minutes of each other.
+          properties:
+            name: { type: string, enum: ['5s10s'] }
+            bps: { type: number, example: 18.8, description: 'Basis points, one decimal: (10-year - 5-year) x 100' }
+            changeBps: { type: number, example: -0.4, description: 'The 10-year''s move minus the 5-year''s, in basis points, one decimal' }
+            asOf: { type: string, format: date-time, description: The later of the two quotes' exchange times }
+          required: [name, bps, changeBps, asOf]
       required: [schemaVersion, id, kind, revision, status, publishedAt, timezone, instruments, series, quality]
     MarketBriefEditionInstrument:
       type: object
       properties:
         symbol: { type: string, example: ^NDX }
         name: { type: string }
-        assetClass: { type: string, enum: [index, future, rate, commodity] }
+        assetClass: { type: string, enum: [index, future, rate, commodity, fx, volatility, crypto] }
         region: { type: string, description: 'ISO 3166 code, EU for euro-area aggregates, empty when global' }
         group: { type: string, nullable: true, description: 'Brief group shown in (eu_open, us_futures, eu_close, us_close); absent for context instruments' }
-        unit: { type: string, enum: [points, percent, usd_bbl] }
+        unit: { type: string, enum: [points, percent, usd_bbl, usd_oz, usd_lb, usd, fx] }
         currency: { type: string, nullable: true }
         precision: { type: integer, description: 'Decimals of last, previousClose and change' }
         last: { type: number }
@@ -15707,6 +15758,12 @@ components:
         changeBps: { type: number, nullable: true, description: 'Yields only: the move in basis points, one decimal' }
         asOf: { type: string, format: date-time }
         source: { type: string, example: yahoo }
+        dayLow: { type: number, description: 'Session low, rounded to precision. Present only for a quote from the edition''s trading date, only with dayHigh, and only when last lies inside the range.' }
+        dayHigh: { type: number, description: 'Session high; see dayLow.' }
+        yearLow: { type: number, description: '52-week low, rounded to precision. Present only with yearHigh, and only when last lies inside the range.' }
+        yearHigh: { type: number, description: '52-week high; see yearLow.' }
+        volume: { type: integer, format: int64, description: 'Contracts traded, futures and commodities only. Present only for a quote from the edition''s trading date and when the provider reports more than zero.' }
+        session: { type: string, enum: [closed, early_close], description: 'The row''s own market status on the trading date (see marketSessions); absent on a regular day.' }
       required: [symbol, name, assetClass, region, unit, precision, last, previousClose, change, changePct, asOf, source]
     MarketBriefEditionSeries:
       type: object

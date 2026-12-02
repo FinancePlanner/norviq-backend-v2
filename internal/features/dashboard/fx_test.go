@@ -245,6 +245,24 @@ func TestDashboardFlagOnCarriesCurrency(t *testing.T) {
 	}
 }
 
+// With the flag on a holding in a currency with no rate is left out of the
+// dashboard's totals, never counted 1:1, and its currency is in fxMissing.
+func TestDashboardFlagOnListsFxMissing(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	listA, _ := a.fxSeed(t)
+	a.stock(t, listA, "NESN", 4, 80)
+	a.quotes["NESN"] = liveQuote("NESN", "CHF", 90, 1)
+	body := a.get(t, "/v1/dashboard")
+	var got Response
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.FxMissing, ",") != "CHF" || got.TotalValue != 1000 || got.DailyChange != 20 || got.Currency == nil || *got.Currency != "EUR" {
+		t.Fatalf("%s", body)
+	}
+}
+
 // With the flag on why-moved is in the display currency: the change value
 // and each mover's contribution are EUR, and the response says so.
 func TestWhyMovedFlagOnConverted(t *testing.T) {

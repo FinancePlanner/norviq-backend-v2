@@ -123,6 +123,20 @@ func validateCurrency(c jsonx.OptionalString) error {
 	return nil
 }
 
+// mergedCurrency is the currency of one row made from two: the first that is
+// set, held before incoming. Two different stored codes are a 400, since their
+// costs cannot be averaged; that includes GBP and GBp, whose costs are in
+// different units.
+func mergedCurrency(held, incoming *string) (*string, error) {
+	if held == nil {
+		return incoming, nil
+	}
+	if incoming != nil && *incoming != *held {
+		return nil, errInvalidCurrency()
+	}
+	return held, nil
+}
+
 // validateSymbol is StockServiceImpl.validateSymbol.
 func validateSymbol(raw string) (string, error) {
 	n := trim(raw)
@@ -343,13 +357,10 @@ func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.U
 				break
 			}
 		}
-		if in := p.Currency.Value; in != nil {
-			if held != nil && *held != *in {
-				return stocksdb.Stock{}, errInvalidCurrency()
-			}
-			held = in
+		primary.Currency, err = mergedCurrency(held, p.Currency.Value)
+		if err != nil {
+			return stocksdb.Stock{}, err
 		}
-		primary.Currency = held
 		oldShares, oldCost := 0.0, 0.0
 		for i := range existing {
 			oldShares += existing[i].Shares
@@ -621,6 +632,14 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 	}
 	if len(dups) > 0 {
 		d := dups[0]
+		// A currency the request sends (null included) is the user's
+		// correction; otherwise the two rows must agree. Checked before any
+		// write.
+		if p.Currency.Set {
+			d.Currency = p.Currency.Value
+		} else if d.Currency, err = mergedCurrency(d.Currency, stock.Currency); err != nil {
+			return nil, err
+		}
 		mergedShares := d.Shares + p.Shares
 		mergedCost := d.Shares*d.BuyPrice + p.Shares*p.BuyPrice
 		d.Shares = mergedShares
@@ -636,9 +655,6 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 		}
 		d.Category = stocksdb.AssetCategory(p.Category)
 		d.PortfolioListID = listID
-		if p.Currency.Set {
-			d.Currency = p.Currency.Value
-		}
 		saved, err := q.UpdateManualStock(ctx, updateManualParams(d, now))
 		if err != nil {
 			return nil, err

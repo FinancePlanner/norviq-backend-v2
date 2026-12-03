@@ -3,11 +3,14 @@ package stocks_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"norviq-api/internal/features/stocks"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func (e *env) storedCurrency(t *testing.T, id string) *string {
@@ -184,5 +187,114 @@ func TestCreateMergeCurrencyRule(t *testing.T) {
 	var shares float64
 	if err := e.app.Deps.DB.QueryRow(context.Background(), `SELECT shares FROM stocks WHERE id = $1`, uuid.MustParse(a.ID)).Scan(&shares); err != nil || shares != 4 {
 		t.Fatalf("merge applied despite conflict: shares=%v err=%v", shares, err)
+	}
+}
+
+// mergePair creates symbol in the default list (the destination) and in a
+// second list (the moved row), each with its currency ("" stores NULL), and
+// returns both rows' ids and the destination list.
+func (e *env) mergePair(t *testing.T, user uuid.UUID, token, symbol, dest, moved string) (destID, movedID, destList string) {
+	t.Helper()
+	withCurrency := func(body map[string]any, code string) map[string]any {
+		if code != "" {
+			body["currency"] = code
+		}
+		return body
+	}
+	d := e.createStock(t, token, withCurrency(stockBody(symbol, 1, 10, "2025-01-02"), dest))
+	other := uuid.New()
+	if _, err := e.app.Deps.DB.Exec(context.Background(),
+		`INSERT INTO portfolio_lists (id, user_id, name, mode, created_at) VALUES ($1, $2, $3, 'actual', now())`, other, user, "Other "+symbol); err != nil {
+		t.Fatal(err)
+	}
+	body := withCurrency(stockBody(symbol, 3, 50, "2025-01-03"), moved)
+	body["portfolioListId"] = other.String()
+	m := e.createStock(t, token, body)
+	if m.ID == d.ID || d.PortfolioListID == nil {
+		t.Fatalf("fixture: %+v %+v", d, m)
+	}
+	return d.ID, m.ID, *d.PortfolioListID
+}
+
+// storedRows is every stored row of symbol, as id|shares|buy price|currency|list.
+func (e *env) storedRows(t *testing.T, user uuid.UUID, symbol string) []string {
+	t.Helper()
+	rows, err := e.app.Deps.DB.Query(context.Background(), `SELECT upper(id::text) || '|' || shares || '|' || buy_price || '|' || coalesce(currency, 'NULL') || '|' || upper(portfolio_list_id::text)
+		FROM stocks WHERE user_id = $1 AND symbol = $2 ORDER BY shares`, user, symbol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// An update that merges into another row and sends no currency keeps the
+// first stored one, the destination's before the moved row's.
+func TestUpdateMergeKeepsCurrency(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	for _, tc := range []struct{ symbol, dest, moved, want string }{
+		{"AAA", "", "DKK", "DKK"},
+		{"BBB", "DKK", "", "DKK"},
+		{"CCC", "DKK", "DKK", "DKK"},
+		{"DDD", "GBp", "GBp", "GBp"},
+		{"EEE", "", "", "NULL"},
+	} {
+		destID, movedID, destList := e.mergePair(t, user, token, tc.symbol, tc.dest, tc.moved)
+		body := stockBody(tc.symbol, 3, 50, "2025-01-03")
+		body["portfolioListId"] = destList
+		r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body)
+		if r.Status != 200 {
+			t.Fatalf("%s: %d %s", tc.symbol, r.Status, r.Body)
+		}
+		// 1 × 10 and 3 × 50: 4 shares at 40.
+		want := strings.ToUpper(destID) + "|4|40|" + tc.want + "|" + strings.ToUpper(destList)
+		if got := e.storedRows(t, user, tc.symbol); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: stored %v, want [%s]", tc.symbol, got, want)
+		}
+	}
+}
+
+// Two rows in different currencies have no common cost: with none sent the
+// merge is a 400 and neither row changes. Pence and pounds differ too.
+func TestUpdateMergeRejectsTwoCurrencies(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	for _, tc := range []struct{ symbol, dest, moved string }{{"AAA", "DKK", "SEK"}, {"BBB", "GBP", "GBp"}} {
+		_, movedID, destList := e.mergePair(t, user, token, tc.symbol, tc.dest, tc.moved)
+		before := e.storedRows(t, user, tc.symbol)
+		body := stockBody(tc.symbol, 3, 50, "2025-01-03")
+		body["portfolioListId"] = destList
+		r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body)
+
+		// The same error create-merge answers with.
+		conflict := stockBody(tc.symbol, 1, 1, "2025-01-03")
+		conflict["currency"] = "NOK"
+		create := e.app.Do("POST", "/v1/stocks", token, conflict)
+		if r.Status != 400 || create.Status != 400 || reason(t, r) != reason(t, create) {
+			t.Errorf("%s: update %d %s, create %d %s", tc.symbol, r.Status, r.Body, create.Status, create.Body)
+		}
+		if after := e.storedRows(t, user, tc.symbol); len(before) != 2 || !slices.Equal(before, after) {
+			t.Errorf("%s: rows changed\nbefore %v\n after %v", tc.symbol, before, after)
+		}
+	}
+}
+
+// A currency the request sends is written to the merged row whatever the two
+// rows hold: the update is the user's way to correct it.
+func TestUpdateMergeSentCurrencyWins(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	_, movedID, destList := e.mergePair(t, user, token, "AAA", "DKK", "SEK")
+	body := stockBody("AAA", 3, 50, "2025-01-03")
+	body["portfolioListId"], body["currency"] = destList, "SEK"
+	if r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body); r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	if got := e.storedRows(t, user, "AAA"); len(got) != 1 || !strings.Contains(got[0], "|4|40|SEK|") {
+		t.Fatalf("stored %v", got)
 	}
 }

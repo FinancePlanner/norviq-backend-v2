@@ -1271,6 +1271,13 @@ paths:
       operationId: updateStock
       tags: [Stocks]
       summary: Update a stock holding
+      description: >-
+        An update that moves or renames a holding onto a symbol the target
+        portfolio already holds merges the two into one. When `currency` is omitted the merged holding keeps
+        the first stored currency, the target's before the moved holding's, and
+        two different stored currencies are a 400 with nothing changed. A
+        `currency` that is sent (null included) is stored on the merged
+        holding.
       security:
         - bearerAuth: []
       requestBody:
@@ -1286,6 +1293,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StockResponse'
+        '400':
+          description: >-
+            Invalid body or `currency`, or a merge of two holdings with
+            different stored currencies and no `currency` sent.
         '404':
           description: Not Found
         '401':

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"norviq-api/internal/features/earnings"
 	"norviq-api/internal/platform/ai"
 	"norviq-api/internal/platform/yahoochart"
 )
@@ -181,16 +182,46 @@ func TestGenerateProvenanceCountsTranslationLosses(t *testing.T) {
 	}
 }
 
+// The edition's earnings catalysts are the companies the kept earnings
+// items name, in the order first named, never the calendar's own order;
+// macro catalysts are unaffected.
 func TestGenerateEditionCatalysts(t *testing.T) {
-	web := &scriptedClient{replies: []any{draftJSON(5)}}
-	g := newGenerator(nil, web, &scriptedClient{})
-	g.Now = func() time.Time { return time.Date(2026, 12, 17, 8, 25, 0, 0, lisbon) }
-	brief, err := g.Generate(context.Background(), Due{TradingDate: "2026-12-17", Slot: SlotMorning})
-	if err != nil {
-		t.Fatal(err)
+	earningsItem := func(symbol string) string {
+		return `{"kind":"earnings","headline":"` + symbol + ` reports","summary":"` + symbol + ` reports today.","tickers":["` + symbol + `"]}`
 	}
-	if brief.Edition == nil || !slices.ContainsFunc(brief.Edition.Catalysts, func(c EditionCatalyst) bool { return c.Key == "ecb" }) {
-		t.Fatalf("catalysts %+v", brief.Edition)
+	cal := stubCalendar{}
+	for _, s := range []string{"AAA", "BBB", "CCC"} {
+		cal.items = append(cal.items, earnings.ItemResponse{Symbol: ptr(s), Hour: ptr("amc")})
+	}
+	earningsOf := func(e *Edition) []string {
+		var out []string
+		for _, c := range e.Catalysts {
+			if c.Source == catalystSourceEarnings {
+				out = append(out, c.Symbol)
+			}
+		}
+		return out
+	}
+	generate := func(draft string) *Edition {
+		t.Helper()
+		g := newGenerator(nil, &scriptedClient{replies: []any{draft}}, &scriptedClient{})
+		g.Earnings = cal
+		g.Now = func() time.Time { return time.Date(2026, 12, 17, 8, 25, 0, 0, lisbon) }
+		brief, err := g.Generate(context.Background(), Due{TradingDate: "2026-12-17", Slot: SlotMorning})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if brief.Edition == nil || !slices.ContainsFunc(brief.Edition.Catalysts, func(c EditionCatalyst) bool { return c.Key == "ecb" }) {
+			t.Fatalf("catalysts %+v", brief.Edition)
+		}
+		return brief.Edition
+	}
+	e := generate(enDraftOf(append(lineItems(3), earningsItem("CCC"), earningsItem("AAA"), earningsItem("AAA"))...))
+	if got := earningsOf(e); !slices.Equal(got, []string{"CCC", "AAA"}) {
+		t.Fatalf("earnings catalysts %v, want [CCC AAA]", got)
+	}
+	if e := generate(draftJSON(5)); len(earningsOf(e)) != 0 {
+		t.Fatalf("no earnings items, earnings catalysts %v", earningsOf(e))
 	}
 }
 

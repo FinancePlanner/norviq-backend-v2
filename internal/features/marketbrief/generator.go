@@ -101,7 +101,6 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	}
 	facts := buildFacts(due.Slot, due.TradingDate, quotes, g.headlines(ctx), g.calendar(ctx, due.TradingDate), sessions, at)
 	series := g.series(ctx, due, at, quotes)
-	catalysts := catalystsFor(due.Slot, due.TradingDate, facts.Earnings, at)
 	attempts := []ProvenanceAttempt{}
 	// try runs one write attempt and records it; on success it translates
 	// the draft, records those attempts too, and builds the edition. A
@@ -126,6 +125,7 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 			return GeneratedBrief{}, err
 		}
 		b := compose(due, quotes, tr, model, degraded, at)
+		catalysts := catalystsFor(due.Slot, due.TradingDate, pickedEarnings(facts.Earnings, tr.En.Narrative.Items), at)
 		prov := &EditionProvenance{
 			Attempts:          attempts,
 			DurationMs:        millisSince(at, g.Now()),
@@ -177,6 +177,33 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		final(err)
 	}
 	return brief, err
+}
+
+// pickedEarnings are the calendar rows of the companies the kept earnings
+// items name, in the order first named, each once: the edition lists the
+// reports the brief chose, not the first rows of the calendar. FACTS keeps
+// the whole calendar.
+func pickedEarnings(calendar []FactEarnings, items []NarrativeItem) []FactEarnings {
+	bySymbol := map[string]FactEarnings{}
+	for _, e := range calendar {
+		if _, seen := bySymbol[e.Symbol]; !seen {
+			bySymbol[e.Symbol] = e
+		}
+	}
+	var out []FactEarnings
+	picked := map[string]bool{}
+	for _, it := range items {
+		if it.Kind != KindEarnings {
+			continue
+		}
+		for _, s := range it.Tickers {
+			if e, ok := bySymbol[s]; ok && !picked[s] {
+				picked[s] = true
+				out = append(out, e)
+			}
+		}
+	}
+	return out
 }
 
 // translateRungs is TranslateClients with Fallback appended, built afresh

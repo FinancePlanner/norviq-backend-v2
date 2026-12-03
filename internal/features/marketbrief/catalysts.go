@@ -38,8 +38,10 @@ type EditionCatalyst struct {
 }
 
 // catalystsFor lists what is still ahead. The open edition covers today's
-// releases not yet past at and today's earnings; the close edition covers the
-// next weekday's releases.
+// releases not yet past at and today's earnings, in the order given (up to
+// maxEarningsCatalysts with a known session); the close edition covers the
+// next weekday's releases. FACTS passes the whole calendar; the edition
+// passes only the companies its earnings items picked (pickedEarnings).
 func catalystsFor(slot, tradingDate string, earnings []FactEarnings, at time.Time) []EditionCatalyst {
 	day := tradingDate
 	if slot != SlotMorning {

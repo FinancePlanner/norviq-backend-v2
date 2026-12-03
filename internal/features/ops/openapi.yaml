@@ -15742,7 +15742,16 @@ components:
               items:
                 type: object
                 properties:
-                  model: { type: string, example: claude-haiku-5-5+web_search, description: 'The attempt''s label, as in `quality.model`; `fallback-chain` for the app''s ordinary chain' }
+                  model:
+                    type: string
+                    example: claude-haiku-5-5+web_search
+                    description: >-
+                      The attempt's label. A write attempt's is as in
+                      `quality.model`; `fallback-chain` for the app's ordinary
+                      chain. A translate attempt carries its translator's label
+                      (e.g. `claude-haiku-5-5`, the OpenRouter model without
+                      `:online`, or `fallback-chain`), which need not appear in
+                      `quality.model`.
                   outcome: { type: string, enum: [ok, failed] }
                   error:
                     type: string
@@ -15815,8 +15824,9 @@ components:
           description: >-
             Scheduled events the next session may react to, built by the
             server: the open edition lists today's releases not yet past and
-            today's earnings; the close edition lists the next weekday's
-            releases. Absent when there are none.
+            today's earnings of the companies the brief's earnings items name,
+            in the order first named (at most 10); the close edition lists
+            the next weekday's releases. Absent when there are none.
           items:
             type: object
             properties:

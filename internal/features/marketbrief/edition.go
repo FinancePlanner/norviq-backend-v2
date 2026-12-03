@@ -76,7 +76,8 @@ type Edition struct {
 	// canonical URL, in item order (en items first, then pt-PT).
 	Sources []EditionSource `json:"sources,omitempty"`
 	// Catalysts are the scheduled events the next session may react to,
-	// built by the server; absent when there are none.
+	// built by the server; absent when there are none. Earnings rows are
+	// only the companies the kept earnings items name (pickedEarnings).
 	Catalysts []EditionCatalyst `json:"catalysts,omitempty"`
 }
 
@@ -159,8 +160,11 @@ type EditionProvenance struct {
 
 // ProvenanceAttempt is one writer's try.
 type ProvenanceAttempt struct {
-	// Model is the attempt's label: ClaudeWebModel, WebModel or
-	// "fallback-chain".
+	// Model is the attempt's label. A write attempt carries ClaudeWebModel,
+	// WebModel or "fallback-chain", as Quality.Model does for the winner. A
+	// translate attempt carries its translator's label (e.g.
+	// "claude-haiku-5-5", or the OpenRouter model without ":online", or
+	// "fallback-chain"), which need not appear in Quality.Model.
 	Model string `json:"model"`
 	// Outcome is "ok" or "failed".
 	Outcome string `json:"outcome"`

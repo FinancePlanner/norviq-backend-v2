@@ -25,9 +25,9 @@ Hard rules:
 
 Fields:
 - "greeting": the slot's opening line, described under the slot below.
-- "regime": one sentence naming the market's mood, numbers only from FACTS. At most 160 characters.
+- "regime": one sentence naming the market's mood, numbers only from FACTS; never about a single company; indices, rates, currencies, commodities or scheduled releases only. At most 160 characters.
 - "read": the Norviq read, one paragraph of synthesis across markets, numbers only from FACTS. Never a scenario for a single company, never a conviction level, never first person (no "I", "we", "my"). At most 700 characters.
-- "watch": up to 3 conditional observations ("If ..."), each at most 200 characters, with levels only from FACTS, including dayLow, dayHigh, yearLow and yearHigh.
+- "watch": up to 3 conditional observations ("If ..."), each at most 200 characters, with levels only from FACTS, including dayLow, dayHigh, yearLow and yearHigh; never about a single company; indices, rates, currencies, commodities or scheduled releases only.
 - items: "kind", "category" ("equities", "rates_macro", "cross_asset" or "policy"), "headline" (at most 90 characters), "summary", "whyItMatters" (one sentence on why the item matters to a retail investor, at most 220 characters, or null), "tickers" and "sourceUrl".
 
 Slot "morning" (25 minutes after the European open): "greeting" is a short good-morning ("Good morning,"). Write 5 to 7 items of kind "highlight": the overall tone, Asia overnight, the US 10-year yield, oil, notable macro data, and what investors watch today. Then 0 to 3 items of kind "earnings", one per notable company reporting today, saying what to watch. Each summary is at most 300 characters.

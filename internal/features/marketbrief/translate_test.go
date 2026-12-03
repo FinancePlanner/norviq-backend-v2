@@ -404,3 +404,38 @@ func TestTranslateSummaryLimitFollowsTheSlot(t *testing.T) {
 		}
 	}
 }
+
+// A pt-PT analysis field is one paragraph too.
+func TestTranslateAnalysisIsOneParagraph(t *testing.T) {
+	rung := &scriptedRung{replies: []func(string) (string, error){echoPt(t, func(m map[string]string) {
+		m["read"] = "Uma sessão\n\ncalma."
+		m["item.0.why"] = "Porque\n importa."
+	})}}
+	got, _, err := translate(context.Background(), rungOf(rung), translateFixture(t), SlotMorning, fixedNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *got.Narrative.Read != "Uma sessão calma." || *got.Narrative.Items[0].WhyItMatters != "Porque importa." {
+		t.Fatalf("read %q why %q", *got.Narrative.Read, *got.Narrative.Items[0].WhyItMatters)
+	}
+}
+
+// The pt-PT regime, read and watch get the same symbol check; whyItMatters
+// stays exempt.
+func TestTranslateRejectsSingleCompanyAnalysis(t *testing.T) {
+	rung := &scriptedRung{replies: []func(string) (string, error){echoPt(t, func(m map[string]string) {
+		m["read"] = "Uma sessão calma, com a NVDA em foco."
+		m["watch.0"] = "Se a NVDA falhar, o Nasdaq pode cair."
+		m["item.0.why"] = "A NVDA pesa no índice."
+	})}}
+	got, _, err := translate(context.Background(), rungOf(rung), translateFixture(t), SlotMorning, fixedNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Narrative.Read != nil || got.En.Narrative.Read != nil || len(got.Narrative.Watch) != 1 || got.OmittedAnalysis != 2 {
+		t.Fatalf("narrative %+v omitted %d", got.Narrative, got.OmittedAnalysis)
+	}
+	if got.Narrative.Items[0].WhyItMatters == nil {
+		t.Fatal("whyItMatters may name its ticker")
+	}
+}

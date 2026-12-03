@@ -173,24 +173,24 @@ func enWith(items ...enDraftItem) enDraft {
 
 func TestValidateDraftGrounding(t *testing.T) {
 	grounded := []float64{25032.36, 0.77}
-	out, err := validateDraft(enWith(hl("The DAX falls 0.77% to 25,032 points.")), SlotMorning, grounded, nil)
+	out, err := validateDraft(enWith(hl("The DAX falls 0.77% to 25,032 points.")), SlotMorning, grounded, nil, nil)
 	if err != nil || len(out.Items) != 4 || out.Dropped != 0 {
 		t.Fatalf("grounded: %+v %v", out, err)
 	}
-	out, err = validateDraft(enWith(hl("Brent trades near $104.50.")), SlotMorning, grounded, nil)
+	out, err = validateDraft(enWith(hl("Brent trades near $104.50.")), SlotMorning, grounded, nil, nil)
 	if err != nil || len(out.Items) != 3 || out.Dropped != 1 || out.Ungrounded != 1 {
 		t.Fatalf("invented: %+v %v", out, err)
 	}
 	sourced := hl("Brent near $104.50.")
 	sourced.SourceURL = ptr("https://www.reuters.com/markets/oil")
-	out, err = validateDraft(enWith(sourced), SlotMorning, nil, nil)
+	out, err = validateDraft(enWith(sourced), SlotMorning, nil, nil, nil)
 	if err != nil || out.Dropped != 0 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://www.reuters.com/markets/oil" ||
 		*out.Narrative.Items[0].SourceURL != "https://www.reuters.com/markets/oil" {
 		t.Fatalf("sourced: %+v %v", out, err)
 	}
 	httpSource := hl("Brent near $104.50.")
 	httpSource.SourceURL = ptr("http://example.com/x")
-	if out, _ := validateDraft(enWith(httpSource), SlotMorning, nil, nil); out.Dropped != 1 {
+	if out, _ := validateDraft(enWith(httpSource), SlotMorning, nil, nil, nil); out.Dropped != 1 {
 		t.Fatalf("http source: %+v", out)
 	}
 }
@@ -198,7 +198,7 @@ func TestValidateDraftGrounding(t *testing.T) {
 func TestValidateDraftTickersCapsGreeting(t *testing.T) {
 	tick := hl("$NVDA and $BRK.B lead.")
 	tick.Tickers = []string{"$nvda", "NVDA", "BRK.B", "TOOLONGX", "1AB"}
-	out, err := validateDraft(enWith(tick), SlotMorning, nil, nil)
+	out, err := validateDraft(enWith(tick), SlotMorning, nil, nil, nil)
 	if err != nil || !reflect.DeepEqual(out.Items[0].Tickers, []string{"NVDA", "BRK.B"}) || !reflect.DeepEqual(out.Narrative.Items[0].Tickers, []string{"NVDA", "BRK.B"}) {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -209,23 +209,23 @@ func TestValidateDraftTickersCapsGreeting(t *testing.T) {
 	for i := range many {
 		many[i] = hl("Line.")
 	}
-	if out, _ := validateDraft(enDraft{Items: many}, SlotMorning, nil, nil); len(out.Items) != 10 {
+	if out, _ := validateDraft(enDraft{Items: many}, SlotMorning, nil, nil, nil); len(out.Items) != 10 {
 		t.Fatal(len(out.Items))
 	}
 	for i := range many {
 		many[i] = enDraftItem{Kind: KindStory, Headline: "Story", Summary: "Story."}
 	}
-	if out, _ := validateDraft(enDraft{Items: many}, SlotEvening, nil, nil); len(out.Items) != 8 {
+	if out, _ := validateDraft(enDraft{Items: many}, SlotEvening, nil, nil, nil); len(out.Items) != 8 {
 		t.Fatal(len(out.Items))
 	}
-	if out, _ := validateDraft(enDraft{Greeting: ptr("  "), Items: enFiller}, SlotMorning, nil, nil); out.Greeting != nil {
+	if out, _ := validateDraft(enDraft{Greeting: ptr("  "), Items: enFiller}, SlotMorning, nil, nil, nil); out.Greeting != nil {
 		t.Fatal("blank greeting")
 	}
 }
 
 func TestValidateDraftWholeNumbers(t *testing.T) {
 	out, err := validateDraft(enWith(hl("DAX at 24150."), hl("DAX near 25032."), hl("Europe fell 2%."), hl("Europe fell 1%.")),
-		SlotMorning, []float64{25032.36, 0.77}, nil)
+		SlotMorning, []float64{25032.36, 0.77}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestValidateDraftWholeNumbers(t *testing.T) {
 func TestValidateDraftOfflineSources(t *testing.T) {
 	evil, listed := hl("Brent near $104.50."), hl("Exports fell 0.8%.")
 	evil.SourceURL, listed.SourceURL = ptr("https://evil.example/x"), ptr("https://example.com/34")
-	out, err := validateDraft(enWith(evil, listed), SlotMorning, nil, newSourceIndex(nil, []FactHeadline{{URL: ptr("https://example.com/34")}}))
+	out, err := validateDraft(enWith(evil, listed), SlotMorning, nil, newSourceIndex(nil, []FactHeadline{{URL: ptr("https://example.com/34")}}), nil)
 	if err != nil || out.Dropped != 1 || out.Unlisted != 1 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://example.com/34" {
 		t.Fatalf("%+v %v", out, err)
 	}

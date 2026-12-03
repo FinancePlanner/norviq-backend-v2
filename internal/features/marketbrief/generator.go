@@ -334,7 +334,11 @@ func (g *LLMGenerator) write(ctx context.Context, client ai.ChatClient, webSearc
 	if err != nil {
 		return written{}, err
 	}
-	v, err := validateDraft(d, slot, facts.GroundedNumbers(), index)
+	earnings := make([]string, 0, len(facts.Earnings))
+	for _, e := range facts.Earnings {
+		earnings = append(earnings, e.Symbol)
+	}
+	v, err := validateDraft(d, slot, facts.GroundedNumbers(), index, earnings)
 	if err != nil {
 		return written{}, err
 	}

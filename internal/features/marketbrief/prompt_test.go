@@ -1,7 +1,9 @@
 package marketbrief
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,7 +27,7 @@ func validated(t *testing.T, raw string) validatedDraft {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +111,7 @@ func TestValidateDraftLegacyText(t *testing.T) {
 		{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"Is the dip over?","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"Calm tape.","summary":"The S&P 500 fell 0.42%."}]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +131,7 @@ func TestValidateDraftUnknownCategory(t *testing.T) {
 		return `{"kind":"highlight","category":"` + cat + `","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}`
 	}
 	d, _ := parseEnDraft(`{"items":[` + item("crypto") + `,` + item("rates_macro") + `,` + item("equities") + `]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +147,7 @@ func TestValidateDraftDropsBadItems(t *testing.T) {
 		{"kind":"story","headline":"Wrong kind","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"` + strings.Repeat("h", 91) + `","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"Invented","summary":"The index fell 9.9%."}]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +158,7 @@ func TestValidateDraftDropsBadItems(t *testing.T) {
 
 func TestValidateDraftTooFewItems(t *testing.T) {
 	d, _ := parseEnDraft(`{"items":[{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}]}`)
-	_, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil)
+	_, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
 	var tooFew *tooFewItemsError
 	if !errors.As(err, &tooFew) || tooFew.Kept != 1 {
 		t.Fatalf("err %v", err)
@@ -169,7 +171,7 @@ func TestValidateDraftEveningLimits(t *testing.T) {
 	}
 	long := "The S&P 500 fell 0.42%. " + strings.Repeat("x", 600) // over the morning 300, within 800
 	d, _ := parseEnDraft(`{"items":[` + story(long) + `,` + story(long) + `,` + story(long) + `,{"kind":"highlight","headline":"Wrong","summary":"The S&P 500 fell 0.42%."}]}`)
-	v, err := validateDraft(d, SlotEvening, enFacts().GroundedNumbers(), nil)
+	v, err := validateDraft(d, SlotEvening, enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,11 +188,90 @@ func TestValidateDraftSourceRule(t *testing.T) {
 	}
 	plain := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}`
 	d, _ := parseEnDraft(`{"items":[` + item("https://feeds.example/h1") + `,` + item("https://elsewhere.example/x") + `,` + plain + `,` + plain + `,` + plain + `]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), idx)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), idx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(v.Items) != 4 || v.Unlisted != 1 || v.Ungrounded != 1 || v.Narrative.Items[0].SourceURL == nil {
 		t.Fatalf("kept %d unlisted %d ungrounded %d", len(v.Items), v.Unlisted, v.Ungrounded)
+	}
+}
+
+// Analysis fields are one paragraph: internal newlines and runs of
+// whitespace collapse to single spaces before the checks.
+func TestValidateDraftAnalysisIsOneParagraph(t *testing.T) {
+	v := validated(t, enDraftJSON(`"Calm\n tape."`, `"Stocks slipped.\n\nYields rose."`, `["If the  index\r\nslides, calm ends."]`, `"It\n\nmatters."`))
+	if v.Narrative.Read == nil || *v.Narrative.Read != "Stocks slipped. Yields rose." {
+		t.Fatalf("read %q", derefString(v.Narrative.Read))
+	}
+	if *v.Narrative.Regime != "Calm tape." || v.Narrative.Watch[0] != "If the index slides, calm ends." ||
+		*v.Narrative.Items[0].WhyItMatters != "It matters." {
+		t.Fatalf("narrative %+v why %q", v.Narrative, derefString(v.Narrative.Items[0].WhyItMatters))
+	}
+}
+
+// regime, read and watch never name a company reporting today or one an item
+// is about: the symbol, as a whole word, case-sensitive, from two letters,
+// outside the macro acronyms. whyItMatters may.
+func TestValidateDraftRejectsSingleCompanyAnalysis(t *testing.T) {
+	item := func(tickers, why string) string {
+		return `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%.","tickers":` + tickers + `,"whyItMatters":` + why + `}`
+	}
+	build := func(regime, read string, watch []string, earnings []string) validatedDraft {
+		t.Helper()
+		w, _ := json.Marshal(watch)
+		raw := `{"regime":` + jsonString(regime) + `,"read":` + jsonString(read) + `,"watch":` + string(w) + `,"items":[` +
+			item(`["AAPL","A"]`, `"AAPL leads the index."`) + `,` + item(`[]`, `null`) + `,` + item(`[]`, `null`) + `]}`
+		d, err := parseEnDraft(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, earnings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	earnings := []string{"NVDA", "CPI", "ALL", "F", "BRK.B"}
+	v := build("Calm before NVDA reports.", "AAPL weighed on the tape.",
+		[]string{"If NVDA misses tonight, the Nasdaq could slide.", "If CPI surprises, yields could jump.", "If BRK.B slips, financials follow."}, earnings)
+	if v.Narrative.Regime != nil || v.Narrative.Read != nil || v.OmittedAnalysis != 4 {
+		t.Fatalf("narrative %+v omitted %d", v.Narrative, v.OmittedAnalysis)
+	}
+	if !slices.Equal(v.Narrative.Watch, []string{"If CPI surprises, yields could jump."}) {
+		t.Fatalf("watch %v", v.Narrative.Watch)
+	}
+	if v.Narrative.Items[0].WhyItMatters == nil {
+		t.Fatal("whyItMatters may name its own ticker")
+	}
+	// Lower case, a one-letter symbol, a symbol inside a longer word and the
+	// same text without earnings all pass.
+	v = build("A calm tape for all sectors.", "NVDAX and F-series data were quiet; the US dollar firmed.", []string{"If the FOMC surprises, the USD moves."}, earnings)
+	if v.Narrative.Regime == nil || v.Narrative.Read == nil || len(v.Narrative.Watch) != 1 || v.OmittedAnalysis != 0 {
+		t.Fatalf("narrative %+v omitted %d", v.Narrative, v.OmittedAnalysis)
+	}
+	v = build("Calm.", "Read.", []string{"If NVDA misses tonight, the Nasdaq could slide."}, nil)
+	if len(v.Narrative.Watch) != 1 {
+		t.Fatalf("without earnings NVDA is no symbol: %+v", v.Narrative)
+	}
+}
+
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// The regime and watch lines keep to markets as a whole; read already does.
+func TestWritePromptNoSingleCompanyRegimeOrWatch(t *testing.T) {
+	const rule = "never about a single company; indices, rates, currencies, commodities or scheduled releases only"
+	for _, field := range []string{`- "regime":`, `- "watch":`} {
+		_, rest, ok := strings.Cut(writePrompt, field)
+		line, _, _ := strings.Cut(rest, "\n")
+		if !ok || !strings.Contains(line, rule) {
+			t.Errorf("%s line lacks the single-company rule: %q", field, line)
+		}
+	}
+	if !strings.Contains(writePrompt, "Never a scenario for a single company") {
+		t.Error("read lost its single-company rule")
 	}
 }

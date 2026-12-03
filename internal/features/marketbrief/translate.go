@@ -37,7 +37,8 @@ type translated struct {
 	// pt-PT headline or summary was over its limit or its numbers differed.
 	Untranslated int
 	// OmittedAnalysis counts analysis fields omitted in both languages
-	// for the same reasons, or for a banned term or $TICKER in pt-PT.
+	// for the same reasons, or for a banned term, $TICKER or company
+	// symbol in pt-PT.
 	OmittedAnalysis int
 	// En is the English draft trimmed to match. Its own counters are those
 	// of the write pass and are not changed.
@@ -202,10 +203,12 @@ func applyTranslation(en validatedDraft, slot string, reply map[string]string) (
 	out.Items = []Item{}
 
 	// analysis returns the pt-PT text of one analysis field, or false when
-	// it must be omitted in both languages. ticker applies the $TICKER rule.
+	// it must be omitted in both languages. ticker applies the $TICKER and
+	// company-symbol rules (regime, read and watch).
 	analysis := func(id, enText string, maxLen int, ticker bool) (string, bool) {
-		pt := reply[id]
-		if swiftCount(pt) > ptLimit(maxLen) || !numbersMatch(enText, pt) || containsBannedTerm(pt) || (ticker && hasTickerRef(pt)) {
+		pt := oneParagraph(reply[id])
+		if swiftCount(pt) > ptLimit(maxLen) || !numbersMatch(enText, pt) || containsBannedTerm(pt) ||
+			(ticker && (hasTickerRef(pt) || namesSymbol(pt, en.symbols))) {
 			out.OmittedAnalysis++
 			return "", false
 		}

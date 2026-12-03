@@ -313,8 +313,13 @@ type validatedDraft struct {
 	Unlisted int
 	// OmittedAnalysis counts analysis fields (regime, read, watch entries,
 	// whyItMatters) left out for a figure not in FACTS, a banned term, a
-	// $TICKER (outside whyItMatters) or a length over the limit.
+	// $TICKER or company symbol (outside whyItMatters), a length over the
+	// limit, or a value of the wrong JSON type.
 	OmittedAnalysis int
+
+	// symbols are the company symbols regime, read and watch may not name,
+	// in either language: see companySymbols.
+	symbols map[string]bool
 }
 
 // legacyText is the Item.Text old clients read: the headline, then the
@@ -329,8 +334,8 @@ func legacyText(headline, summary string) string {
 
 // validateDraft checks the English draft. Items are dropped, never edited;
 // an analysis field that fails is omitted and counted, and the brief still
-// publishes.
-func validateDraft(d enDraft, slot string, grounded []float64, index *sourceIndex) (validatedDraft, error) {
+// publishes. earnings are the symbols of FACTS' earnings calendar.
+func validateDraft(d enDraft, slot string, grounded []float64, index *sourceIndex, earnings []string) (validatedDraft, error) {
 	lim := limitsFor(slot)
 	out := validatedDraft{Narrative: Narrative{Items: []NarrativeItem{}}, Items: []Item{}}
 	for _, it := range d.Items {
@@ -378,7 +383,8 @@ func validateDraft(d enDraft, slot string, grounded []float64, index *sourceInde
 			out.Greeting = &g
 		}
 	}
-	groundedOK := func(s string) bool { return analysisOK(s, grounded) }
+	out.symbols = companySymbols(earnings, out.Narrative.Items)
+	groundedOK := func(s string) bool { return analysisOK(s, grounded) && !namesSymbol(s, out.symbols) }
 	if d.Regime != nil {
 		out.Narrative.Regime = out.analysis(*d.Regime, maxRegimeLength, groundedOK)
 	}
@@ -396,10 +402,11 @@ func validateDraft(d enDraft, slot string, grounded []float64, index *sourceInde
 	return out, nil
 }
 
-// analysis trims an analysis field and returns it, or nil when it is empty
-// (not counted) or too long or failing ok (counted in OmittedAnalysis).
+// analysis trims an analysis field to one paragraph and returns it, or nil
+// when it is empty (not counted) or too long or failing ok (counted in
+// OmittedAnalysis).
 func (v *validatedDraft) analysis(raw string, maxLen int, ok func(string) bool) *string {
-	s := trimWhitespaceAndNewlines(raw)
+	s := oneParagraph(trimWhitespaceAndNewlines(raw))
 	if s == "" {
 		return nil
 	}

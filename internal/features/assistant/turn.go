@@ -97,7 +97,7 @@ type turnResult struct {
 	text          string
 	pendingAction *assistantdb.AiPendingAction
 	// chart is the last chart the turn built. A turn that ends in a pending
-	// action has none.
+	// action or the empty-answer fallback has none.
 	chart *AssistantChart
 }
 
@@ -135,6 +135,16 @@ func responseText(content *string) string {
 		return emptyAnswerText
 	}
 	return graphemePrefix(text, 8000)
+}
+
+// textResult ends a turn on the model's text. The fallback for an empty answer
+// says nothing reliable came back, so it carries no chart.
+func textResult(content *string, chart *AssistantChart) turnResult {
+	text := responseText(content)
+	if text == emptyAnswerText {
+		chart = nil
+	}
+	return turnResult{text: text, chart: chart}
 }
 
 func toolMessage(content, callID, name string) ai.Message {
@@ -231,7 +241,7 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 		}
 		calls := message.ToolCalls
 		if len(calls) == 0 {
-			return turnResult{text: responseText(message.Content), chart: slot.chart}, nil
+			return textResult(message.Content, slot.chart), nil
 		}
 
 		messages = append(messages, message)
@@ -355,7 +365,7 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 	if err != nil {
 		return turnResult{}, err
 	}
-	return turnResult{text: responseText(final.Content), chart: slot.chart}, nil
+	return textResult(final.Content, slot.chart), nil
 }
 
 // countCalls counts a round's calls to one tool, under any of its names.

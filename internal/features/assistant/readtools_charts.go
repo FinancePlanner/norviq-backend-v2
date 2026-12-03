@@ -295,7 +295,7 @@ func summarizePanel(spec chartPanelSpec, panel AssistantChartPanel, resp market.
 		if v, i := lastValue(s.Values); i >= 0 {
 			sum.Latest = &chartPoint{Period: periodAt(panel.Periods, i), Value: v}
 		}
-		if g := growth[s.Symbol]; g != nil {
+		if g := growth[s.Symbol]; g != nil && g.Cagr != nil && isFinite(*g.Cagr) {
 			sum.Cagr = g.Cagr
 		}
 		out.Series = append(out.Series, sum)
@@ -375,13 +375,23 @@ func (r *readTools) buildChart(ctx context.Context, args actionArgs, userID uuid
 	}
 	footnotes = append(footnotes, currency...)
 	chart := newAssistantChart(spec, panels, footnotes)
-	if slot != nil {
-		slot.chart = chart
-	}
-	return encodeSwift(chartResult{
+	return attachChart(slot, chart, chartResult{
 		Status: "chart_attached", Note: chartAttachedNote, Title: chart.Title, PeriodLabel: chart.PeriodLabel,
 		Panels: summaries, DroppedPanels: dropped, MissingSymbols: notes, Footnote: chart.Footnote,
 	})
+}
+
+// attachChart encodes the tool result, then writes the slot: a call that
+// returns an error never replaces an earlier chart.
+func attachChart(slot *chartSlot, chart *AssistantChart, result chartResult) (string, error) {
+	out, err := encodeSwift(result)
+	if err != nil {
+		return "", err
+	}
+	if slot != nil {
+		slot.chart = chart
+	}
+	return out, nil
 }
 
 // mergeChartNotes dedupes the per-panel notes. A symbol missing from a panel

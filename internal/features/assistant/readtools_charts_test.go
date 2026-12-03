@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -624,5 +625,64 @@ func TestBuildChartAcceptsTickerShapes(t *testing.T) {
 		if _, isErr := res["error"]; isErr || slot.chart == nil {
 			t.Errorf("%q rejected: %v", sym, res)
 		}
+	}
+}
+
+func TestBuildChartNonFiniteValuesAreGaps(t *testing.T) {
+	stub := newChartStub()
+	// The last value is not finite either: latest and headline step back.
+	source := []*float64{fp(math.NaN()), fp(2), fp(math.Inf(1)), fp(4), fp(math.Inf(-1))}
+	stub.periods = []string{"FY2020", "FY2021", "FY2022", "FY2023", "FY2024"}
+	stub.values["revenue"]["AAPL"] = source
+	stub.cagr["AAPL"] = fp(math.Inf(1))
+	slot := &chartSlot{}
+	m := runChart(t, chartTools(stub), slot, chartArgs("T", "revenue", "AAPL"))
+	if slot.chart == nil || m["status"] != "chart_attached" {
+		t.Fatalf("result = %v", m)
+	}
+	panel := slot.chart.Panels[0]
+	if got := panel.Series[0]; !reflect.DeepEqual(got.Values, []*float64{nil, fp(2), nil, fp(4), nil}) || got.Latest == nil || *got.Latest != 4 {
+		t.Fatalf("series = %+v", got)
+	}
+	if panel.Headline == nil || panel.Headline.Value != 4 || panel.Headline.Caption != "Revenue · FY2023" {
+		t.Fatalf("headline = %+v", panel.Headline)
+	}
+	series := m["panels"].([]any)[0].(map[string]any)["series"].([]any)[0].(map[string]any)
+	want := map[string]any{
+		"symbol": "AAPL",
+		"first":  map[string]any{"period": "FY2021", "value": 2.0},
+		"latest": map[string]any{"period": "FY2023", "value": 4.0},
+	}
+	if !reflect.DeepEqual(series, want) {
+		t.Fatalf("summary = %v, want %v (no cagr)", series, want)
+	}
+	// The response may be shared with a cache.
+	if !math.IsNaN(*source[0]) || !math.IsInf(*source[2], 1) {
+		t.Fatal("the market response was changed")
+	}
+}
+
+func TestBuildChartAllNonFiniteSeriesIsNoData(t *testing.T) {
+	stub := newChartStub()
+	stub.values["revenue"]["MSFT"] = []*float64{fp(math.NaN()), fp(math.Inf(1)), nil}
+	slot := &chartSlot{}
+	runChart(t, chartTools(stub), slot, chartArgs("T", "revenue", "AAPL", "MSFT"))
+	if slot.chart == nil || len(slot.chart.Panels[0].Series) != 1 || slot.chart.Panels[0].Series[0].Symbol != "AAPL" {
+		t.Fatalf("chart = %+v", slot.chart)
+	}
+	if f := slot.chart.Footnote; f == nil || *f != "MSFT: no reported Revenue for this period" {
+		t.Fatalf("footnote = %v", f)
+	}
+}
+
+func TestAttachChartWritesSlotOnlyAfterEncoding(t *testing.T) {
+	good, next := &AssistantChart{Title: "good"}, &AssistantChart{Title: "next"}
+	slot := &chartSlot{chart: good}
+	unencodable := chartResult{Panels: []chartPanelSummary{{Series: []chartSeriesSummary{{Cagr: fp(math.NaN())}}}}}
+	if _, err := attachChart(slot, next, unencodable); err == nil || slot.chart != good {
+		t.Fatalf("err = %v, slot = %+v", err, slot.chart)
+	}
+	if _, err := attachChart(slot, next, chartResult{}); err != nil || slot.chart != next {
+		t.Fatalf("err = %v, slot = %+v", err, slot.chart)
 	}
 }

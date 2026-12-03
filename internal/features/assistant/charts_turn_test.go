@@ -423,19 +423,62 @@ func TestChartToolErrorsFollowTheReadTools(t *testing.T) {
 }
 
 // Infinity has no JSON form, so such a chart can be neither stored nor sent.
+// build_chart never makes one; persistReply must keep the reply all the same.
 func TestChartTurnKeepsReplyWhenChartCannotBeEncoded(t *testing.T) {
 	ch := newChartHarness(t, chartsOn)
-	ch.stub.values["revenue"]["AAPL"] = []*float64{fp(1), fp(math.Inf(1)), fp(3)}
 	user, conv := ch.proConversation("inf@example.com")
-	turn, _ := ch.chat(ch.Token(user), conv, callTool("1", buildChartToolName, chartArgs("T", "revenue", "AAPL")), say("Up."))
-	if turn.Message.Content != "Up." || turn.Chart != nil || turn.Message.Chart != nil {
-		t.Fatalf("turn = %+v", turn)
+	bad := &AssistantChart{Version: assistantChartVersion, Panels: []AssistantChartPanel{{
+		Series: []AssistantChartSeries{{Symbol: "AAPL", Values: []*float64{fp(math.Inf(1))}}},
+	}}}
+	id, _, saved, err := ch.h.persistReply(context.Background(), user, uuid.MustParse(conv), "Up.", bad)
+	if err != nil || id == uuid.Nil || saved != nil {
+		t.Fatalf("persistReply = %v, %+v, %v", id, saved, err)
 	}
-	if got := ch.storedMessages(conv); len(got) != 2 || got[1] != "Up." || ch.storedCharts() != 0 {
+	if got := ch.storedMessages(conv); len(got) != 1 || got[0] != "Up." || ch.storedCharts() != 0 {
 		t.Fatalf("stored = %q", got)
 	}
 	if !strings.Contains(ch.logs.String(), "ai_chart_not_saved") {
 		t.Fatalf("log = %s", ch.logs)
+	}
+}
+
+func TestChartTurnPersistsNonFiniteValueAsGap(t *testing.T) {
+	ch := newChartHarness(t, chartsOn)
+	ch.stub.values["revenue"]["AAPL"] = []*float64{fp(1), fp(math.Inf(1)), fp(3)}
+	user, conv := ch.proConversation("gap@example.com")
+	turn, _ := ch.chat(ch.Token(user), conv, callTool("1", buildChartToolName, chartArgs("T", "revenue", "AAPL")), say("Up."))
+	if turn.Chart == nil || !reflect.DeepEqual(turn.Chart.Panels[0].Series[0].Values, []*float64{fp(1), nil, fp(3)}) {
+		t.Fatalf("chart = %+v", turn.Chart)
+	}
+	saved, _ := ch.reload(ch.Token(user), conv)
+	if !reflect.DeepEqual(saved.Messages[1].Chart, turn.Chart) {
+		t.Fatalf("reloaded = %+v", saved.Messages[1].Chart)
+	}
+}
+
+// An empty answer becomes "I couldn't generate a reliable response", which must
+// not sit above a chart.
+func TestChartTurnFallbackTextDropsChart(t *testing.T) {
+	build := callTool("1", buildChartToolName, chartArgs("T", "revenue", "AAPL"))
+	pastLimit := []ai.Message{build}
+	for range maxToolRounds - 1 {
+		pastLimit = append(pastLimit, callTool("2", "get_financial_overview", `{}`))
+	}
+	for name, replies := range map[string][]ai.Message{
+		"reply without a tool call":    {build, say(" \n")},
+		"final answer after the limit": append(pastLimit, say("")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ch := newChartHarness(t, chartsOn)
+			user, conv := ch.proConversation("empty@example.com")
+			turn, r := ch.chat(ch.Token(user), conv, replies...)
+			if len(ch.stub.calls) != 1 || ch.client.calls() != len(replies) || turn.Message.Content != emptyAnswerText {
+				t.Fatalf("turn = %s", r.Body)
+			}
+			if strings.Contains(string(r.Body), `"chart"`) || ch.storedCharts() != 0 {
+				t.Fatalf("the fallback text kept a chart: %s", r.Body)
+			}
+		})
 	}
 }
 
@@ -463,6 +506,7 @@ func TestReloadWithCorruptChartOmitsChart(t *testing.T) {
 		{"not JSON", "decode", seal("SECRETCHART")},
 		{"wrong type", "decode", seal(`{"version":1,"panels":"SECRETCHART"}`)},
 		{"null", "version", seal(`null`)},
+		{"no panels", "empty", seal(`{"version":1,"title":"SECRETCHART","panels":[]}`)},
 		{"later version", "version", seal(`{"version":2,"title":"SECRETCHART","panels":[]}`)},
 	} {
 		t.Run(c.name, func(t *testing.T) {

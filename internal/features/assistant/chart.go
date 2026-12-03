@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 
 	"norviq-api/internal/features/market"
@@ -55,6 +56,20 @@ const (
 	assistantChartVersion = 1
 	assistantChartSource  = "FMP"
 )
+
+func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// finiteValues is values with NaN and infinities, which JSON cannot hold, as
+// gaps. It copies: the market response may be shared.
+func finiteValues(values []*float64) []*float64 {
+	out := make([]*float64, len(values))
+	for i, v := range values {
+		if v != nil && isFinite(*v) {
+			out[i] = v
+		}
+	}
+	return out
+}
 
 // lastValue is the last non-nil value and its index, or -1.
 func lastValue(values []*float64) (float64, int) {
@@ -117,8 +132,9 @@ type assembledPanel struct {
 	mixedCurrencies []string
 }
 
-// assemblePanel turns one ChartData response into a panel. Series that are
-// all nil are dropped; a panel with no series left has none.
+// assemblePanel turns one ChartData response into a panel. A value that is not
+// finite counts as nil. Series that are all nil are dropped; a panel with no
+// series left has none.
 func assemblePanel(spec chartPanelSpec, resp market.ChartBuilderResponse) assembledPanel {
 	periods := make([]string, len(resp.Periods))
 	for i, p := range resp.Periods {
@@ -130,6 +146,7 @@ func assemblePanel(spec chartPanelSpec, resp market.ChartBuilderResponse) assemb
 		if s.MetricKey != spec.metric {
 			continue
 		}
+		s.Values = finiteValues(s.Values)
 		if _, i := lastValue(s.Values); i < 0 {
 			out.noData = append(out.noData, s)
 			continue
@@ -247,8 +264,8 @@ func (h *handlers) sealChart(chart *AssistantChart) ([]byte, error) {
 	return h.pii.EncryptString(string(raw))
 }
 
-// openChart reads a stored chart back. One that cannot be read, or is of
-// another version, is left out so the conversation still loads. The log names
+// openChart reads a stored chart back. One that cannot be read, is of another
+// version or has no panels is left out so the conversation still loads. The log names
 // the message and the reason only: a decode error can quote the chart.
 func (h *handlers) openChart(messageID uuid.UUID, sealed []byte) *AssistantChart {
 	if sealed == nil {
@@ -268,6 +285,9 @@ func (h *handlers) openChart(messageID uuid.UUID, sealed []byte) *AssistantChart
 	}
 	if chart.Version != assistantChartVersion {
 		return omit("version")
+	}
+	if len(chart.Panels) == 0 {
+		return omit("empty")
 	}
 	return &chart
 }

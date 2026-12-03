@@ -30,8 +30,9 @@ Plan B, with the flag off (migration `00010` runs on deploy: `users.display_curr
 - `/v1/dashboard` gains `currency: null` and `displayCurrencySource: null`; `fx` and
   `fxMissing` are absent. `/v1/dashboard/why-moved` gains `currency: null`. Every existing
   field keeps its value. Statistics, the reports overview, the portfolio summary and
-  performance, sector exposure and the planning prefill return exactly what they return
-  today: their new fields are omitted while the flag is off.
+  performance return exactly what they return today: their new fields are omitted while the
+  flag is off. Sector exposure and the planning prefill gain no fields in either state; with
+  the flag on only their currency and amounts change.
 - The display-currency setter is live regardless of the flag: `displayCurrency` on
   `PUT /v1/users` and `PATCH /v1/onboarding` (absent leaves it, null clears it, an
   ECB-published code or `EUR` sets it, anything else is a 400). Profile responses carry
@@ -146,37 +147,54 @@ JOIN LATERAL (
 WHERE a.portfolio_id IS NULL;
 
 -- (9) R-c: users whose latest budget currency differs from their display currency. Their
---     planning prefill budget amounts are converted at the flip. The display currency here
---     is the stored choice, else the default actual portfolio's base currency, else EUR;
---     the locale step needs a request and is not counted.
-WITH latest_budget AS (
-  SELECT DISTINCT ON (user_id) user_id, upper(currency_code) AS budget_currency
+--     planning prefill budget amounts are converted at the flip. Run it after the flag-off
+--     deploy: it reads users.display_currency, which migration 00010 adds.
+--     The display currency is resolved as the API does: the stored choice, else the default
+--     actual portfolio's base currency, each only when supported, else EUR. The locale step
+--     needs a request, so users who would resolve by locale are counted as EUR.
+--     `supported` is the list in internal/platform/fx/supported.go; update both together.
+WITH supported (code) AS (
+  VALUES ('EUR'), ('USD'), ('JPY'), ('CZK'), ('DKK'), ('GBP'), ('HUF'), ('PLN'), ('RON'), ('SEK'),
+         ('CHF'), ('ISK'), ('NOK'), ('TRY'), ('AUD'), ('BRL'), ('CAD'), ('CNY'), ('HKD'), ('IDR'),
+         ('ILS'), ('INR'), ('KRW'), ('MXN'), ('MYR'), ('NZD'), ('PHP'), ('SGD'), ('THB'), ('ZAR')
+), latest_budget AS (
+  SELECT DISTINCT ON (user_id) user_id, upper(btrim(currency_code)) AS budget_currency
   FROM budget_snapshots ORDER BY user_id, month_start DESC
 ), resolved AS (
-  SELECT u.id AS user_id,
-         coalesce(u.display_currency,
-                  (SELECT pl.base_currency FROM portfolio_lists pl
-                   WHERE pl.user_id = u.id AND pl.mode = 'actual' AND pl.archived_at IS NULL
-                   ORDER BY pl.is_default DESC, pl.created_at ASC LIMIT 1),
-                  'EUR') AS display_currency
+  SELECT u.id AS user_id, coalesce(chosen.code, base.code, 'EUR') AS display_currency
   FROM users u
+  LEFT JOIN supported chosen ON chosen.code = u.display_currency
+  LEFT JOIN LATERAL (
+    SELECT pl.base_currency FROM portfolio_lists pl
+    WHERE pl.user_id = u.id AND pl.mode = 'actual' AND pl.archived_at IS NULL
+    ORDER BY pl.is_default DESC, pl.created_at ASC LIMIT 1
+  ) pl ON true
+  LEFT JOIN supported base ON base.code = pl.base_currency
 )
 SELECT count(*) FROM latest_budget b JOIN resolved r USING (user_id)
 WHERE b.budget_currency <> r.display_currency;
 
--- (10) Held symbols with no stored close in the last 31 days. With the flag on and no live
---      quote (a provider outage), these are left out of every total and listed in
---      `unpriced`; the others fall back to their stored close.
+-- (10) Held symbols with no usable stored close. With the flag on and no live quote (a
+--      provider outage), these are left out of every total and listed in `unpriced`; the
+--      others fall back to their stored close. Only the latest bar counts, as in the API:
+--      it must be at most 31 days old, positive, and in a three-letter currency code. An
+--      older usable bar does not stand in for an unusable latest one.
+--      Cost of an outage: each request then runs one database query per unquoted symbol
+--      per portfolio, one after another.
 WITH held AS (
   SELECT DISTINCT upper(btrim(s.symbol)) AS symbol
   FROM stocks s JOIN portfolio_lists pl ON pl.id = s.portfolio_list_id
   WHERE pl.mode = 'actual' AND pl.archived_at IS NULL
 )
 SELECT count(*) FROM held h
-WHERE NOT EXISTS (
-  SELECT 1 FROM market_price_bars b
-  WHERE b.instrument_key = h.symbol AND b.date >= current_date - 31 AND b.adjusted_close > 0
-);
+LEFT JOIN LATERAL (
+  SELECT b.adjusted_close, b.currency FROM market_price_bars b
+  WHERE b.instrument_key = h.symbol AND b.date BETWEEN current_date - 31 AND current_date
+  ORDER BY b.date DESC LIMIT 1
+) latest ON true
+WHERE latest.adjusted_close IS NULL
+   OR latest.adjusted_close <= 0
+   OR btrim(latest.currency) !~ '^[A-Za-z]{3}$';
 
 -- (11) Held symbols by the currency of their latest stored bar. An empty code, or one that
 --      is not a currency code (ISO, or a minor unit such as GBp), cannot price an unquoted
@@ -207,8 +225,9 @@ the snapshot totals will look different from the live summary.
 Check (5) feeds pre-flip step 4 below.
 
 Plan B: check (7) is the same blind spot as step 4 for any non-US listing; review each
-suffix it returns. Checks (8) and (9) size owner decisions R-a and R-c (below). Checks (10)
-and (11) size what a quote-provider outage would remove from flag-on totals.
+suffix it returns. Checks (8) and (9) size owner decisions R-a and R-c (below). Check (10)
+sizes what a quote-provider outage would remove from flag-on totals; check (11) shows how
+much of that comes from unusable bar currencies.
 
 ## Pre-flip prerequisites
 
@@ -273,7 +292,8 @@ Resolve these before the production flip:
    Plan B: for one staging user on the same day, `/v1/net-worth` `latest.value` equals the
    all-portfolios summary `totalValue`, and `/v1/dashboard` `totalValue` equals the
    statistics overview `totalMarketValue` and the net-worth `investments` component. All
-   share one `currency` and `displayCurrencySource`.
+   report the same currency (the summary names it `baseCurrency`); net worth and the
+   dashboard also agree on `displayCurrencySource`.
 4. Production flag flip: owner decision (ADR Q3), after the prerequisites above.
 5. Watch the logs for `listing_mismatch` and for `fxMissing` after the flip.
 6. Rollback: set the flag off. Totals return to today's values and the B3 labels stay.
@@ -308,16 +328,21 @@ Resolve these before the production flip:
 - R-a: legacy cash accounts linked to no portfolio drop out of flag-on totals (check (8)).
 - R-c: the planning prefill reports in the display currency. Its budget amounts are
   converted from the budget's currency at the same day's rates (check (9)); a budget
-  currency with no rate leaves the budget out. Today the prefill is labelled `EUR` while
-  its value is computed in `USD`.
+  currency with no rate leaves the budget out. Today the prefill is labelled with the
+  latest budget's currency (`EUR` only when there is no budget) while its portfolio value
+  is computed in `USD`.
 - Each request to the dashboard, statistics, why-moved and the reports overview makes one
   live quote batch.
-- A display currency the daily ECB job has not fetched yet (for example one just chosen)
-  shows in `fxMissing` until the next tick. Holdings in it are left out, never converted
-  1:1, and the setter makes no ECB call.
-- Readers outside a request (the assistant, Telegram, the reports overview job) resolve
-  the display currency without the locale step: choice, then default portfolio, then
-  `EUR`.
+- **A newly chosen display currency can show a total near zero.** The setter makes no ECB
+  call, so a currency the daily ECB job has not fetched yet has no rate until the next tick.
+  Until then, holdings and cash already in that currency still count (they need no rate),
+  and everything in any other currency, `EUR` included, is left out, never converted 1:1.
+  `fxMissing` names the new display currency beside the currencies left out. A user with
+  nothing in the new currency sees a total of zero. The next successful tick corrects it.
+- The assistant, Telegram and `GET /v1/reports/overview` resolve the display currency
+  without the locale step: choice, then default portfolio, then `EUR`. The first two have no
+  request locale; the reports overview is an HTTP route, but its source interface carries no
+  `Accept-Language`. A user who resolves by locale elsewhere can see `EUR` there.
 - Net-worth history (owner decision 2) includes days captured before the flip, marked
   `converted: false`. Clients draw them differently, and a converted and an unconverted
   value are never summed into one point. A partial point (a currency with no rate that
@@ -331,7 +356,8 @@ Resolve these before the production flip:
   - every `changes` entry is hidden on the first post-flip day; month, week and day return
     after about 30, 7 and 1 days.
 
-  A change is shown only when both ends are converted and have the same `fxMissing`.
+  A change is hidden when one end is converted and the other is not, or when the two ends
+  have different `fxMissing`. Two unconverted ends still show their change.
   Flag-on changes include FX moves. The top-level `fxMissing` lists any gap anywhere in the
   history.
 - Dashboard while disabled (owner decision 3): `currency: null`, never a label.

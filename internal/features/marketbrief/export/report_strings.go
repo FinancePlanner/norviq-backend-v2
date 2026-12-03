@@ -16,7 +16,7 @@ type reportStrings struct {
 	sourcesAndMethodology, citedSources, marketData           string
 	marketDataMethod, howWritten, howWrittenBody              string
 	degradedBody, notAvailable, legacyNote, disclaimer        string
-	marketSessions, earningsToday                             string
+	marketSessions, earningsToday, unverified                 string
 
 	index, changePct, inThisEdition string
 	page                            string // "Page %d of %d"
@@ -46,6 +46,7 @@ var reportEN = reportStrings{
 	change:                "Change",
 	sourcesAndMethodology: "Sources and methodology",
 	citedSources:          "Cited sources",
+	unverified:            "unverified",
 	marketData:            "Market data",
 	marketDataMethod: "Index levels and moves are computed by Norviq from Yahoo Finance quotes at publication time. " +
 		"Quotes may be delayed.",
@@ -91,6 +92,7 @@ var reportPT = reportStrings{
 	change:                "Variação",
 	sourcesAndMethodology: "Fontes e metodologia",
 	citedSources:          "Fontes citadas",
+	unverified:            "n\u00e3o verificada",
 	marketData:            "Dados de mercado",
 	marketDataMethod: "Os níveis e as variações dos índices são calculados pelo Norviq a partir das cotações da " +
 		"Yahoo Finance no momento da publicação. As cotações podem ter atraso.", //nolint:misspell // Portuguese copy

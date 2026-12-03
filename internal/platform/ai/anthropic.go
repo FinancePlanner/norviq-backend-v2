@@ -269,6 +269,7 @@ func (c *AnthropicClient) completion(ctx context.Context, messages []Message, to
 		// is never below those.
 		n := max(usage.WebSearchRequests(), searches)
 		result.Message.Usage.WebSearches = &n
+		result.Message.Sources = WebSources(decoded.Content)
 	}
 	return result, searches, nil
 }
@@ -319,11 +320,10 @@ func (c *AnthropicClient) post(ctx context.Context, body AnthropicRequest) (*Ant
 	return &decoded, nil
 }
 
-// SuccessfulWebSearches counts web_search_tool_result blocks that carry at
-// least one result. A failed search is still HTTP 200, with an error object
-// where the result list would be.
-func SuccessfulWebSearches(content []json.RawMessage) int {
-	n := 0
+// webSearchResults calls visit with the result list of every
+// web_search_tool_result block that carries at least one result. A failed
+// search is still HTTP 200, with an error object where the list would be.
+func webSearchResults(content []json.RawMessage, visit func(results []json.RawMessage)) {
 	for _, block := range content {
 		if blockType(block) != "web_search_tool_result" {
 			continue
@@ -336,10 +336,40 @@ func SuccessfulWebSearches(content []json.RawMessage) int {
 		}
 		var results []json.RawMessage
 		if json.Unmarshal(fields.Content, &results) == nil && len(results) > 0 {
-			n++
+			visit(results)
 		}
 	}
+}
+
+// SuccessfulWebSearches counts web_search_tool_result blocks that carry at
+// least one result.
+func SuccessfulWebSearches(content []json.RawMessage) int {
+	n := 0
+	webSearchResults(content, func([]json.RawMessage) { n++ })
 	return n
+}
+
+// WebSources lists the pages the searches in content returned, in order,
+// each URL once. It is never nil. encrypted_content is not read.
+func WebSources(content []json.RawMessage) []WebSource {
+	sources := []WebSource{}
+	seen := map[string]bool{}
+	webSearchResults(content, func(results []json.RawMessage) {
+		for _, raw := range results {
+			var item struct {
+				Type    string `json:"type"`
+				URL     string `json:"url"`
+				Title   string `json:"title"`
+				PageAge string `json:"page_age"`
+			}
+			if json.Unmarshal(raw, &item) != nil || item.Type != "web_search_result" || item.URL == "" || seen[item.URL] {
+				continue
+			}
+			seen[item.URL] = true
+			sources = append(sources, WebSource{URL: item.URL, Title: item.Title, PageAge: item.PageAge})
+		}
+	})
+	return sources
 }
 
 func stringOr(s *string) string {

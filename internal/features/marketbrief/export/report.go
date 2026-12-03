@@ -691,7 +691,9 @@ func (r *report) methodBlocks() []reportBlock {
 		return textRun{SansRegular, creditSize, creditLead, Light.Muted, Wrap(r.s, SansRegular, creditSize, textW, t, paraLines)}
 	}
 
-	if len(d.Sources) > 0 {
+	if len(d.SourceList) > 0 {
+		bs = append(bs, r.sourceBlocks(textX, textW)...)
+	} else if len(d.Sources) > 0 {
 		item(str.citedSources, textRun{
 			SansMedium, creditSize + 1, creditLead + 1, Light.Text,
 			Wrap(r.s, SansMedium, creditSize+1, textW, strings.Join(d.Sources, "  ·  "), paraLines),
@@ -752,6 +754,36 @@ func (r *report) methodBlocks() []reportBlock {
 			}
 		},
 	})
+	return bs
+}
+
+// sourceBlocks is the full source list: the label sits beside entry 1 in
+// one block, and each later entry is a block of its own so a long list
+// breaks between entries. The first block is keepNext, so entry 1 is never
+// left alone at the foot of a page.
+func (r *report) sourceBlocks(textX, textW float64) []reportBlock {
+	str := r.str
+	size, lead := creditSize+1, creditLead+1
+	labels := wrapTracked(r.s, SansSemiBold, labelSize, colLabelW-18, strings.ToUpper(str.citedSources))
+	var bs []reportBlock
+	for i, src := range r.d.SourceList {
+		run := textRun{SansMedium, size, lead, Light.Text, Wrap(r.s, SansMedium, size, textW, SourceLine(r.d.Lang, i+1, src), 0)}
+		b := reportBlock{h: run.height(), gap: 5}
+		if i == 0 {
+			b.h = math.Max(b.h, bodySize*xAscent+float64(len(labels)-1)*labelLead+labelSize*descent)
+			b.gap, b.keepNext = 20, len(r.d.SourceList) > 1
+		}
+		first := i == 0
+		b.draw = func(s Surface, top float64, _ bool) {
+			if first {
+				for j, l := range labels {
+					trackedText(s, r.left, top+bodySize*xAscent+float64(j)*labelLead, SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
+				}
+			}
+			run.draw(s, textX, top)
+		}
+		bs = append(bs, b)
+	}
 	return bs
 }
 

@@ -3,7 +3,9 @@ package marketbrief
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"norviq-api/internal/features/earnings"
@@ -26,13 +28,7 @@ type GeneratedBrief struct {
 	// from generators that predate it (test fakes).
 	Edition *Edition
 
-	// dropped counts, per language, the items removed because a figure was
-	// not in the data the model was given, and usage is the writing reply's
-	// (nil when its client reports none). Both feed Edition.Provenance;
-	// sources feeds Edition.Sources.
-	dropped map[string]int
-	usage   *ai.Usage
-	// sources is what the kept items cite.
+	// sources is what the kept items cite; it feeds Edition.Sources.
 	sources []EditionSource
 }
 
@@ -53,12 +49,15 @@ type EarningsCalendar interface {
 }
 
 // LLMGenerator is MarketBriefGenerator: the numbers are fetched and
-// formatted here, the model only writes text. The web attempts come first,
-// each standing alone so a draft that fails validation still gets the next:
-// Claude with Anthropic's own web search while the Haiku trial is on, then a
-// dedicated client on an OpenRouter `:online` model; if those
-// call fails or its draft does not validate, the app's ordinary chain
-// writes the brief from the in-house facts alone and it is marked degraded.
+// formatted here, the model only writes text, in two calls. Call A writes
+// the English brief. The web attempts come first, each standing alone so a
+// draft that fails validation still gets the next: Claude with Anthropic's
+// own web search while the Haiku trial is on, then a dedicated client on an
+// OpenRouter `:online` model; if those fail, the app's ordinary chain writes
+// it from the in-house facts alone and it is marked degraded. Call B
+// translates the validated English into pt-PT with no search, down
+// TranslateClients and then Fallback; if every rung fails, the run fails
+// and no other writer is tried.
 type LLMGenerator struct {
 	Quotes yahoochart.QuoteProvider
 	// Intraday is nil when series are not wanted; the edition then says so.
@@ -73,6 +72,9 @@ type LLMGenerator struct {
 	WebModel  string
 	// Fallback is app.openAIChatClient, read lazily.
 	Fallback func() ai.ChatClient
+	// TranslateClients are the pt-PT translation rungs, tried in order;
+	// Fallback is always tried last.
+	TranslateClients []TranslateRung
 	// Now is the clock: the edition's time, and every duration in its
 	// provenance.
 	Now    func() time.Time
@@ -101,29 +103,54 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	series := g.series(ctx, due, at, quotes)
 	catalysts := catalystsFor(due.Slot, due.TradingDate, facts.Earnings, at)
 	attempts := []ProvenanceAttempt{}
-	// try runs one attempt, records it, and on success builds the edition.
+	// try runs one write attempt and records it; on success it translates
+	// the draft, records those attempts too, and builds the edition. A
+	// translation failure is final: it wraps errTranslationExhausted.
 	try := func(client ai.ChatClient, webSearch, strict bool, model string, degraded bool) (GeneratedBrief, error) {
 		began := g.Now()
-		b, err := g.attempt(ctx, client, webSearch, strict, model, degraded, due, facts, quotes, at)
+		w, err := g.write(ctx, client, webSearch, strict, model, due.Slot, facts)
 		record := ProvenanceAttempt{Model: model, Outcome: AttemptOK, DurationMs: millisSince(began, g.Now())}
 		if err != nil {
 			record.Outcome, record.Error = AttemptFailed, attemptErrorClass(err)
 		}
 		attempts = append(attempts, record)
 		if err != nil {
-			return b, err
+			return GeneratedBrief{}, err
 		}
-		prov := &EditionProvenance{Attempts: attempts, DurationMs: millisSince(at, g.Now())}
-		if b.usage != nil {
-			prov.WebSearches = b.usage.WebSearches
+		tr, translateAttempts, err := translate(ctx, g.translateRungs(), w.draft, due.Slot, g.Now)
+		attempts = append(attempts, translateAttempts...)
+		if err != nil {
+			if !errors.Is(err, errTranslationExhausted) {
+				err = fmt.Errorf("%w: %w", errTranslationExhausted, err)
+			}
+			return GeneratedBrief{}, err
 		}
-		if len(b.dropped) > 0 {
-			prov.DroppedItems = b.dropped
+		b := compose(due, quotes, tr, model, degraded, at)
+		prov := &EditionProvenance{
+			Attempts:          attempts,
+			DurationMs:        millisSince(at, g.Now()),
+			UntranslatedItems: tr.Untranslated,
+			OmittedAnalysis:   w.draft.OmittedAnalysis + tr.OmittedAnalysis,
 		}
-		e := buildEdition(due, quotes, dropped, series, sessions, b.Model, b.Responses[0].Degraded, prov, catalysts, at)
+		if w.usage != nil {
+			prov.WebSearches = w.usage.WebSearches
+		}
+		if w.draft.Ungrounded > 0 {
+			prov.DroppedItems = map[string]int{LanguageEn: w.draft.Ungrounded}
+		}
+		b.sources = editionSources(b.Responses, w.index)
+		e := buildEdition(due, quotes, dropped, series, sessions, b.Model, degraded, prov, catalysts, at)
 		e.Sources = b.sources
 		b.Edition = &e
 		return b, nil
+	}
+	// final reports a failure no other writer can fix, logging it.
+	final := func(err error) bool {
+		if !errors.Is(err, errTranslationExhausted) {
+			return false
+		}
+		logger.Warn("market_brief_translation_failed", "slot", due.Slot, "error", err.Error())
+		return true
 	}
 
 	for _, web := range []struct {
@@ -140,9 +167,22 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		if err == nil {
 			return brief, nil
 		}
+		if final(err) {
+			return GeneratedBrief{}, err
+		}
 		logger.Warn("market_brief_web_attempt_failed", "slot", due.Slot, "model", web.model, "error", err.Error())
 	}
-	return try(g.Fallback(), false, true, fallbackModelLabel, true)
+	brief, err := try(g.Fallback(), false, true, fallbackModelLabel, true)
+	if err != nil {
+		final(err)
+	}
+	return brief, err
+}
+
+// translateRungs is TranslateClients with Fallback appended, built afresh
+// per run so concurrent runs never share a backing array.
+func (g *LLMGenerator) translateRungs() []TranslateRung {
+	return append(slices.Clone(g.TranslateClients), TranslateRung{Client: g.Fallback(), Model: fallbackModelLabel})
 }
 
 // millisSince is end - start in whole milliseconds, never negative.
@@ -256,17 +296,25 @@ func currentQuotes(quotes []yahoochart.Quote, due Due) (kept []yahoochart.Quote,
 	return kept, dropped
 }
 
-func (g *LLMGenerator) attempt(
-	ctx context.Context, client ai.ChatClient, webSearch, strict bool, model string, degraded bool,
-	due Due, facts Facts, quotes []yahoochart.Quote, at time.Time,
-) (GeneratedBrief, error) {
+// written is Call A's validated English draft, with the source index its
+// citations were checked against (nil: any https URL) and the reply's usage
+// (nil when its client reports none).
+type written struct {
+	draft validatedDraft
+	index *sourceIndex
+	usage *ai.Usage
+}
+
+// write is Call A: one rung writes the English draft, which is parsed and
+// validated.
+func (g *LLMGenerator) write(ctx context.Context, client ai.ChatClient, webSearch, strict bool, model, slot string, facts Facts) (written, error) {
 	messages, err := promptMessages(facts, webSearch)
 	if err != nil {
-		return GeneratedBrief{}, err
+		return written{}, err
 	}
 	reply, err := client.Chat(ctx, messages, nil, ai.ResponseFormatJSON)
 	if err != nil {
-		return GeneratedBrief{}, err
+		return written{}, err
 	}
 	// The rung decides how strict the check is, never the reply's shape.
 	// The no-search fallback may cite only headlines; a strict rung is held
@@ -282,39 +330,45 @@ func (g *LLMGenerator) attempt(
 		}
 		index = newSourceIndex(reply.Sources, facts.Headlines)
 	}
-	d, err := parseDraft(reply.ContentString())
+	d, err := parseEnDraft(reply.ContentString())
 	if err != nil {
-		return GeneratedBrief{}, err
+		return written{}, err
 	}
+	v, err := validateDraft(d, slot, facts.GroundedNumbers(), index)
+	if err != nil {
+		return written{}, err
+	}
+	if v.Dropped > 0 || v.Unlisted > 0 || v.OmittedAnalysis > 0 {
+		g.Logger.Info("market_brief_items_dropped", "language", LanguageEn, "dropped", v.Dropped, "ungrounded", v.Ungrounded,
+			"unlisted_source", v.Unlisted, "omitted_analysis", v.OmittedAnalysis)
+	}
+	return written{draft: v, index: index, usage: reply.Usage}, nil
+}
+
+// compose builds both languages' Responses from the translation: English
+// from the draft trimmed to the surviving items, then pt-PT. Each carries
+// its own Narrative.
+func compose(due Due, quotes []yahoochart.Quote, tr translated, model string, degraded bool, at time.Time) GeneratedBrief {
 	generatedAt := formatISOSeconds(at)
-	grounded := facts.GroundedNumbers()
-	responses := make([]Response, 0, len(languages))
-	dropped := map[string]int{}
-	for _, language := range languages {
-		out, err := validateSection(d.section(language), due.Slot, language, grounded, index)
-		if err != nil {
-			return GeneratedBrief{}, err
-		}
-		if out.Dropped > 0 || out.Unlisted > 0 {
-			g.Logger.Info("market_brief_items_dropped", "language", language, "dropped", out.Dropped, "ungrounded", out.Ungrounded, "unlisted_source", out.Unlisted)
-		}
-		if out.Ungrounded > 0 {
-			dropped[language] = out.Ungrounded
-		}
+	response := func(language string, greeting *string, items []Item, narrative Narrative) Response {
 		tradingDate, slot, ga := due.TradingDate, due.Slot, generatedAt
-		responses = append(responses, Response{
+		return Response{
 			Enabled:     true,
 			TradingDate: &tradingDate,
 			Slot:        &slot,
 			Language:    language,
-			Greeting:    out.Greeting,
+			Greeting:    greeting,
 			Groups:      formatGroups(due.Slot, quotes, language),
-			Items:       out.Items,
+			Items:       items,
 			GeneratedAt: &ga,
 			Degraded:    degraded,
-		})
+			Narrative:   &narrative,
+		}
 	}
-	return GeneratedBrief{Responses: responses, Model: model, dropped: dropped, usage: reply.Usage, sources: editionSources(responses, index)}, nil
+	return GeneratedBrief{Model: model, Responses: []Response{
+		response(LanguageEn, tr.En.Greeting, tr.En.Items, tr.En.Narrative),
+		response(LanguagePtPT, tr.Greeting, tr.Items, tr.Narrative),
+	}}
 }
 
 func (g *LLMGenerator) headlines(ctx context.Context) []newsprovider.Item {

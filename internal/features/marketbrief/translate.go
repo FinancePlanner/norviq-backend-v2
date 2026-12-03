@@ -108,7 +108,7 @@ func marshalPlain(v any) ([]byte, error) {
 }
 
 // parseJSONObject reads a reply as an object of strings, taking the
-// outermost {...} as parseDraft does, because models wrap JSON in fences or
+// outermost {...} as parseEnDraft does, because models wrap JSON in fences or
 // a sentence even under json_object.
 func parseJSONObject(content string) (map[string]string, error) {
 	raw, ok := outermostObject(content)

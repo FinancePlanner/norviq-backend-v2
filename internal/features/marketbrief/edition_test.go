@@ -67,7 +67,7 @@ func TestYieldMovesInBasisPoints(t *testing.T) {
 	if !strings.Contains(string(raw), `"changeBps":-14`) || strings.Count(string(raw), "changeBps") != 1 {
 		t.Fatal(string(raw))
 	}
-	if !strings.Contains(systemPrompt, `"changeBps" in basis points`) {
+	if !strings.Contains(writePrompt, `"changeBps" in basis points`) {
 		t.Fatal("the prompt must tell the model to narrate yields in basis points")
 	}
 }

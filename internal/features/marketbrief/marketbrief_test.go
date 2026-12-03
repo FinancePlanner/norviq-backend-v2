@@ -14,6 +14,7 @@ import (
 
 	"norviq-api/internal/auth"
 	"norviq-api/internal/features/marketbrief"
+	"norviq-api/internal/platform/ai"
 	"norviq-api/internal/platform/push"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/pushdb"
@@ -632,21 +633,59 @@ func TestPreferencesRoute(t *testing.T) {
 
 // MARK: - live wiring against stub LLM servers
 
+// liveDraft is a valid three-item English draft.
+const liveDraft = `{"greeting":"Good morning,","regime":"Calm tape.","read":"A quiet session.","watch":[],"items":[` +
+	`{"kind":"highlight","headline":"One","summary":"Line one.","tickers":[],"sourceUrl":null},` +
+	`{"kind":"highlight","headline":"Two","summary":"Line two.","tickers":[],"sourceUrl":null},` +
+	`{"kind":"highlight","headline":"Three","summary":"Line three.","tickers":[],"sourceUrl":null}]}`
+
+// anthropicUserText is the text of a Messages request's last message.
+func anthropicUserText(body map[string]any) string {
+	msgs, _ := body["messages"].([]any)
+	if len(msgs) == 0 {
+		return ""
+	}
+	last, _ := msgs[len(msgs)-1].(map[string]any)
+	switch c := last["content"].(type) {
+	case string:
+		return c
+	case []any:
+		var b strings.Builder
+		for _, block := range c {
+			if m, ok := block.(map[string]any); ok {
+				if text, ok := m["text"].(string); ok {
+					b.WriteString(text)
+				}
+			}
+		}
+		return b.String()
+	}
+	return ""
+}
+
+// echoStrings answers a translation request with its own STRINGS object.
+func echoStrings(user string) string {
+	_, body, _ := strings.Cut(user, "STRINGS:")
+	var m map[string]string
+	_ = json.Unmarshal([]byte(body), &m)
+	out, _ := json.Marshal(m)
+	return string(out)
+}
+
+// writeAnthropicText writes a Messages reply with one text block.
+func writeAnthropicText(w http.ResponseWriter, text string) {
+	enc, _ := json.Marshal(text)
+	_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":` +
+		string(enc) + `}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":10}}`))
+}
+
 // The live generator's web client goes to AI_BASE_URL with the :online
 // model; when it fails, the platform's chain answers, led by the Haiku 5.5
 // rung, which gets no sampling parameters and no assistant prefill.
 func TestLiveGeneratorAgainstStubs(t *testing.T) {
-	draft := `{"en":{"greeting":"Good morning,","items":[` +
-		`{"kind":"highlight","text":"Line one.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line two.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line three.","tickers":[],"sourceUrl":null}]},` +
-		`"pt-PT":{"greeting":"Bom dia,","items":[` +
-		`{"kind":"highlight","text":"Linha um.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Linha dois.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Linha três.","tickers":[],"sourceUrl":null}]}}`
 	var mu sync.Mutex
 	var webModel string
-	var anthropicBody map[string]any
+	var anthropicBody, translateBody map[string]any
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]any
@@ -659,10 +698,13 @@ func TestLiveGeneratorAgainstStubs(t *testing.T) {
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = w.Write([]byte(`{"error":{"message":"no credit"}}`))
 		case "/v1/messages":
+			if user := anthropicUserText(body); strings.Contains(user, "STRINGS:") {
+				translateBody = body
+				writeAnthropicText(w, echoStrings(user))
+				return
+			}
 			anthropicBody = body
-			text, _ := json.Marshal(draft)
-			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":` +
-				string(text) + `}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":10}}`))
+			writeAnthropicText(w, liveDraft)
 		default:
 			http.NotFound(w, r)
 		}
@@ -690,7 +732,8 @@ func TestLiveGeneratorAgainstStubs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if brief.Model != "fallback-chain" || !brief.Responses[0].Degraded || len(brief.Responses[1].Items) != 3 {
+	if brief.Model != "fallback-chain" || !brief.Responses[0].Degraded || len(brief.Responses[1].Items) != 3 ||
+		brief.Responses[1].Narrative == nil || brief.Responses[1].Items[0].Text != "One. Line one." {
 		t.Fatalf("%+v", brief)
 	}
 	// Yahoo refused everything: the edition still names the brief and says
@@ -701,11 +744,15 @@ func TestLiveGeneratorAgainstStubs(t *testing.T) {
 	}
 	// Both web attempts failed (Claude found nothing searched, :online had
 	// no credit, published only as the provider being unavailable) before
-	// the chain wrote it.
-	if p := brief.Edition.Provenance; p == nil || len(p.Attempts) != 3 ||
+	// the chain wrote it; then plain Claude translated it.
+	if len(g.TranslateClients) != 2 {
+		t.Fatalf("translate rungs %+v", g.TranslateClients)
+	}
+	if p := brief.Edition.Provenance; p == nil || len(p.Attempts) != 4 ||
 		p.Attempts[0] != (marketbrief.ProvenanceAttempt{Model: g.ClaudeWebModel, Outcome: "failed", Error: "200_no_usable_output"}) ||
 		p.Attempts[1] != (marketbrief.ProvenanceAttempt{Model: marketbrief.DefaultModel, Outcome: "failed", Error: "provider_unavailable"}) ||
-		p.Attempts[2] != (marketbrief.ProvenanceAttempt{Model: "fallback-chain", Outcome: "ok"}) || p.WebSearches != nil {
+		p.Attempts[2] != (marketbrief.ProvenanceAttempt{Model: "fallback-chain", Outcome: "ok"}) ||
+		p.Attempts[3] != (marketbrief.ProvenanceAttempt{Stage: "translate", Model: g.TranslateClients[0].Model, Outcome: "ok"}) || p.WebSearches != nil {
 		t.Fatalf("provenance %+v", brief.Edition.Provenance)
 	}
 	mu.Lock()
@@ -713,34 +760,34 @@ func TestLiveGeneratorAgainstStubs(t *testing.T) {
 	if webModel != marketbrief.DefaultModel {
 		t.Fatalf("web model %q", webModel)
 	}
-	if anthropicBody == nil {
-		t.Fatal("Anthropic rung not called")
+	if anthropicBody == nil || translateBody == nil {
+		t.Fatal("Anthropic write or translate rung not called")
 	}
-	for _, k := range []string{"temperature", "top_p", "top_k"} {
-		if _, ok := anthropicBody[k]; ok {
-			t.Fatalf("sent %s: %v", k, anthropicBody)
+	for _, body := range []map[string]any{anthropicBody, translateBody} {
+		for _, k := range []string{"temperature", "top_p", "top_k"} {
+			if _, ok := body[k]; ok {
+				t.Fatalf("sent %s: %v", k, body)
+			}
+		}
+		msgs, _ := body["messages"].([]any)
+		if len(msgs) == 0 || msgs[len(msgs)-1].(map[string]any)["role"] != "user" {
+			t.Fatalf("assistant prefill: %v", msgs)
 		}
 	}
-	msgs, _ := anthropicBody["messages"].([]any)
-	if len(msgs) == 0 || msgs[len(msgs)-1].(map[string]any)["role"] != "user" {
-		t.Fatalf("assistant prefill: %v", msgs)
+	// The translation reads only what it is sent: no search tool.
+	if tools, ok := translateBody["tools"]; ok {
+		t.Fatalf("translate sent tools: %v", tools)
 	}
 }
 
 // On a holiday due date the writer is told which markets are closed.
 func TestLiveGeneratorTellsTheWriterAboutHolidays(t *testing.T) {
-	draft := `{"en":{"greeting":"Good morning,","items":[` +
-		`{"kind":"highlight","text":"Line one.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line two.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line three.","tickers":[],"sourceUrl":null}]},` +
-		`"pt-PT":{"greeting":"Bom dia,","items":[` +
-		`{"kind":"highlight","text":"Linha um.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Linha dois.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Linha três.","tickers":[],"sourceUrl":null}]}}`
 	var mu sync.Mutex
 	var anthropicRaw string
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.URL.Path {
@@ -748,10 +795,12 @@ func TestLiveGeneratorTellsTheWriterAboutHolidays(t *testing.T) {
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = w.Write([]byte(`{"error":{"message":"no credit"}}`))
 		case "/v1/messages":
+			if user := anthropicUserText(body); strings.Contains(user, "STRINGS:") {
+				writeAnthropicText(w, echoStrings(user))
+				return
+			}
 			anthropicRaw = string(raw)
-			text, _ := json.Marshal(draft)
-			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":` +
-				string(text) + `}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":10}}`))
+			writeAnthropicText(w, liveDraft)
 		default:
 			http.NotFound(w, r)
 		}
@@ -808,4 +857,88 @@ func TestLatestReaderHonoursTheEnabledFlag(t *testing.T) {
 	if err != nil || !got.Enabled || got.TradingDate != nil {
 		t.Fatalf("enabled with no brief = %+v, %v", got, err)
 	}
+}
+
+func TestShowOmitsNarrativeWithoutInclude(t *testing.T) {
+	h := newHarness(t, true)
+	ctx := context.Background()
+	briefs := both("2026-10-09", marketbrief.SlotMorning)
+	for i := range briefs {
+		briefs[i].Narrative = &marketbrief.Narrative{
+			Regime: ptr("Calm."),
+			Items:  []marketbrief.NarrativeItem{{Kind: marketbrief.KindHighlight, Headline: "H", Summary: "S", Tickers: []string{}}},
+		}
+	}
+	if err := h.repo.Save(ctx, briefs, "m", base, nil); err != nil {
+		t.Fatal(err)
+	}
+	pat := h.pat("market:read")
+	for _, path := range []string{"/v1/market/brief", "/v1/market/brief?slot=morning&date=2026-10-09"} {
+		r := h.Do(http.MethodGet, path, pat, nil)
+		if r.Status != http.StatusOK || strings.Contains(string(r.Body), `"narrative"`) || !strings.Contains(string(r.Body), "Line for en.") {
+			t.Fatalf("%s: %d %s", path, r.Status, r.Body)
+		}
+	}
+	r := h.Do(http.MethodGet, "/v1/market/brief?include=edition", pat, nil)
+	got := decodeBrief(t, r)
+	if got.Narrative == nil || got.Narrative.Regime == nil || *got.Narrative.Regime != "Calm." || len(got.Narrative.Items) != 1 {
+		t.Fatalf("include=edition: %s", r.Body)
+	}
+	read, err := marketbrief.Feature{Settings: &marketbrief.Settings{Enabled: "1"}}.LatestReader(h.Deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := read(ctx, "en")
+	if err != nil || latest.TradingDate == nil || *latest.TradingDate != "2026-10-09" || latest.Narrative != nil {
+		t.Fatalf("LatestReader = %+v, %v", latest, err)
+	}
+}
+
+func TestTranslateClientsWiring(t *testing.T) {
+	t.Run("trial and OpenRouter key", func(t *testing.T) {
+		for k, v := range map[string]string{
+			"AI_PROVIDER": "openrouter", "AI_API_KEY": "fake-key", "AI_BASE_URL": "http://127.0.0.1:1/v1",
+			"AI_FALLBACK_PROVIDERS": "", "AI_PLAN_ROUTING_ENABLED": "false",
+			"ANTHROPIC_API_KEY": "fake-anthropic", "ANTHROPIC_FIRST": "true", "ANTHROPIC_BASE_URL": "http://127.0.0.1:1",
+			"FINNHUB_API_KEY": "", "NEWS_PROVIDERS": "", "FEEDS_BASE_URL": "",
+		} {
+			t.Setenv(k, v)
+		}
+		h := newHarness(t, false)
+		g, err := marketbrief.NewLiveGenerator(h.Deps, marketbrief.Settings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(g.TranslateClients) != 2 {
+			t.Fatalf("rungs %+v", g.TranslateClients)
+		}
+		claude, ok := g.TranslateClients[0].Client.(*ai.AnthropicClient)
+		if !ok || claude == nil || claude.Options.WebSearch != nil || claude.MaxTokens != 8000 || claude.Timeout != 90*time.Second ||
+			claude.Model == "" || g.TranslateClients[0].Model != claude.Model {
+			t.Fatalf("claude rung %+v", g.TranslateClients[0])
+		}
+		web, ok := g.TranslateClients[1].Client.(*ai.OpenAIClient)
+		want := strings.TrimSuffix(marketbrief.DefaultModel, ":online")
+		if !ok || web.Model != want || g.TranslateClients[1].Model != want || web.MaxTokens != 6000 || web.Timeout != 90*time.Second {
+			t.Fatalf("openrouter rung %+v", g.TranslateClients[1])
+		}
+	})
+	t.Run("neither", func(t *testing.T) {
+		for k, v := range map[string]string{
+			"AI_PROVIDER": "openrouter", "AI_API_KEY": "", "AI_BASE_URL": "",
+			"AI_FALLBACK_PROVIDERS": "", "AI_PLAN_ROUTING_ENABLED": "false",
+			"ANTHROPIC_API_KEY": "", "ANTHROPIC_FIRST": "",
+			"FINNHUB_API_KEY": "", "NEWS_PROVIDERS": "", "FEEDS_BASE_URL": "",
+		} {
+			t.Setenv(k, v)
+		}
+		h := newHarness(t, false)
+		g, err := marketbrief.NewLiveGenerator(h.Deps, marketbrief.Settings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(g.TranslateClients) != 0 {
+			t.Fatalf("rungs %+v", g.TranslateClients)
+		}
+	})
 }

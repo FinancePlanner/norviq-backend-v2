@@ -187,6 +187,14 @@ func decodePayload(raw string) (Response, error) {
 			r.Previous = &ref
 		}
 	}
+	// A narrative it cannot read is dropped, as `previous` is: the brief
+	// itself still stands.
+	if raw, ok := fields["narrative"]; ok && !isNull(raw) {
+		var n Narrative
+		if err := json.Unmarshal(raw, &n); err == nil {
+			r.Narrative = &n
+		}
+	}
 	return r, nil
 }
 

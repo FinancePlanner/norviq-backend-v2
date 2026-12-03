@@ -146,7 +146,15 @@ type EditionProvenance struct {
 	// a figure was not in the data the model was given; only languages with
 	// at least one are listed.
 	DroppedItems map[string]int `json:"droppedItems,omitempty"`
-	DurationMs   int64          `json:"durationMs"`
+	// UntranslatedItems counts the items dropped from both languages
+	// because their pt-PT headline or summary was over its limit or its
+	// numbers differed from the English.
+	UntranslatedItems int `json:"untranslatedItems,omitempty"`
+	// OmittedAnalysis counts the analysis fields (regime, read, watch
+	// entries, whyItMatters) left out, by the English checks or by the
+	// translation's.
+	OmittedAnalysis int   `json:"omittedAnalysis,omitempty"`
+	DurationMs      int64 `json:"durationMs"`
 }
 
 // ProvenanceAttempt is one writer's try.

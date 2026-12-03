@@ -170,7 +170,12 @@ func (h *handlers) show(c *echo.Context) error {
 	out := showResponse{Response: brief}
 	// The edition is opt-in: the assistant tool, MCP and older apps read
 	// this route too, and its series would only weigh down their payloads.
-	if includes(httpx.QueryString(c, "include"), "edition") && brief.TradingDate != nil && brief.Slot != nil {
+	// The narrative goes with it.
+	withEdition := includes(httpx.QueryString(c, "include"), "edition")
+	if !withEdition {
+		out.Response.Narrative = nil
+	}
+	if withEdition && brief.TradingDate != nil && brief.Slot != nil {
 		edition, err := h.repo.Edition(ctx, *brief.TradingDate, *brief.Slot)
 		if err != nil {
 			return err
@@ -244,7 +249,10 @@ func (h *handlers) updateNotificationPreferences(c *echo.Context) error {
 // search while the Haiku trial is on, a web-search client on the configured
 // AI key and base URL (its own model, 6000 tokens, 90 s), and the
 // platform's default chain as the fallback. With no web client at all,
-// every run is degraded.
+// every run is degraded. The translation rungs are plain Claude on the
+// trial key (no search, 8000 tokens, 90 s), then the same model as the web
+// client without ":online" (6000 tokens, 90 s); the fallback chain is
+// always tried after them.
 func NewLiveGenerator(d *server.Deps, s Settings) (*LLMGenerator, error) {
 	p, err := aiplatform.Platform(d)
 	if err != nil {
@@ -273,11 +281,23 @@ func NewLiveGenerator(d *server.Deps, s Settings) (*LLMGenerator, error) {
 		Now:      time.Now,
 		Logger:   d.Logger,
 	}
+	// A nil *AnthropicClient inside ai.ChatClient would be a non-nil
+	// interface, so it is checked before it becomes a rung.
+	if c := ai.ClaudeClient(p.Config, ai.ClientRequest{
+		MaxTokens: 8000, Timeout: 90 * time.Second, HTTP: p.HTTP, Logger: d.Logger,
+	}); c != nil {
+		g.TranslateClients = append(g.TranslateClients, TranslateRung{Client: c, Model: c.Model})
+	}
 	if p.Config.APIKey != "" && p.Config.BaseURL != "" {
 		g.WebClient = &ai.OpenAIClient{
 			APIKey: p.Config.APIKey, Model: model, BaseURL: p.Config.BaseURL,
 			MaxTokens: 6000, Timeout: 90 * time.Second, HTTP: p.HTTP, Logger: d.Logger,
 		}
+		plain := strings.TrimSuffix(model, ":online")
+		g.TranslateClients = append(g.TranslateClients, TranslateRung{Client: &ai.OpenAIClient{
+			APIKey: p.Config.APIKey, Model: plain, BaseURL: p.Config.BaseURL,
+			MaxTokens: 6000, Timeout: 90 * time.Second, HTTP: p.HTTP, Logger: d.Logger,
+		}, Model: plain})
 	}
 	if c := ai.ClaudeWebSearchClient(p.Config, ai.WebSearchRequest{
 		MaxTokens: 8000, MaxUses: webSearchMaxUses, Timeout: 90 * time.Second, HTTP: p.HTTP, Logger: d.Logger,
@@ -380,7 +400,7 @@ func (j Job) Run(ctx context.Context, d *server.Deps) {
 
 // LatestReader reads what GET /v1/market/brief serves by default, for callers
 // outside this feature. It leaves out `previous`, which only the share screen
-// uses.
+// uses, and the narrative, which the route serves only with the edition.
 func (f Feature) LatestReader(d *server.Deps) (func(ctx context.Context, language string) (Response, error), error) {
 	s, err := f.settings()
 	if err != nil {
@@ -399,6 +419,8 @@ func (f Feature) LatestReader(d *server.Deps) (func(ctx context.Context, languag
 		if latest == nil {
 			return emptyResponse(language, true), nil
 		}
-		return *latest, nil
+		out := *latest
+		out.Narrative = nil
+		return out, nil
 	}, nil
 }

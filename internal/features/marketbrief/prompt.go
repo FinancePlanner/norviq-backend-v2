@@ -2,6 +2,7 @@ package marketbrief
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"unicode/utf8"
@@ -188,17 +189,9 @@ func validateSection(sec draftSection, slot, language string, grounded []float64
 			dropped++
 			continue
 		}
-		// Without web search the model saw no page but the headlines, so
-		// a link is only a source if it is one of theirs.
-		source := httpsURL(it.SourceURL)
-		if source != nil && index != nil {
-			if listed, ok := index.lookup(*source); ok {
-				u := listed.URL
-				source = &u
-			} else {
-				source = nil
-				unlisted++
-			}
+		source, wasUnlisted := resolveSource(it.SourceURL, index)
+		if wasUnlisted {
+			unlisted++
 		}
 		if source == nil && !isGrounded(text, grounded) {
 			dropped++
@@ -222,6 +215,24 @@ func validateSection(sec draftSection, slot, language string, grounded []float64
 		}
 	}
 	return validatorOutput{Greeting: greeting, Items: kept, Dropped: dropped, Ungrounded: ungrounded, Unlisted: unlisted}, nil
+}
+
+// resolveSource applies the source rule to one sourceUrl. Without web search
+// the model saw no page but the headlines, so a link is only a source if the
+// index lists it; it is then rewritten to the listed page's own string. A nil
+// index means any https URL counts. unlisted reports a link the index
+// rejected.
+func resolveSource(raw *string, index *sourceIndex) (source *string, unlisted bool) {
+	source = httpsURL(raw)
+	if source == nil || index == nil {
+		return source, false
+	}
+	listed, ok := index.lookup(*source)
+	if !ok {
+		return nil, true
+	}
+	u := listed.URL
+	return &u, false
 }
 
 // isGrounded is MarketBriefValidator.isGrounded: every checked number
@@ -302,4 +313,249 @@ func httpsURL(raw *string) *string {
 		return nil
 	}
 	return &trimmed
+}
+
+// enDraft is the English-only reply of Call A, before validation.
+type enDraft struct {
+	Greeting *string
+	Regime   *string
+	Read     *string
+	Watch    []string
+	Items    []enDraftItem
+}
+
+// enDraftItem is one themed item of an enDraft.
+type enDraftItem struct {
+	Kind         string
+	Category     string
+	Headline     string
+	Summary      string
+	WhyItMatters *string
+	Tickers      []string // nil when absent or null
+	SourceURL    *string
+}
+
+var enDraftKeys = map[string]bool{"greeting": true, "regime": true, "read": true, "watch": true, "items": true}
+
+// parseEnDraft takes the outermost object of the reply, as parseDraft does.
+// The top level is strict: an unknown key is an error.
+func parseEnDraft(content string) (enDraft, error) {
+	start := strings.Index(content, "{")
+	end := strings.LastIndex(content, "}")
+	if start < 0 || end < 0 || start >= end {
+		return enDraft{}, errUnparseableDraft
+	}
+	d, err := decodeEnDraft([]byte(content[start : end+1]))
+	if err != nil {
+		return enDraft{}, errUnparseableDraft
+	}
+	return d, nil
+}
+
+func decodeEnDraft(raw []byte) (enDraft, error) {
+	fields, err := keyed(raw)
+	if err != nil {
+		return enDraft{}, err
+	}
+	for k := range fields {
+		if !enDraftKeys[k] {
+			return enDraft{}, fmt.Errorf("%w: unknown key %q", errUndecodable, k)
+		}
+	}
+	var d enDraft
+	if err := optionalValue(fields, "greeting", &d.Greeting); err != nil {
+		return d, err
+	}
+	if err := optionalValue(fields, "regime", &d.Regime); err != nil {
+		return d, err
+	}
+	if err := optionalValue(fields, "read", &d.Read); err != nil {
+		return d, err
+	}
+	var watch *[]string
+	if err := optionalValue(fields, "watch", &watch); err != nil {
+		return d, err
+	}
+	if watch != nil {
+		d.Watch = *watch
+	}
+	var items []json.RawMessage
+	if err := requireValue(fields, "items", &items); err != nil {
+		return d, err
+	}
+	for _, r := range items {
+		it, err := decodeEnDraftItem(r)
+		if err != nil {
+			return d, err
+		}
+		d.Items = append(d.Items, it)
+	}
+	return d, nil
+}
+
+func decodeEnDraftItem(raw json.RawMessage) (enDraftItem, error) {
+	f, err := keyed(raw)
+	if err != nil {
+		return enDraftItem{}, err
+	}
+	var it enDraftItem
+	if err := requireValue(f, "kind", &it.Kind); err != nil {
+		return it, err
+	}
+	if err := requireValue(f, "headline", &it.Headline); err != nil {
+		return it, err
+	}
+	if err := requireValue(f, "summary", &it.Summary); err != nil {
+		return it, err
+	}
+	var category *string
+	if err := optionalValue(f, "category", &category); err != nil {
+		return it, err
+	}
+	if category != nil {
+		it.Category = *category
+	}
+	if err := optionalValue(f, "whyItMatters", &it.WhyItMatters); err != nil {
+		return it, err
+	}
+	var tickers *[]string
+	if err := optionalValue(f, "tickers", &tickers); err != nil {
+		return it, err
+	}
+	if tickers != nil {
+		it.Tickers = *tickers
+	}
+	return it, optionalValue(f, "sourceUrl", &it.SourceURL)
+}
+
+// Category enum: the four themes of the brief. Anything else is no category.
+var categories = map[string]bool{"equities": true, "rates_macro": true, "cross_asset": true, "policy": true}
+
+// Field limits of the English draft, in characters. The pt-PT limits are
+// these x1.25, rounded down.
+const (
+	maxHeadlineLength = 90
+	maxWhyLength      = 220
+	maxRegimeLength   = 160
+	maxReadLength     = 700
+	maxWatchEntries   = 3
+	maxWatchLength    = 200
+)
+
+func maxSummaryLength(slot string) int {
+	if slot == SlotMorning {
+		return 300
+	}
+	return 800
+}
+
+// validatedDraft is validateDraft's output. Items[i] is the legacy item of
+// Narrative.Items[i]; the lengths are always equal.
+type validatedDraft struct {
+	Greeting  *string
+	Narrative Narrative
+	Items     []Item
+	// Dropped counts every rejected item; Ungrounded only those rejected
+	// because a figure was not in the data the model was given.
+	Dropped    int
+	Ungrounded int
+	// Unlisted counts sourceUrls the index rejected.
+	Unlisted int
+	// OmittedAnalysis counts analysis fields (regime, read, watch entries,
+	// whyItMatters) left out for a figure not in FACTS, a banned term, a
+	// $TICKER (outside whyItMatters) or a length over the limit.
+	OmittedAnalysis int
+}
+
+// legacyText is the Item.Text old clients read: the headline, then the
+// summary. whyItMatters is never folded in, so it keeps its analysis label.
+func legacyText(headline, summary string) string {
+	if strings.HasSuffix(headline, ".") || strings.HasSuffix(headline, "!") ||
+		strings.HasSuffix(headline, "?") || strings.HasSuffix(headline, ":") {
+		return headline + " " + summary
+	}
+	return headline + ". " + summary
+}
+
+// validateDraft checks the English draft. Items are dropped, never edited;
+// an analysis field that fails is omitted and counted, and the brief still
+// publishes.
+func validateDraft(d enDraft, slot string, grounded []float64, index *sourceIndex) (validatedDraft, error) {
+	lim := limitsFor(slot)
+	out := validatedDraft{Narrative: Narrative{Items: []NarrativeItem{}}, Items: []Item{}}
+	for _, it := range d.Items {
+		if len(out.Items) >= lim.maxItems {
+			break
+		}
+		headline, summary := trimWhitespaceAndNewlines(it.Headline), trimWhitespaceAndNewlines(it.Summary)
+		if !validKind(it.Kind) || !lim.kinds[it.Kind] || headline == "" || summary == "" ||
+			swiftCount(headline) > maxHeadlineLength || swiftCount(summary) > maxSummaryLength(slot) {
+			out.Dropped++
+			continue
+		}
+		source, unlisted := resolveSource(it.SourceURL, index)
+		if unlisted {
+			out.Unlisted++
+		}
+		text := legacyText(headline, summary)
+		if source == nil && !isGrounded(text, grounded) {
+			out.Dropped++
+			out.Ungrounded++
+			continue
+		}
+		raw := it.Tickers
+		if raw == nil {
+			raw = []string{}
+		}
+		tickers := normalizeTickers(raw)
+		ni := NarrativeItem{Kind: it.Kind, Headline: headline, Summary: summary, Tickers: tickers, SourceURL: source}
+		if categories[it.Category] {
+			ni.Category = it.Category
+		}
+		if it.WhyItMatters != nil {
+			own := append(ownReadings(headline+" "+summary), grounded...)
+			ni.WhyItMatters = out.analysis(*it.WhyItMatters, maxWhyLength, func(s string) bool { return analysisTextOK(s, own) })
+		}
+		out.Narrative.Items = append(out.Narrative.Items, ni)
+		out.Items = append(out.Items, Item{Kind: it.Kind, Text: text, Tickers: tickers, SourceURL: source})
+	}
+	if len(out.Items) < minItems {
+		return validatedDraft{}, &tooFewItemsError{Language: LanguageEn, Kept: len(out.Items)}
+	}
+	if d.Greeting != nil {
+		g := trimWhitespaceAndNewlines(*d.Greeting)
+		if g != "" && swiftCount(g) <= maxGreetingLength {
+			out.Greeting = &g
+		}
+	}
+	groundedOK := func(s string) bool { return analysisOK(s, grounded) }
+	if d.Regime != nil {
+		out.Narrative.Regime = out.analysis(*d.Regime, maxRegimeLength, groundedOK)
+	}
+	if d.Read != nil {
+		out.Narrative.Read = out.analysis(*d.Read, maxReadLength, groundedOK)
+	}
+	for _, w := range d.Watch {
+		if len(out.Narrative.Watch) >= maxWatchEntries {
+			break
+		}
+		if kept := out.analysis(w, maxWatchLength, groundedOK); kept != nil {
+			out.Narrative.Watch = append(out.Narrative.Watch, *kept)
+		}
+	}
+	return out, nil
+}
+
+// analysis trims an analysis field and returns it, or nil when it is empty
+// (not counted) or too long or failing ok (counted in OmittedAnalysis).
+func (v *validatedDraft) analysis(raw string, maxLen int, ok func(string) bool) *string {
+	s := trimWhitespaceAndNewlines(raw)
+	if s == "" {
+		return nil
+	}
+	if swiftCount(s) > maxLen || !ok(s) {
+		v.OmittedAnalysis++
+		return nil
+	}
+	return &s
 }

@@ -59,8 +59,8 @@ func (r Runner) Run(ctx context.Context, due Due, replace bool) (Outcome, error)
 		return Outcome{}, err
 	}
 	degraded := false
-	for _, b := range brief.Responses {
-		degraded = degraded || b.Degraded
+	for i := range brief.Responses {
+		degraded = degraded || brief.Responses[i].Degraded
 	}
 	return Outcome{Generated: true, Degraded: degraded}, nil
 }

@@ -31,8 +31,8 @@ Plan B, with the flag off (migration `00012` runs on deploy: `users.display_curr
   `fxMissing` are absent. `/v1/dashboard/why-moved` gains `currency: null`. Every existing
   field keeps its value. Statistics, the reports overview, the portfolio summary and
   performance return exactly what they return today: their new fields are omitted while the
-  flag is off. Sector exposure and the planning prefill gain no fields in either state; with
-  the flag on only their currency and amounts change.
+  flag is off. So do sector exposure and the planning prefill, which list what a total left
+  out (`fxMissing`, `unpriced`) only with the flag on.
 - The display-currency setter is live regardless of the flag: `displayCurrency` on
   `PUT /v1/users` and `PATCH /v1/onboarding` (absent leaves it, null clears it, an
   ECB-published code or `EUR` sets it, anything else is a 400). Profile responses carry
@@ -40,7 +40,9 @@ Plan B, with the flag off (migration `00012` runs on deploy: `users.display_curr
   `displayCurrencySource`. Setting it changes no total while the flag is off.
 - Manual holdings: `POST /v1/stocks` and the stock update accept an optional `currency`
   (an unknown code is a 400; omitted on update keeps it, null clears it), and stock
-  responses carry `currency`, the stored code (null when unset).
+  responses carry `currency`, the stored code (null when unset). A stock update that merges
+  two holdings of the same symbol and sends no `currency` keeps the first stored currency,
+  the target's first; when the two differ it is a new 400 and nothing is written.
 - `GET /v1/net-worth` answers 404 while the flag is off (401 when unauthenticated, checked
   first). With the flag on, an unknown `range` is a 400; absent or blank is `1y`.
 
@@ -72,17 +74,23 @@ JOIN LATERAL (
 WHERE s.currency IS NULL AND q.currency IN ('GBX', 'GBp', 'ZAc', 'ILA', 'ZAC')
 GROUP BY 1;
 
--- (3) R25a: stocks with no stored currency and no quote at all.
---     With the flag on these are valued at buy price, 1:1, in the base currency
---     (live: in totalValue and cost; snapshot: cost only).
+-- (3) R25a: stocks with no stored currency and no cached quote.
+--     With the flag on, a holding with no quote takes its latest stored close (at most 31
+--     days old; check (10) has the exact rule), and its cost is read in that close's
+--     currency. With no usable close it is left out of value and cost, live (listed in
+--     `unpriced`) and in snapshots (counted in `missing_symbols`) alike. Nothing is valued
+--     at buy price. This counts stored quotes only, which is what snapshots read: the live
+--     valuation can still get a quote for a holding counted here.
 SELECT count(*)
 FROM stocks s
 WHERE s.currency IS NULL
   AND NOT EXISTS (SELECT 1 FROM quote_cache c WHERE upper(c.symbol) = upper(s.symbol));
 
 -- (4) Listing mismatches: stocks.currency is set and its normalised code differs from the
---     normalised currency of the latest quote. With the flag on these are unpriced: snapshots leave
---     them out of market value, and the live summary values them at cost.
+--     normalised currency of the latest quote. With the flag on that quote is ignored, live
+--     and in snapshots alike: the holding takes its latest stored close when that close is in
+--     the holding's currency, else it is left out of value and cost (and listed in `unpriced`
+--     on live responses).
 SELECT count(*)
 FROM stocks s
 JOIN LATERAL (
@@ -107,7 +115,7 @@ SELECT quote, max(date) AS latest FROM fx_daily_rates
 WHERE base = 'EUR'
 GROUP BY 1 ORDER BY 1;
 
--- Plan B checks (7)-(11). "Held" means a stock row in an actual, non-archived portfolio,
+-- Plan B checks (7)-(12). "Held" means a stock row in an actual, non-archived portfolio,
 -- the set every cross-portfolio total reads.
 
 -- (7) Non-US exchange-suffix symbols whose latest stored quote or bar currency is USD
@@ -211,23 +219,58 @@ JOIN LATERAL (
   ORDER BY mb.date DESC LIMIT 1
 ) b ON true
 GROUP BY 1 ORDER BY 2 DESC;
+
+-- (12) Flip blocker 1: positive cash rows whose currency is not their portfolio's base
+--      currency. Every flag-on total that includes cash counts these 1:1 as the base
+--      currency. Same rows as the API's cash total: the latest balance per account and
+--      currency, and every manual cash position. `base_code_rows` is the part of `cash_rows`
+--      with the code BASE, which carries no currency. A source with no such row is not listed.
+WITH latest AS (
+  SELECT DISTINCT ON (cb.account_id, upper(cb.currency))
+         a.user_id, a.portfolio_id, a.broker, cb.currency, cb.balance
+  FROM cash_balances cb JOIN accounts a ON a.id = cb.account_id
+  WHERE a.portfolio_id IS NOT NULL
+  ORDER BY cb.account_id, upper(cb.currency), cb.as_of DESC
+), cash AS (
+  SELECT CASE WHEN l.broker = 'manual' THEN 'manual ledger account' ELSE 'broker account' END AS source,
+         l.portfolio_id, l.user_id, l.currency, l.balance
+  FROM latest l
+  UNION ALL
+  SELECT 'manual position', p.portfolio_id, NULL, p.currency, p.balance
+  FROM portfolio_cash_positions p
+)
+SELECT c.source, count(*) AS cash_rows,
+       count(*) FILTER (WHERE upper(btrim(c.currency)) = 'BASE') AS base_code_rows,
+       count(DISTINCT c.portfolio_id) AS portfolios
+FROM cash c JOIN portfolio_lists pl ON pl.id = c.portfolio_id
+WHERE pl.mode = 'actual' AND pl.archived_at IS NULL
+  AND (c.user_id IS NULL OR c.user_id = pl.user_id)
+  AND c.balance > 0
+  AND upper(btrim(c.currency)) <> upper(btrim(pl.base_currency))
+GROUP BY 1 ORDER BY 1;
 ```
 
 Checks (2) and (3) are the owner decision R25 in the plan's "Deliberate refinement of the
-ADR" section: the owner accepts or rejects those two behaviours before the flip. Check (1)
+ADR" section: the owner accepts or rejects those two behaviours before the flip. For (3) the
+behaviour to decide on is the one above, stored close or left out. The plan's older text
+(valued at buy price) no longer applies with the flag on; it still describes the live
+valuation with the flag off. Check (1)
 tells you how many holdings rely on a stored minor-unit code being normalised at read time.
 
 Check (4) counts holdings whose stored currency disagrees with the provider's quote
-currency. With the flag on, snapshots leave them out of market value while the live summary values
-them at cost, so a high count means
-the snapshot totals will look different from the live summary.
+currency. The live summary and the snapshots treat them alike, so a high count does not make
+the two disagree. It means that many holdings are priced from a stored close, or are missing
+from the totals when there is none in their own currency.
 
 Check (5) feeds pre-flip step 4 below.
 
 Plan B: check (7) is the same blind spot as step 4 for any non-US listing; review each
 suffix it returns. Checks (8) and (9) size owner decisions R-a and R-c (below). Check (10)
 sizes what a quote-provider outage would remove from flag-on totals; check (11) shows how
-much of that comes from unusable bar currencies.
+much of that comes from unusable bar currencies. Check (12) sizes flip blocker 1. Its count
+for manual ledger accounts is not a count of foreign cash, because their `USD` label is a
+default (decision (a) there). It can be too high for a portfolio whose base is not `USD`, and
+it misses foreign trades booked in a portfolio whose base is `USD`.
 
 ## Pre-flip prerequisites
 
@@ -236,11 +279,16 @@ read-only checks above are recorded.
 
 1. ECB history. Load it with `norviq-api fx-backfill --from <oldest snapshot day - 7 days>`
    (optional `--to`, default today UTC; it prints `inserted=N failed=<list or none>`, exits non-zero if a fetch failed, and is safe to re-run). The
-   daily job also extends itself: a currency with no stored rate on or before the oldest
-   snapshot day is fetched from a week before that day on the next tick, so a newly used
-   currency fills in without the command. The command is still the way to load a range ahead
-   of a tick or to check the result. Without history, older days report every foreign holding
-   as missing.
+   ECB job (every 6 hours) also extends itself, in one case only: a currency with no stored
+   rate on or before the oldest snapshot day is fetched from a week before that day on the
+   next tick, so a currency used for the first time fills in without the command. A currency
+   with any stored rate on or before that day gets only the last 10 days. So one that was
+   dropped (a display, base or budget currency nobody used for a while) and is chosen again
+   later keeps a gap for the days between, and net-worth history lists it in
+   `historyFxMissing`, until `fx-backfill` runs from before the gap. Check (6) does not show
+   such a gap, because it reads only the latest date. The command is also the way to load a
+   range ahead of a tick or to check the result. Without history, older days report every
+   foreign holding as missing.
 2. Unsupported currencies. ECB does not publish every currency in use (TWD is not published,
    as of 2026-11-25). Holdings in such a currency stay in `fxMissing` with the flag on. List
    the currencies from the `unsupported currency` log line of the fxrates job, by code only.
@@ -253,9 +301,11 @@ read-only checks above are recorded.
    multi-currency lists. Separately, readers outside Plan A disagree with
    `/v1/portfolio/summary` once it converts. Plan B converts the dashboard, why-moved,
    statistics, the reports overview, sector exposure, the planning prefill and the
-   assistant's view summary, and adds `/v1/net-worth`. Readers neither plan changed (for
-   example rebalancing and goal planning) keep their current values. Choose: flip together
-   with Plan B, or accept both and document them.
+   assistant's view summary, and adds `/v1/net-worth`. Readers neither plan changed keep
+   their current values: for example rebalancing, goal planning, and `cashBuffer` on
+   `/v1/dashboard/insights`, which stays a raw sum of cash balances across currencies (and
+   feeds that response's financial-health score) beside a converted dashboard. Choose: flip
+   together with Plan B, or accept both and document them.
 4. Provider quote currency. The quote currency from the provider drives the flag-on rules.
    When Finnhub's profile fetch fails it reports the default currency (`USD`), but a
    defaulted currency no longer overwrites a known one: `quote_cache` and
@@ -275,15 +325,68 @@ read-only checks above are recorded.
 
 Resolve these before the production flip:
 
-1. The all-portfolios public share page (`internal/features/sharing/feature.go`, the
+1. Cash in a currency other than its portfolio's base is counted 1:1. The API adds a
+   portfolio's cash balances whatever their currency, and flag-on valuation then treats the
+   sum as an amount in the portfolio's base currency. A missing rate is not reported either:
+   the cash's own currency never reaches `fxMissing`. This affects every flag-on total that
+   includes cash (net worth and its `cash` component, the all-portfolios summary, sector
+   exposure, the planning prefill), the single-portfolio summary, and the daily snapshots.
+   With the flag off the same 1:1 sum exists today, but nothing calls it converted.
+   Snapshots taken with the flag on store that cash as converted (`fx_converted = true`),
+   and a rollback does not rewrite them, so history keeps the wrong amounts. Check (12)
+   counts the rows.
+
+   The fix is to read cash per currency and convert each one. It needs two decisions first,
+   because two sources have labels that cannot be converted as they stand:
+   - (a) Manual ledger accounts. They are always created with the currency `USD`, whatever
+     the portfolio's base, and each trade adds or subtracts its own amount there, whatever
+     currency the trade was in. The label is a default, not evidence of the currency: a EUR
+     sale in a EUR portfolio sits in a row labelled `USD`, and converting it would make a
+     right number wrong. Decide which currency this cash is in (for example the portfolio's
+     base).
+   - (b) Broker rows with the code `BASE`. The IBKR gateway sync stores the ledger's `BASE`
+     line beside the per-currency lines. `BASE` is not a currency: the amount is in the
+     broker account's own base. The API adds it to the per-currency rows, so this cash looks
+     counted twice, with the flag off too. This was read in the code and not checked
+     against a real ledger. Decide whether to drop the row, or to use it instead of the
+     per-currency rows.
+
+   Keep the flag off in staging too until this is fixed. If staging is flipped earlier,
+   plan to delete the snapshots it took with the flag on
+   (`portfolio_value_snapshots.fx_converted = true`) once the fix is deployed.
+2. The all-portfolios public share page (`internal/features/sharing/feature.go`, the
    all-portfolios summary and performance it renders) still values in USD with the flag on.
    No Plan B task converts it. With the flag on it disagrees with the owner's own summary.
    Convert it, or decide to hide it.
-2. Owner decisions R-a and R-c (below) are recorded, with the counts from checks (8) and (9).
+3. Owner decisions R-a and R-c (below) are recorded, with the counts from checks (8) and (9).
+
+### Before the flip: follow-up work
+
+Code changes still open, none of them in this release:
+
+- Convert cash per currency (blocker 1), after decisions (a) and (b).
+- Fetch every supported currency on each ECB tick. It closes the gap in prerequisite 1, and
+  a newly chosen display currency then has a rate at once. It also covers currencies the job
+  does not look for today: those of stored closes with no cached quote, and a portfolio's
+  old base currency on its past snapshots.
+- Telegram prints the converted total with no currency. Print the code.
+- `cashBuffer` on `/v1/dashboard/insights` is a raw sum across currencies. Convert it with
+  the per-currency cash.
+- Batch the stored-close lookup (`LastCloses`). It runs one query per unquoted symbol per
+  portfolio, one after another, and the public share endpoint, which needs no sign-in,
+  reaches it too. A quote outage multiplies the queries.
+- Calendar rows (`calendarPerformance` in statistics) with no cached quote or no rate are left
+  out and not listed. Add their currency to `fxMissing`, or document it.
+- An error looking up the display currency fails the assistant's whole view summary. Fall
+  back, as its dataset errors do.
+- Extend the test that compares the totals across endpoints
+  (`TestOneNumberAcrossEndpoints`) with cash in a currency other than the portfolio's base,
+  and with an unpriced holding.
 
 ## Steps
 
-1. Infra PR: set `FX_VALUATION_ENABLED=true` on staging. `V2_JOBS` is already `all`.
+1. Infra PR: set `FX_VALUATION_ENABLED=true` on staging, after flip blocker 1 is fixed (or
+   with a plan to delete staging's converted snapshots). `V2_JOBS` is already `all`.
 2. On staging, run check (6): for each currency in use, `max(date)` must be the latest
    TARGET business day (ECB publishes around 16:00 CET, so before that it is the previous
    one).
@@ -307,7 +410,8 @@ Resolve these before the production flip:
   out of the total and its currency appears in `fxMissing`. Expect realized totals to shift
   slightly.
 - Live and snapshot valuation apply the listing guard (a quote in a different currency from
-  the holding counts as unpriced) and the minor-unit factor only while the flag is on.
+  the holding counts as no quote, so the stored close is used, else the holding is left out)
+  and the minor-unit factor only while the flag is on.
 
 ### Plan B at the flip
 
@@ -321,11 +425,17 @@ Resolve these before the production flip:
   holding's currency, else left out and listed in `unpriced`, never buy price. A
   close-priced holding shows that close in `currentPrice`; no new field marks it.
 - Statistics and reports-overview amounts carry `currency`, `fxMissing` and `unpriced`.
-  The dashboard carries `currency`, `fx`, `fxMissing` and `displayCurrencySource`;
-  why-moved carries `currency`.
+  The dashboard and net worth carry `currency`, `fx`, `fxMissing`, `unpriced` and
+  `displayCurrencySource`; sector exposure and the planning prefill carry `fxMissing` and
+  `unpriced`; why-moved carries `currency`. The two lists are absent when nothing was left
+  out. A symbol in `unpriced` is missing from the total for at least one holding; another
+  holding of the same symbol may still be counted.
 - The statistics overview (and so the dashboard) counts only holdings in actual,
   non-archived portfolios. Today it counts every stock row of the user.
 - R-a: legacy cash accounts linked to no portfolio drop out of flag-on totals (check (8)).
+  Realized P&L on the all-portfolios summary and P&L routes still counts those accounts, so
+  with the flag on one summary covers two sets of accounts: its cash leaves them out, its
+  `realizedPnl` includes them.
 - R-c: the planning prefill reports in the display currency. Its budget amounts are
   converted from the budget's currency at the same day's rates (check (9)); a budget
   currency with no rate leaves the budget out. Today the prefill is labelled with the

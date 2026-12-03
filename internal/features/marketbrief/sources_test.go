@@ -7,8 +7,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"norviq-api/internal/platform/ai"
+	"norviq-api/internal/platform/newsprovider"
 	"norviq-api/internal/platform/yahoochart"
 )
 
@@ -28,6 +30,14 @@ func TestCanonicalSourceURL(t *testing.T) {
 	}
 	if got, _ := canonicalSourceURL("https://reuters.com/markets/y"); got == "reuters.com/markets/x" {
 		t.Error("different path collapsed")
+	}
+	if got, ok := canonicalSourceURL("https://reuters.com/markets/x?id=1&utm_source=x"); !ok || got != "reuters.com/markets/x?id=1" {
+		t.Errorf("utm mixed: %q", got)
+	}
+	for _, other := range []string{"https://reuters.co.uk/markets/x", "https://evil.example/markets/x"} {
+		if got, _ := canonicalSourceURL(other); got == "reuters.com/markets/x" {
+			t.Errorf("%s collapsed into reuters.com", other)
+		}
 	}
 	for _, raw := range []string{"http://reuters.com/x", "ftp://x", "not a url", "https:///nohost"} {
 		if _, ok := canonicalSourceURL(raw); ok {
@@ -157,6 +167,11 @@ func TestGenerateFailsClosedOnUnlistedSource(t *testing.T) {
 	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1, "pt-PT": 1}) {
 		t.Fatalf("dropped %v", brief.Edition.Provenance.DroppedItems)
 	}
+	for _, r := range brief.Responses {
+		if r.Items[3].SourceURL == nil || *r.Items[3].SourceURL != "https://listed.example/a" {
+			t.Fatalf("%s: not rewritten: %+v", r.Language, r.Items[3])
+		}
+	}
 	want := []EditionSource{{URL: "https://listed.example/a", Title: "A", Publisher: "listed.example", Via: SourceViaWebSearch}}
 	if !reflect.DeepEqual(brief.Edition.Sources, want) {
 		t.Fatalf("%+v", brief.Edition.Sources)
@@ -167,5 +182,100 @@ func TestOldEditionHasNoSources(t *testing.T) {
 	raw, err := json.Marshal(Edition{})
 	if err != nil || strings.Contains(string(raw), `"sources"`) {
 		t.Fatalf("%s %v", raw, err)
+	}
+}
+
+func TestIndexStoresCleanHTTPSURLs(t *testing.T) {
+	idx := newSourceIndex(
+		[]ai.WebSource{{URL: " https://www.x.com/a\n", Title: "A"}, {URL: "HTTPS://X.com/up", Title: "Up"}},
+		[]FactHeadline{{Title: "H", URL: ptr("\thttps://h.example/p ")}})
+	for key, s := range idx.entries {
+		if httpsURL(&s.URL) == nil || s.URL != strings.TrimSpace(s.URL) {
+			t.Errorf("%s: stored unclean url %q", key, s.URL)
+		}
+	}
+	if s, ok := idx.lookup("https://x.com/a"); !ok || s.URL != "https://www.x.com/a" {
+		t.Errorf("padded web url: %+v %v", s, ok)
+	}
+	out, err := validateSection(section(withFiller(citing("S&P futures rose 9.99%", "https://h.example/p"))), SlotMorning, LanguageEn, nil, idx)
+	if err != nil || out.Dropped != 0 || httpsURL(out.Items[0].SourceURL) == nil {
+		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+func TestIndexSanitizesAndCapsText(t *testing.T) {
+	title := "A\x00B\nC  D" + strings.Repeat("é", 400)
+	idx := newSourceIndex([]ai.WebSource{{URL: "https://x.com/a", Title: title, PageAge: "3\x00 days   ago " + strings.Repeat("z", 100)}},
+		[]FactHeadline{{Title: "H", Source: ptr("Pub\x07 " + strings.Repeat("p", 200)), URL: ptr("https://h.example/p")}})
+	w, _ := idx.lookup("https://x.com/a")
+	h, _ := idx.lookup("https://h.example/p")
+	if n := len([]rune(w.Title)); n > 300 || !strings.HasPrefix(w.Title, "AB C D") || !strings.HasSuffix(w.Title, "…") {
+		t.Errorf("title %d runes: %q", n, w.Title)
+	}
+	if len([]rune(w.PageAge)) > 64 || strings.ContainsAny(w.PageAge, "\x00") || !strings.HasPrefix(w.PageAge, "3 days ago") {
+		t.Errorf("pageAge %q", w.PageAge)
+	}
+	if len([]rune(h.Publisher)) > 100 || strings.ContainsAny(h.Publisher, "\x07") || !strings.HasSuffix(h.Publisher, "…") {
+		t.Errorf("publisher %q", h.Publisher)
+	}
+	raw, err := json.Marshal(Edition{Sources: []EditionSource{w, h}})
+	if err != nil || strings.Contains(string(raw), `\u0000`) {
+		t.Fatalf("%s %v", raw, err)
+	}
+}
+
+type newsStub struct{ items []newsprovider.Item }
+
+func (newsStub) Name() string { return "stub" }
+func (s newsStub) Fetch(context.Context, []string) ([]newsprovider.Item, error) {
+	return s.items, nil
+}
+func (s newsStub) FetchGeneral(context.Context) ([]newsprovider.Item, error) { return s.items, nil }
+
+func TestFallbackRungFailsClosedOnUnlistedSource(t *testing.T) {
+	items := `{"kind":"highlight","text":"Line 1 of the brief.","tickers":[],"sourceUrl":null},` +
+		`{"kind":"highlight","text":"Line 2 of the brief.","tickers":[],"sourceUrl":null},` +
+		`{"kind":"highlight","text":"Line 3 of the brief.","tickers":[],"sourceUrl":null},` +
+		`{"kind":"highlight","text":"Line 4 of the brief.","tickers":[],"sourceUrl":"https://www.feeds.example/h1#frag"},` +
+		`{"kind":"highlight","text":"S&P futures rose 9.99%","tickers":[],"sourceUrl":"https://made-up.example/z"}`
+	draft := `{"en":{"greeting":"Hi,","items":[` + items + `]},"pt-PT":{"greeting":"Ola,","items":[` + items + `]}}`
+	fallback := &scriptedClient{replies: []any{draft}}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, nil, fallback)
+	g.ClaudeWebClient, g.ClaudeWebModel = &scriptedClient{replies: []any{fmt.Errorf("boom")}}, claudeWebLabel
+	g.News = newsStub{items: []newsprovider.Item{{
+		Headline: "Feed headline", Source: ptr("Feeds"), URL: ptr("https://feeds.example/h1"), PublishedAt: testNow.Add(-time.Hour),
+	}}}
+	brief, err := g.Generate(context.Background(), testDue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range brief.Responses {
+		if len(r.Items) != 4 || r.Items[3].SourceURL == nil || *r.Items[3].SourceURL != "https://feeds.example/h1" {
+			t.Fatalf("%s items %+v", r.Language, r.Items)
+		}
+	}
+	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1, "pt-PT": 1}) {
+		t.Fatalf("dropped %v", brief.Edition.Provenance.DroppedItems)
+	}
+	want := []EditionSource{{URL: "https://feeds.example/h1", Title: "Feed headline", Publisher: "Feeds", PublishedAt: formatISOSeconds(testNow.Add(-time.Hour)), Via: SourceViaHeadline}}
+	if !reflect.DeepEqual(brief.Edition.Sources, want) {
+		t.Fatalf("%+v", brief.Edition.Sources)
+	}
+}
+
+func TestClaudeRungWithoutSourcesFailsClosed(t *testing.T) {
+	claude := &scriptedClient{replies: []any{sourcedDraft("S&P futures rose 9.99%", "https://made-up.example/z")}}
+	fallback := &scriptedClient{replies: []any{draftJSON(5)}}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, nil, fallback)
+	g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+	brief, err := g.Generate(context.Background(), testDue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief.Model != claudeWebLabel || len(brief.Responses[0].Items) != 3 {
+		t.Fatalf("model %q items %d", brief.Model, len(brief.Responses[0].Items))
+	}
+	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1, "pt-PT": 1}) || brief.Edition.Sources != nil {
+		t.Fatalf("%v %v", brief.Edition.Provenance.DroppedItems, brief.Edition.Sources)
 	}
 }

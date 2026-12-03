@@ -27,11 +27,12 @@ type GeneratedBrief struct {
 	Edition *Edition
 
 	// dropped counts, per language, the items removed because a figure was
-	// not in the data the model was given, and usage is the writing reply's (nil when its client reports none). Both
-	// feed Edition.Provenance.
+	// not in the data the model was given, and usage is the writing reply's
+	// (nil when its client reports none). Both feed Edition.Provenance;
+	// sources feeds Edition.Sources.
 	dropped map[string]int
 	usage   *ai.Usage
-	// sources is what the kept items cite, for Edition.Sources.
+	// sources is what the kept items cite.
 	sources []EditionSource
 }
 
@@ -100,9 +101,9 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	series := g.series(ctx, due, at, quotes)
 	attempts := []ProvenanceAttempt{}
 	// try runs one attempt, records it, and on success builds the edition.
-	try := func(client ai.ChatClient, webSearch bool, model string, degraded bool) (GeneratedBrief, error) {
+	try := func(client ai.ChatClient, webSearch, strict bool, model string, degraded bool) (GeneratedBrief, error) {
 		began := g.Now()
-		b, err := g.attempt(ctx, client, webSearch, model, degraded, due, facts, quotes, at)
+		b, err := g.attempt(ctx, client, webSearch, strict, model, degraded, due, facts, quotes, at)
 		record := ProvenanceAttempt{Model: model, Outcome: AttemptOK, DurationMs: millisSince(began, g.Now())}
 		if err != nil {
 			record.Outcome, record.Error = AttemptFailed, attemptErrorClass(err)
@@ -127,17 +128,20 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	for _, web := range []struct {
 		client ai.ChatClient
 		model  string
-	}{{g.ClaudeWebClient, g.ClaudeWebModel}, {g.WebClient, g.WebModel}} {
+		// strict: the rung reports its search results, so a citation must be
+		// one of them. The OpenRouter rung reports none and is not checked.
+		strict bool
+	}{{g.ClaudeWebClient, g.ClaudeWebModel, true}, {g.WebClient, g.WebModel, false}} {
 		if web.client == nil {
 			continue
 		}
-		brief, err := try(web.client, true, web.model, false)
+		brief, err := try(web.client, true, web.strict, web.model, false)
 		if err == nil {
 			return brief, nil
 		}
 		logger.Warn("market_brief_web_attempt_failed", "slot", due.Slot, "model", web.model, "error", err.Error())
 	}
-	return try(g.Fallback(), false, fallbackModelLabel, true)
+	return try(g.Fallback(), false, true, fallbackModelLabel, true)
 }
 
 // millisSince is end - start in whole milliseconds, never negative.
@@ -252,7 +256,7 @@ func currentQuotes(quotes []yahoochart.Quote, due Due) (kept []yahoochart.Quote,
 }
 
 func (g *LLMGenerator) attempt(
-	ctx context.Context, client ai.ChatClient, webSearch bool, model string, degraded bool,
+	ctx context.Context, client ai.ChatClient, webSearch, strict bool, model string, degraded bool,
 	due Due, facts Facts, quotes []yahoochart.Quote, at time.Time,
 ) (GeneratedBrief, error) {
 	messages, err := promptMessages(facts, webSearch)
@@ -263,14 +267,18 @@ func (g *LLMGenerator) attempt(
 	if err != nil {
 		return GeneratedBrief{}, err
 	}
-	// The index needs the reply: a rung that reports its search results
-	// is held to them, one that reports none keeps the any-https rule, and
-	// the no-search fallback may cite only headlines.
+	// The rung decides how strict the check is, never the reply's shape.
+	// The no-search fallback may cite only headlines; a strict rung is held
+	// to the pages it reports (none reported fails closed); the unchecked
+	// web rung keeps the any-https rule.
 	var index *sourceIndex
 	switch {
 	case !webSearch:
 		index = newSourceIndex(nil, facts.Headlines)
-	case reply.Sources != nil:
+	case strict:
+		if reply.Sources == nil {
+			g.Logger.Warn("market_brief_sources_missing", "model", model)
+		}
 		index = newSourceIndex(reply.Sources, facts.Headlines)
 	}
 	d, err := parseDraft(reply.ContentString())

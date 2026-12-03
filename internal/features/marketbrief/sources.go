@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 
 	"norviq-api/internal/platform/ai"
 )
@@ -54,6 +55,36 @@ func canonicalSourceURL(raw string) (string, bool) {
 	return key, true
 }
 
+const (
+	maxSourceTitleRunes     = 300
+	maxSourcePublisherRunes = 100
+	maxSourcePageAgeRunes   = 64
+)
+
+// cleanText strips control characters, collapses whitespace and caps the
+// result at limit runes, with an ellipsis inside the cap when ellipsis is
+// set. Third-party text reaches a jsonb column and API consumers, where a
+// NUL would fail the save.
+func cleanText(s string, limit int, ellipsis bool) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			return -1
+		}
+		return r
+	}, s)), " ")
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	if ellipsis {
+		return strings.TrimSpace(string(r[:limit-1])) + "\u2026"
+	}
+	return strings.TrimSpace(string(r[:limit]))
+}
+
 // sourceIndex maps canonical URL keys to the sources the writer may cite.
 type sourceIndex struct{ entries map[string]EditionSource }
 
@@ -62,20 +93,28 @@ type sourceIndex struct{ entries map[string]EditionSource }
 func newSourceIndex(web []ai.WebSource, headlines []FactHeadline) *sourceIndex {
 	x := &sourceIndex{entries: map[string]EditionSource{}}
 	for _, w := range web {
-		key, ok := canonicalSourceURL(w.URL)
+		clean := httpsURL(&w.URL)
+		if clean == nil {
+			continue
+		}
+		key, ok := canonicalSourceURL(*clean)
 		if !ok {
 			continue
 		}
 		if _, dup := x.entries[key]; dup {
 			continue
 		}
-		x.entries[key] = EditionSource{URL: w.URL, Title: w.Title, Publisher: hostOf(key), PageAge: w.PageAge, Via: SourceViaWebSearch}
+		x.entries[key] = EditionSource{URL: *clean, Title: cleanText(w.Title, maxSourceTitleRunes, true), Publisher: hostOf(key), PageAge: cleanText(w.PageAge, maxSourcePageAgeRunes, false), Via: SourceViaWebSearch}
 	}
 	for _, h := range headlines {
 		if h.URL == nil {
 			continue
 		}
-		key, ok := canonicalSourceURL(*h.URL)
+		clean := httpsURL(h.URL)
+		if clean == nil {
+			continue
+		}
+		key, ok := canonicalSourceURL(*clean)
 		if !ok {
 			continue
 		}
@@ -83,10 +122,12 @@ func newSourceIndex(web []ai.WebSource, headlines []FactHeadline) *sourceIndex {
 			continue
 		}
 		publisher := hostOf(key)
-		if h.Source != nil && strings.TrimSpace(*h.Source) != "" {
-			publisher = strings.TrimSpace(*h.Source)
+		if h.Source != nil {
+			if p := cleanText(*h.Source, maxSourcePublisherRunes, true); p != "" {
+				publisher = p
+			}
 		}
-		x.entries[key] = EditionSource{URL: *h.URL, Title: h.Title, Publisher: publisher, PublishedAt: h.PublishedAt, Via: SourceViaHeadline}
+		x.entries[key] = EditionSource{URL: *clean, Title: cleanText(h.Title, maxSourceTitleRunes, true), Publisher: publisher, PublishedAt: h.PublishedAt, Via: SourceViaHeadline}
 	}
 	return x
 }

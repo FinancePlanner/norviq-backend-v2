@@ -1014,7 +1014,14 @@ func TestDocSourceList(t *testing.T) {
 		},
 	}
 	for lang, lines := range want {
-		d := BuildDoc(docBrief(lang), sourceEdition(), "")
+		b := docBrief(lang)
+		b.Items = []Item{
+			{Kind: KindStory, Text: "a", SourceURL: strPtr("https://reuters.com/a")},
+			{Kind: KindStory, Text: "b", SourceURL: strPtr("https://ft.com/b")},
+			{Kind: KindStory, Text: "c", SourceURL: strPtr("https://reuters.com/c")},
+			{Kind: KindStory, Text: "d", SourceURL: strPtr("https://example.com/d")},
+		}
+		d := BuildDoc(b, sourceEdition(), "")
 		if len(d.SourceList) != 4 {
 			t.Fatalf("%s: %d sources, want 4", lang, len(d.SourceList))
 		}
@@ -1034,11 +1041,35 @@ func TestDocSourceList(t *testing.T) {
 	}
 }
 
+// citingBrief is docBrief with one item per URL.
+func citingBrief(lang string, urls ...string) Response {
+	b := docBrief(lang)
+	b.Items = nil
+	for _, u := range urls {
+		b.Items = append(b.Items, Item{Kind: KindStory, Text: "x", SourceURL: strPtr(u)})
+	}
+	return b
+}
+
+// Each language's PDF lists only what its own items cite.
+func TestDocSourceListPerLanguage(t *testing.T) {
+	en, pt := docBrief(LanguageEn), docBrief(LanguagePtPT)
+	en.Items = []Item{{Kind: KindStory, Text: "x", SourceURL: strPtr("https://reuters.com/a")}}
+	pt.Items = []Item{{Kind: KindStory, Text: "y", SourceURL: strPtr("https://ft.com/b")}}
+	e := sourceEdition()
+	if d := BuildDoc(en, e, ""); len(d.SourceList) != 1 || d.SourceList[0].Title != "Stocks rally" {
+		t.Errorf("en: %+v", d.SourceList)
+	}
+	if d := BuildDoc(pt, e, ""); len(d.SourceList) != 1 || d.SourceList[0].Title != "Oil slips" {
+		t.Errorf("pt: %+v", d.SourceList)
+	}
+}
+
 func TestDocSourceListSanitizesTitles(t *testing.T) {
 	title := "A\x00B\nC \U0001F600 " + strings.Repeat("word ", 150)
 	e := docEdition()
 	e.Sources = []EditionSource{{URL: "https://a.com/x", Title: title, Publisher: "a.com", Via: SourceViaWebSearch}}
-	d := BuildDoc(docBrief("en"), e, "")
+	d := BuildDoc(citingBrief("en", "https://a.com/x"), e, "")
 	if len(d.SourceList) != 1 {
 		t.Fatalf("%d sources", len(d.SourceList))
 	}
@@ -1066,7 +1097,7 @@ func TestExportSourceListRenders(t *testing.T) {
 					Publisher: "example.org", PublishedAt: "2026-11-20T09:00:00Z", Via: SourceViaHeadline,
 				})
 			}
-			d := BuildDoc(docBrief(lang), e, "https://www.norviq.org")
+			d := BuildDoc(citingBrief(lang, "https://reuters.com/a", "https://ft.com/b", "https://reuters.com/c", "https://example.com/d", "https://example.org/p"), e, "https://www.norviq.org")
 			b, _, err := export.Render(export.FormatPDF, d)
 			if err != nil {
 				t.Fatal(err)

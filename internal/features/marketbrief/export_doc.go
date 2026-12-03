@@ -95,7 +95,7 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 		Degraded:    r.Degraded,
 	}
 	if e != nil {
-		doc.SourceList = docSourceList(e, lang)
+		doc.SourceList = docSourceList(e, r.Items, lang)
 		doc.Chart = docChart(e, open, lang, str)
 		doc.CrossAsset = docCrossAsset(e, lang, str)
 		doc.MarketNotes = docMarketNotes(e, str)
@@ -856,18 +856,34 @@ func docSources(items []Item) []string {
 
 const sourceTitleRunes = 140
 
-// docSourceList is every source the edition cites, drawable and capped; nil
-// when the edition stored none, so the host line stays as it was.
-func docSourceList(e *Edition, lang string) []export.DocSource {
-	if len(e.Sources) == 0 {
+// docSourceList is the edition's sources this language's items cite, in
+// edition order, drawable and capped; nil when there are none, so the host
+// line stays as it was.
+func docSourceList(e *Edition, items []Item, lang string) []export.DocSource {
+	cited := map[string]bool{}
+	for _, it := range items {
+		if it.SourceURL == nil {
+			continue
+		}
+		if key, ok := canonicalSourceURL(*it.SourceURL); ok {
+			cited[key] = true
+		}
+	}
+	var mine []EditionSource
+	for _, s := range e.Sources {
+		if key, ok := canonicalSourceURL(s.URL); ok && cited[key] {
+			mine = append(mine, s)
+		}
+	}
+	if len(mine) == 0 {
 		return nil
 	}
 	loc := lisbon
 	if l, err := time.LoadLocation(e.Timezone); err == nil && e.Timezone != "" {
 		loc = l
 	}
-	out := make([]export.DocSource, 0, len(e.Sources))
-	for _, s := range e.Sources {
+	out := make([]export.DocSource, 0, len(mine))
+	for _, s := range mine {
 		title := drawable(s.Title)
 		if r := []rune(title); len(r) > sourceTitleRunes {
 			title = strings.TrimSpace(string(r[:sourceTitleRunes-1])) + "\u2026"

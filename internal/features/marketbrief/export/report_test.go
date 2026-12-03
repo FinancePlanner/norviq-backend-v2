@@ -1096,13 +1096,9 @@ func TestReportDrawsSourceList(t *testing.T) {
 				t.Fatalf("DrawReport pages %d, ReportPages %d", pages, want)
 			}
 			ops := textRuns(rec)
-			page := map[string]int{}
 			for k := 1; k <= 12; k++ {
 				tag := fmt.Sprintf("src%02d", k)
 				for _, op := range ops {
-					if strings.Contains(op.Text, tag+" ") && op.Page != 0 {
-						page[tag] = op.Page
-					}
 					if strings.Contains(op.Text, "pub"+tag+".com") {
 						goto found
 					}

@@ -334,6 +334,9 @@ func (g *LLMGenerator) write(ctx context.Context, client ai.ChatClient, webSearc
 	if err != nil {
 		return written{}, err
 	}
+	if len(d.Ignored) > 0 {
+		g.Logger.Info("market_brief_draft_keys_ignored", "model", model, "keys", d.Ignored)
+	}
 	earnings := make([]string, 0, len(facts.Earnings))
 	for _, e := range facts.Earnings {
 		earnings = append(earnings, e.Symbol)

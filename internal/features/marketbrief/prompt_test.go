@@ -51,7 +51,6 @@ func TestParseEnDraft(t *testing.T) {
 		t.Fatalf("decoded %+v", d)
 	}
 	for name, raw := range map[string]string{
-		"unknown top-level key": `{"items":[],"scenario":"x"}`,
 		"missing items":         `{"regime":"x"}`,
 		"item without headline": `{"items":[{"kind":"highlight","summary":"S"}]}`,
 		"not json":              `no object`,
@@ -273,5 +272,39 @@ func TestWritePromptNoSingleCompanyRegimeOrWatch(t *testing.T) {
 	}
 	if !strings.Contains(writePrompt, "Never a scenario for a single company") {
 		t.Error("read lost its single-company rule")
+	}
+}
+
+// The draft is read leniently: an unknown top-level key is ignored, and an
+// analysis field of the wrong JSON type is omitted and counted while the
+// rest of the draft stands.
+func TestParseEnDraftLenient(t *testing.T) {
+	item := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}`
+	objWhy := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%.","whyItMatters":{"text":"It matters.","basis":"x"}}`
+	goodWhy := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%.","whyItMatters":"It matters."}`
+	d, err := parseEnDraft(`{"greeting":"Hi","regime":"Calm.","read":"A read.","watch":["If X, Y."],"catalysts":[{"key":"cpi"}],"scenario":"x","items":[` + item + `,` + item + `,` + item + `]}`)
+	if err != nil {
+		t.Fatalf("extra keys: %v", err)
+	}
+	if !slices.Equal(d.Ignored, []string{"catalysts", "scenario"}) || *d.Regime != "Calm." {
+		t.Fatalf("draft %+v", d)
+	}
+
+	v := validated(t, `{"regime":"Calm.","read":"A read.","watch":"If the index slides, calm ends.","items":[`+item+`,`+item+`,`+item+`]}`)
+	if len(v.Narrative.Watch) != 0 || v.Narrative.Read == nil || v.OmittedAnalysis != 1 {
+		t.Fatalf("string watch: narrative %+v omitted %d", v.Narrative, v.OmittedAnalysis)
+	}
+	v = validated(t, `{"regime":7,"read":["A read."],"watch":["If X.",3],"items":[`+objWhy+`,`+goodWhy+`,`+item+`]}`)
+	if v.Narrative.Regime != nil || v.Narrative.Read != nil || len(v.Narrative.Watch) != 0 || v.OmittedAnalysis != 4 {
+		t.Fatalf("wrong types: narrative %+v omitted %d", v.Narrative, v.OmittedAnalysis)
+	}
+	if v.Narrative.Items[0].WhyItMatters != nil || v.Narrative.Items[1].WhyItMatters == nil || *v.Narrative.Items[1].WhyItMatters != "It matters." {
+		t.Fatalf("whys %+v", v.Narrative.Items)
+	}
+	// An item dropped for another reason does not count its why.
+	bad := `{"kind":"story","headline":"Wrong kind","summary":"S","whyItMatters":{"text":"x"}}`
+	v = validated(t, `{"items":[`+bad+`,`+item+`,`+item+`,`+item+`]}`)
+	if v.OmittedAnalysis != 0 || v.Dropped != 1 {
+		t.Fatalf("dropped item's why counted: omitted %d dropped %d", v.OmittedAnalysis, v.Dropped)
 	}
 }

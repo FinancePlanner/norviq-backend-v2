@@ -2,8 +2,8 @@ package marketbrief
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -172,6 +172,11 @@ type enDraft struct {
 	Read     *string
 	Watch    []string
 	Items    []enDraftItem
+	// Ignored are the unknown top-level keys, sorted; the draft stands.
+	Ignored []string
+	// Malformed counts regime, read and watch given with the wrong JSON
+	// type: each is left out and counted as an omitted analysis field.
+	Malformed int
 }
 
 // enDraftItem is one themed item of an enDraft.
@@ -181,6 +186,9 @@ type enDraftItem struct {
 	Headline     string
 	Summary      string
 	WhyItMatters *string
+	// WhyMalformed is a whyItMatters of the wrong JSON type, counted as an
+	// omitted analysis field if the item is kept.
+	WhyMalformed bool
 	Tickers      []string // nil when absent or null
 	SourceURL    *string
 }
@@ -189,7 +197,10 @@ var enDraftKeys = map[string]bool{"greeting": true, "regime": true, "read": true
 
 // parseEnDraft takes the outermost object of the reply: models wrap JSON in
 // fences or a sentence even under json_object.
-// The top level is strict: an unknown key is an error.
+// The top level is lenient, as the reader before the narrative was: an
+// unknown key is listed in Ignored, and an analysis field of the wrong type
+// is counted in Malformed (WhyMalformed on an item). Items and the fields
+// they need are still strict.
 func parseEnDraft(content string) (enDraft, error) {
 	raw, ok := outermostObject(content)
 	if !ok {
@@ -202,29 +213,41 @@ func parseEnDraft(content string) (enDraft, error) {
 	return d, nil
 }
 
+// lenientValue is optionalValue for an analysis field: absent or null is
+// nil, and a wrong type is nil and reported as malformed instead of failing
+// the draft.
+func lenientValue[T any](fields map[string]json.RawMessage, key string, dst **T) (malformed bool) {
+	if err := optionalValue(fields, key, dst); err != nil {
+		*dst = nil
+		return true
+	}
+	return false
+}
+
 func decodeEnDraft(raw []byte) (enDraft, error) {
 	fields, err := keyed(raw)
 	if err != nil {
 		return enDraft{}, err
 	}
+	var d enDraft
 	for k := range fields {
 		if !enDraftKeys[k] {
-			return enDraft{}, fmt.Errorf("%w: unknown key %q", errUndecodable, k)
+			d.Ignored = append(d.Ignored, k)
 		}
 	}
-	var d enDraft
+	slices.Sort(d.Ignored)
 	if err := optionalValue(fields, "greeting", &d.Greeting); err != nil {
 		return d, err
 	}
-	if err := optionalValue(fields, "regime", &d.Regime); err != nil {
-		return d, err
-	}
-	if err := optionalValue(fields, "read", &d.Read); err != nil {
-		return d, err
-	}
 	var watch *[]string
-	if err := optionalValue(fields, "watch", &watch); err != nil {
-		return d, err
+	for _, malformed := range []bool{
+		lenientValue(fields, "regime", &d.Regime),
+		lenientValue(fields, "read", &d.Read),
+		lenientValue(fields, "watch", &watch),
+	} {
+		if malformed {
+			d.Malformed++
+		}
 	}
 	if watch != nil {
 		d.Watch = *watch
@@ -265,9 +288,7 @@ func decodeEnDraftItem(raw json.RawMessage) (enDraftItem, error) {
 	if category != nil {
 		it.Category = *category
 	}
-	if err := optionalValue(f, "whyItMatters", &it.WhyItMatters); err != nil {
-		return it, err
-	}
+	it.WhyMalformed = lenientValue(f, "whyItMatters", &it.WhyItMatters)
 	var tickers *[]string
 	if err := optionalValue(f, "tickers", &tickers); err != nil {
 		return it, err
@@ -367,6 +388,9 @@ func validateDraft(d enDraft, slot string, grounded []float64, index *sourceInde
 		if categories[it.Category] {
 			ni.Category = it.Category
 		}
+		if it.WhyMalformed {
+			out.OmittedAnalysis++
+		}
 		if it.WhyItMatters != nil {
 			own := append(ownReadings(headline+" "+summary), grounded...)
 			ni.WhyItMatters = out.analysis(*it.WhyItMatters, maxWhyLength, func(s string) bool { return analysisTextOK(s, own) })
@@ -383,6 +407,7 @@ func validateDraft(d enDraft, slot string, grounded []float64, index *sourceInde
 			out.Greeting = &g
 		}
 	}
+	out.OmittedAnalysis += d.Malformed
 	out.symbols = companySymbols(earnings, out.Narrative.Items)
 	groundedOK := func(s string) bool { return analysisOK(s, grounded) && !namesSymbol(s, out.symbols) }
 	if d.Regime != nil {

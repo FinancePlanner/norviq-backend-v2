@@ -589,3 +589,20 @@ func TestNetWorthDisplayCurrencyWithoutRate(t *testing.T) {
 		t.Fatalf("history %s", raw)
 	}
 }
+
+// A holding with no quote and no recent close is left out of latest and the
+// investments component, and the response says which.
+func TestNetWorthListsUnpriced(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	h := newHarness(t)
+	user, listA := h.crossFixture("networth-unpriced@example.com")
+	h.displayCurrency(user, "EUR")
+	if _, raw := h.netWorth(t, user, ""); strings.Contains(raw, "unpriced") {
+		t.Fatalf("nothing left out: %s", raw)
+	}
+	h.stock(user, listA, "GHOST", 5, 40)
+	b, raw := h.netWorth(t, user, "")
+	if !strings.Contains(raw, `"unpriced":["GHOST"]`) || b.Latest.Value != 1160 || b.Components[0].Value != 1000 || len(b.FxMissing) != 0 {
+		t.Fatalf("%s", raw)
+	}
+}

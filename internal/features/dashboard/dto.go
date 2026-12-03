@@ -11,14 +11,15 @@ type Response struct {
 	BottomPerformers   []PerformerDTO  `json:"bottomPerformers"`
 	SectorAllocation   []AllocationDTO `json:"sectorAllocation"`
 	// While FX valuation is enabled: the display currency every amount is
-	// in, the conversion provenance, the currencies with no rate (their
-	// holdings left out; absent when none) and where the display currency
-	// came from, all from the statistics overview's run. While it is
-	// disabled Currency and DisplayCurrencySource are null, Fx and
-	// FxMissing absent.
+	// in, the conversion provenance, the currencies with no rate and the
+	// symbols with no price (their holdings left out; each absent when none)
+	// and where the display currency came from, all from the statistics
+	// overview's run. While it is disabled Currency and DisplayCurrencySource
+	// are null, the others absent.
 	Currency              *string               `json:"currency"`
 	Fx                    *portfolio.Provenance `json:"fx,omitempty"`
 	FxMissing             []string              `json:"fxMissing,omitempty"`
+	Unpriced              []string              `json:"unpriced,omitempty"`
 	DisplayCurrencySource *string               `json:"displayCurrencySource"`
 }
 

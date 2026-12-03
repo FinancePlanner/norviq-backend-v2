@@ -126,6 +126,7 @@ func (s *Service) DashboardFor(ctx context.Context, userID uuid.UUID, acceptLang
 		Currency:              overview.Currency,
 		Fx:                    overview.Fx,
 		FxMissing:             overview.FxMissing,
+		Unpriced:              overview.Unpriced,
 		DisplayCurrencySource: overview.DisplayCurrencySource,
 	}
 	for _, sm := range minCount(summaries, 5, desc) {

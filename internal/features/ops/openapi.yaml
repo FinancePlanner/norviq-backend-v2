@@ -6498,7 +6498,9 @@ paths:
         `totalValue` and the components sum to `latest.value` to the cent.
         `history` is the stored daily series (the all-portfolios performance
         points); today's live value is only in `latest`. An amount with no FX
-        rate is left out, never converted 1:1, and its currency is listed.
+        rate is left out, never converted 1:1, and its currency is listed in
+        `fxMissing`; a holding with no price is left out and its symbol listed
+        in `unpriced`.
         While FX valuation is disabled this route returns 404.
       security:
         - bearerAuth: []
@@ -7865,7 +7867,8 @@ paths:
         inferred from the user's research notes (else a sector-ETF prefix).
         With no portfolio identifier this covers all of the user's portfolios:
         while FX valuation is enabled every amount is in the display currency
-        (`baseCurrency`) and a holding with no FX rate or no price is left out;
+        (`baseCurrency`) and a holding with no FX rate or no price is left out
+        and listed (`fxMissing`, `unpriced`);
         while it is disabled amounts are summed in `USD`. A single portfolio
         stays in that portfolio's base currency.
       security:
@@ -8120,7 +8123,8 @@ paths:
         live quotes. Price-dependent fields are omitted when no quote is
         available. While FX valuation is enabled a holding with no live quote
         is priced at its latest stored close (at most 31 days old), and one
-        with neither has no row (the summary lists it in `unpriced`).
+        with neither has no row (the summary lists its symbol in `unpriced`;
+        another holding of the same symbol may still have one).
       security:
         - bearerAuth: []
       parameters:
@@ -14820,9 +14824,11 @@ components:
           items:
             type: string
           description: >-
-            Symbols left out of `portfolioStatistics` because they have neither
-            a live quote nor a stored close (sorted, unique). Present only
-            while FX valuation is enabled, and omitted when empty.
+            Symbols with a holding left out of `portfolioStatistics` because it
+            has neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
         monthlySummaries:
           type: array
           items:
@@ -18072,6 +18078,17 @@ components:
             Currencies with no FX rate into the display currency today (sorted,
             unique); their holdings or cash are left out of `latest` and
             `components`. Omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of `latest` and `components` because
+            it has neither a live quote nor a usable stored close (sorted,
+            unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Omitted when empty.
         historyFxMissing:
           type: array
           items:
@@ -18191,11 +18208,14 @@ components:
           items:
             type: string
           description: >-
-            Symbols left out of every total (value, cost, P&L, day change) and
-            of `allocation` because they have neither a live quote nor a stored
-            close (sorted, unique). While FX valuation is enabled a holding with
-            no live quote is valued at its latest stored close, at most 31 days
-            old and in its own currency, and otherwise listed here. Omitted when
+            Symbols with a holding left out of every total (value, cost,
+            unrealized P&L, day change) and of `allocation` because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            While FX valuation is enabled a holding with no live quote is valued
+            at its latest stored close, at most 31 days old and in its own
+            currency, and otherwise its symbol is listed here. Omitted when
             empty, and always omitted while FX valuation is disabled (a holding
             with no quote then counts at its buy price, as before).
       description: >-
@@ -18578,6 +18598,16 @@ components:
             Currencies with no FX rate into the display currency (sorted,
             unique); their holdings are left out of every amount. Present only
             while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
         displayCurrencySource:
           type: string
           nullable: true
@@ -18640,6 +18670,24 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SectorExposureItem'
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into `baseCurrency` (sorted, unique);
+            their holdings or cash are left out of every amount. Present only
+            while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
       required: [baseCurrency, totalValue, investedValue, cashBalance, benchmarkName, benchmarkAsOf, sectors]
     SectorExposureItem:
       type: object
@@ -18703,6 +18751,26 @@ components:
           type: boolean
         hasPortfolio:
           type: boolean
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into `currency` (sorted, unique); their
+            holdings or cash are left out of `portfolioValue`, which is then a
+            partial value. It does not cover the budget amounts (see the
+            route). Present only while FX valuation is enabled, and omitted when
+            empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of `portfolioValue` because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
       required: [currency, portfolioValue, monthlyByPillar, hasBudget, hasPortfolio]
 
     DashboardInsightsResponse:
@@ -20093,9 +20161,11 @@ components:
           items:
             type: string
           description: >-
-            Symbols left out because they have neither a live quote nor a
-            stored close (sorted, unique). Present only while FX valuation is
-            enabled, and omitted when empty.
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
       required: [generatedAt, importedStocks, watchlist, looklist, market]
     ImportedStocksStatisticsDTO:
       type: object
@@ -20238,9 +20308,11 @@ components:
           items:
             type: string
           description: >-
-            Symbols left out because they have neither a live quote nor a
-            stored close (sorted, unique). Present only while FX valuation is
-            enabled, and omitted when empty.
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
         totalMarketValue:
           type: number
           format: double

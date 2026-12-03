@@ -134,6 +134,10 @@ type sectorExposureResponse struct {
 	BenchmarkName string       `json:"benchmarkName"`
 	BenchmarkAsOf string       `json:"benchmarkAsOf"`
 	Sectors       []sectorItem `json:"sectors"`
+	// FxMissing and Unpriced are the holdings left out, as on summaryResponse
+	// (FX valuation enabled only); each omitted when empty.
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 type lotResponse struct {
@@ -330,6 +334,8 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 		BenchmarkName: "S&P 500",
 		BenchmarkAsOf: portfolios.FormatDateOnly(portfolios.Now()),
 		Sectors:       sectors,
+		FxMissing:     v.FxMissing,
+		Unpriced:      v.Unpriced,
 	})
 }
 

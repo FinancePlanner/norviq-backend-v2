@@ -308,6 +308,11 @@ type Prefill struct {
 	SuggestedRetirementAge *int               `json:"suggestedRetirementAge,omitempty"`
 	HasBudget              bool               `json:"hasBudget"`
 	HasPortfolio           bool               `json:"hasPortfolio"`
+	// FxMissing and Unpriced are what PortfolioValue left out: currencies with
+	// no rate and symbols with no price (each sorted). Set only while FX
+	// valuation is enabled, omitted when empty.
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 var housingHints = []string{"rent", "mortgage", "housing", "renda", "aluguel", "hipoteca", "alquiler", "miete"}
@@ -347,19 +352,22 @@ func (h *handler) prefill(c *echo.Context) error {
 func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID, acceptLanguage string) (Prefill, error) {
 	asOf := h.now()
 	rates := portfolio.RatesFor(h.db)
-	value, currency, err := h.portfolioValue(ctx, userID, acceptLanguage, rates, asOf)
+	pv, err := h.portfolioValue(ctx, userID, acceptLanguage, rates, asOf)
 	if err != nil {
 		return Prefill{}, err
 	}
-	out := Prefill{Currency: "EUR", PortfolioValue: value, MonthlyByPillar: map[string]float64{}, HasPortfolio: value > 0}
+	out := Prefill{
+		Currency: "EUR", PortfolioValue: pv.value, MonthlyByPillar: map[string]float64{}, HasPortfolio: pv.value > 0,
+		FxMissing: pv.fxMissing, Unpriced: pv.unpriced,
+	}
 	if err := h.budgetPrefill(ctx, userID, &out); err != nil {
 		return Prefill{}, err
 	}
-	if currency != "" {
-		if err := h.budgetInto(ctx, &out, currency, rates, asOf); err != nil {
+	if pv.currency != "" {
+		if err := h.budgetInto(ctx, &out, pv.currency, rates, asOf); err != nil {
 			return Prefill{}, err
 		}
-		out.Currency = currency
+		out.Currency = pv.currency
 	}
 	if out.SuggestedRetirementAge, err = h.existingRetirementAge(ctx, userID); err != nil {
 		return Prefill{}, err
@@ -368,20 +376,29 @@ func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID, acceptLangua
 	return out, nil
 }
 
+// portfolioWorth is what the user's portfolios are worth, in currency, and
+// what that value left out.
+type portfolioWorth struct {
+	value     float64
+	currency  string
+	fxMissing []string
+	unpriced  []string
+}
+
 // portfolioValue is what the user's portfolios are worth. While FX valuation
-// is enabled it is the cross-portfolio run's total and currency is the display
-// currency; otherwise it is the legacy sum and currency is "" (the prefill
-// keeps its existing label).
-func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID, acceptLanguage string, rates fx.Rates, asOf time.Time) (value float64, currency string, err error) {
+// is enabled it is the cross-portfolio run's total, with what the run left
+// out, and currency is the display currency; otherwise it is the legacy sum
+// and currency is "" (the prefill keeps its existing label).
+func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID, acceptLanguage string, rates fx.Rates, asOf time.Time) (portfolioWorth, error) {
 	if portfolio.FxValuationEnabled() {
 		cv, err := h.valuation.ValueAcross(ctx, h.db, userID, acceptLanguage, rates, asOf)
 		if err != nil {
-			return 0, "", err
+			return portfolioWorth{}, err
 		}
-		return math.Max(0, cv.TotalValue), cv.BaseCurrency, nil
+		return portfolioWorth{value: math.Max(0, cv.TotalValue), currency: cv.BaseCurrency, fxMissing: cv.FxMissing, unpriced: cv.Unpriced}, nil
 	}
-	value, err = h.legacyPortfolioValue(ctx, userID)
-	return value, "", err
+	value, err := h.legacyPortfolioValue(ctx, userID)
+	return portfolioWorth{value: value}, err
 }
 
 func (h *handler) legacyPortfolioValue(ctx context.Context, userID uuid.UUID) (float64, error) {

@@ -394,3 +394,20 @@ func TestWhyMovedCacheKey(t *testing.T) {
 		t.Fatalf("display %q", got)
 	}
 }
+
+// With the flag on a holding with no quote and no recent close is left out of
+// the dashboard's totals and named in unpriced.
+func TestDashboardFlagOnListsUnpriced(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	listA, _ := a.fxSeed(t)
+	a.stock(t, listA, "GHOST", 5, 40)
+	body := a.get(t, "/v1/dashboard")
+	var got Response
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"unpriced":["GHOST"]`) || got.TotalValue != 1000 || got.DailyChange != 20 || len(got.FxMissing) != 0 {
+		t.Fatalf("%s", body)
+	}
+}

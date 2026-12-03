@@ -3,7 +3,9 @@ package portfolio_test
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -576,4 +578,59 @@ func TestPnlAllPortfoliosRealizedOncePerSymbol(t *testing.T) {
 	if carrying != 1 || s.RealizedPnl != 100 || sum != s.RealizedPnl {
 		t.Fatalf("realized on %d rows, sum %v, summary %v: %+v", carrying, sum, s.RealizedPnl, p.Items)
 	}
+}
+
+// Sector exposure names what it left out: GHOST has no quote and no recent
+// close, NESN no CHF rate. Both are out of every amount, across the portfolios
+// and in a single one.
+func TestSectorExposureListsLeftOut(t *testing.T) {
+	seed := func(t *testing.T, email string) (*harness, crossFixture) {
+		h := newHarness(t)
+		f := h.crossFixture(email)
+		h.displayCurrency(f.user, "EUR")
+		h.stock(f.user, f.listA, "GHOST", 5, 40)
+		h.stock(f.user, f.listA, "NESN", 4, 80)
+		h.quotes.quotes["NESN"] = marketdata.QuoteResponse{Symbol: "NESN", Currency: "CHF", CurrentPrice: 90}
+		return h, f
+	}
+	get := func(t *testing.T, h *harness, user uuid.UUID, query string) (allSector, string) {
+		r := h.Do(http.MethodGet, "/v1/portfolio/sector-exposure"+query, h.Token(user), nil)
+		ok(t, r, 200)
+		var s allSector
+		r.JSON(t, &s)
+		return s, string(r.Body)
+	}
+	const labels = `"fxMissing":["CHF"],"unpriced":["GHOST"]`
+	t.Run("flag on", func(t *testing.T) {
+		t.Setenv("FX_VALUATION_ENABLED", "true")
+		h, f := seed(t, "sector-left-out@example.com")
+		s, raw := get(t, h, f.user, "")
+		if !strings.Contains(raw, labels) || s.BaseCurrency != "EUR" || s.TotalValue != 1160 || s.InvestedValue != 1000 ||
+			strings.Contains(raw, `"symbol":"GHOST"`) || strings.Contains(raw, `"symbol":"NESN"`) {
+			t.Errorf("all: %s", raw)
+		}
+		s, raw = get(t, h, f.user, "?portfolioId="+f.listA.String())
+		if !strings.Contains(raw, labels) || s.BaseCurrency != "USD" || s.TotalValue != 1200 || s.InvestedValue != 1000 {
+			t.Errorf("single: %s", raw)
+		}
+		// Nothing left out: no labels.
+		if _, raw = get(t, h, f.user, "?portfolioId="+f.listB.String()); strings.Contains(raw, "fxMissing") || strings.Contains(raw, "unpriced") {
+			t.Errorf("nothing left out: %s", raw)
+		}
+	})
+	// Characterisation: the body with the flag off, byte for byte.
+	t.Run("flag off", func(t *testing.T) {
+		t.Setenv("FX_VALUATION_ENABLED", "false")
+		h, f := seed(t, "sector-left-out-off@example.com")
+		_, raw := get(t, h, f.user, "")
+		// benchmarkAsOf is today.
+		raw = regexp.MustCompile(`"benchmarkAsOf":"[^"]*"`).ReplaceAllString(raw, `"benchmarkAsOf":"-"`)
+		const want = `{"baseCurrency":"USD","totalValue":3160,"investedValue":2960,"cashBalance":200,"benchmarkName":"S&P 500","benchmarkAsOf":"-",` +
+			`"sectors":[{"sector":"Unknown","value":2960,"weightPercent":100,"holdings":[` +
+			`{"symbol":"NOVO","value":1400,"weightPercent":47.3},{"symbol":"AAPL","value":1000,"weightPercent":33.78},` +
+			`{"symbol":"NESN","value":360,"weightPercent":12.16},{"symbol":"GHOST","value":200,"weightPercent":6.76}]}]}`
+		if raw != want {
+			t.Errorf("body\n got %s\nwant %s", raw, want)
+		}
+	})
 }

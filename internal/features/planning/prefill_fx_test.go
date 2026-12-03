@@ -41,6 +41,7 @@ func prefillFixture(t *testing.T, email string) (*testutil.App, uuid.UUID) {
 			return mapQuotes{
 				"AAPL": {Symbol: "AAPL", Currency: "USD", CurrentPrice: 100},
 				"NOVO": {Symbol: "NOVO", Currency: "DKK", CurrentPrice: 700},
+				"NESN": {Symbol: "NESN", Currency: "CHF", CurrentPrice: 90},
 			}, nil
 		},
 	}})
@@ -154,3 +155,45 @@ func TestPrefillFlagOnBudgetRateMissing(t *testing.T) {
 }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+// leftOutFixture is prefillFixture plus, in list A, GHOST with no quote and no
+// recent close and NESN with a CHF quote and no CHF rate.
+func leftOutFixture(t *testing.T, email string) (*testutil.App, uuid.UUID) {
+	t.Helper()
+	a, user := prefillFixture(t, email)
+	exec(t, a, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, user)
+	exec(t, a, `DELETE FROM fx_daily_rates WHERE quote = 'CHF'`)
+	exec(t, a, `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id)
+		SELECT gen_random_uuid(), $1, s.symbol, s.shares, s.price, '2024-01-01', now(), l.id
+		FROM portfolio_lists l, (VALUES ('GHOST', 5, 40), ('NESN', 4, 80)) AS s(symbol, shares, price)
+		WHERE l.user_id = $1 AND l.name = 'A'`, user)
+	return a, user
+}
+
+// The prefill names what its portfolio value left out, so a plan does not
+// start from a partial value presented as the whole.
+func TestPrefillFlagOnListsLeftOut(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a, user := leftOutFixture(t, "prefill-left-out@example.com")
+	res := a.Do(http.MethodGet, "/v1/planning/prefill", a.Token(user), nil)
+	if got := getPrefill(t, a, user); got.PortfolioValue != 1160 || got.Currency != "EUR" ||
+		!strings.Contains(string(res.Body), `"fxMissing":["CHF"]`) || !strings.Contains(string(res.Body), `"unpriced":["GHOST"]`) {
+		t.Fatalf("%s", res.Body)
+	}
+	exec(t, a, `DELETE FROM stocks WHERE user_id = $1 AND symbol IN ('GHOST', 'NESN')`, user)
+	res = a.Do(http.MethodGet, "/v1/planning/prefill", a.Token(user), nil)
+	if res.Status != http.StatusOK || strings.Contains(string(res.Body), "fxMissing") || strings.Contains(string(res.Body), "unpriced") {
+		t.Fatalf("nothing left out: %s", res.Body)
+	}
+}
+
+// Characterisation: the same user with the flag off, byte for byte.
+func TestPrefillFlagOffLeftOutLiteral(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "false")
+	a, user := leftOutFixture(t, "prefill-left-out-off@example.com")
+	res := a.Do(http.MethodGet, "/v1/planning/prefill", a.Token(user), nil)
+	const want = `{"currency":"EUR","portfolioValue":3160,"monthlyByPillar":{},"hasBudget":false,"hasPortfolio":true}`
+	if string(res.Body) != want {
+		t.Fatalf("body\n got %s\nwant %s", res.Body, want)
+	}
+}

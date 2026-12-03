@@ -81,6 +81,7 @@ func build(cv portfolio.CrossValuation, series portfolio.Series) Response {
 		Currency:              cv.BaseCurrency,
 		Fx:                    cv.Fx,
 		FxMissing:             cv.FxMissing,
+		Unpriced:              cv.Unpriced,
 		HistoryFxMissing:      series.FxMissing,
 		DisplayCurrencySource: cv.DisplayCurrencySource,
 		Latest:                Latest{Value: cv.TotalValue, AsOf: portfolios.FormatDateOnly(cv.AsOf)},

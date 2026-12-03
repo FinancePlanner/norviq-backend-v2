@@ -11,6 +11,10 @@ type Response struct {
 	// FxMissing is the run's: currencies with no rate today, left out of
 	// Latest and Components (sorted); omitted when empty.
 	FxMissing []string `json:"fxMissing,omitempty"`
+	// Unpriced is the run's: symbols with a holding left out of Latest and
+	// Components for want of a quote or stored close (sorted); omitted when
+	// empty.
+	Unpriced []string `json:"unpriced,omitempty"`
 	// HistoryFxMissing is every currency left out anywhere in the history
 	// window, dropped days included (sorted); omitted when empty.
 	HistoryFxMissing      []string    `json:"historyFxMissing,omitempty"`

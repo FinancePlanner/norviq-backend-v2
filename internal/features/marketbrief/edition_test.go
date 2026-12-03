@@ -67,7 +67,7 @@ func TestYieldMovesInBasisPoints(t *testing.T) {
 	if !strings.Contains(string(raw), `"changeBps":-14`) || strings.Count(string(raw), "changeBps") != 1 {
 		t.Fatal(string(raw))
 	}
-	if !strings.Contains(systemPrompt, `"changeBps" in basis points`) {
+	if !strings.Contains(writePrompt, `"changeBps" in basis points`) {
 		t.Fatal("the prompt must tell the model to narrate yields in basis points")
 	}
 }
@@ -86,7 +86,7 @@ func TestBuildEdition(t *testing.T) {
 			{Time: eveningAt.Add(-90 * time.Minute), Value: 25029.334},
 		}},
 	}
-	e := buildEdition(due, quotes, nil, series, nil, "claude+web_search", false, nil, eveningAt)
+	e := buildEdition(due, quotes, nil, series, nil, "claude+web_search", false, nil, nil, eveningAt)
 	if e.ID != "MI-2026-11-20-C" || e.Kind != EditionKindClose || e.SchemaVersion != 2 || e.Status != "published" || e.Timezone != "Europe/Lisbon" {
 		t.Fatalf("%+v", e)
 	}
@@ -130,7 +130,7 @@ func TestBuildEdition(t *testing.T) {
 }
 
 func TestEditionRoundTripAndLegacy(t *testing.T) {
-	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{eveningQuote("^NDX", 2, 1)}, nil, nil, nil, "m", true, nil, eveningAt)
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{eveningQuote("^NDX", 2, 1)}, nil, nil, nil, "m", true, nil, nil, eveningAt)
 	e.Revision = 3
 	raw, err := editionJSON(&e)
 	if err != nil {
@@ -558,7 +558,7 @@ func TestMissingReasons(t *testing.T) {
 		q("^STOXX50E", time.Date(2026, 11, 25, 16, 30, 0, 0, time.UTC)),
 	}
 	kept, dropped := currentQuotes(provided, due)
-	e := buildEdition(due, kept, dropped, nil, nil, "m", false, nil, at)
+	e := buildEdition(due, kept, dropped, nil, nil, "m", false, nil, nil, at)
 	want := map[string]string{
 		"quote:^GDAXI":    ReasonPreOpen,
 		"quote:^FCHI":     ReasonUnavailable,
@@ -579,7 +579,7 @@ func TestMissingReasons(t *testing.T) {
 		}
 	}
 	// A series that arrived without points has no bars either.
-	empty := buildEdition(due, kept, dropped, map[string]*yahoochart.Intraday{"ES=F": {Symbol: "ES=F", Interval: "5m"}}, nil, "m", false, nil, at)
+	empty := buildEdition(due, kept, dropped, map[string]*yahoochart.Intraday{"ES=F": {Symbol: "ES=F", Interval: "5m"}}, nil, "m", false, nil, nil, at)
 	if r := empty.Quality.MissingReasons["series:ES=F"]; r != ReasonNoBars {
 		t.Errorf("empty series: %q", r)
 	}
@@ -615,7 +615,7 @@ func TestThanksgivingOpen(t *testing.T) {
 	}
 	kept, dropped := currentQuotes(provided, due)
 	sessions := sessionsFor(due.Slot, due.TradingDate)
-	e := buildEdition(due, kept, dropped, nil, sessions, "m", false, nil, at)
+	e := buildEdition(due, kept, dropped, nil, sessions, "m", false, nil, nil, at)
 	want := []MarketSession{
 		{Market: "nyse", Status: SessionClosed, Name: "Thanksgiving Day"},
 		{Market: "sifma", Status: SessionClosed, Name: "Thanksgiving Day"},
@@ -677,7 +677,7 @@ func TestThanksgivingClose(t *testing.T) {
 	if dropped["^NDX"] != ReasonPreviousSession {
 		t.Fatalf("dropped %v", dropped)
 	}
-	e := buildEdition(due, kept, dropped, nil, sessionsFor(due.Slot, due.TradingDate), "m", false, nil, at)
+	e := buildEdition(due, kept, dropped, nil, sessionsFor(due.Slot, due.TradingDate), "m", false, nil, nil, at)
 	for _, symbol := range []string{"^NDX", "^GSPC", "^DJI"} {
 		for _, key := range []string{"quote:" + symbol, "series:" + symbol} {
 			if r := e.Quality.MissingReasons[key]; r != ReasonHoliday {
@@ -728,7 +728,7 @@ func TestRegularDayHasNoSessions(t *testing.T) {
 	if got := sessionsFor(SlotEvening, "2026-11-25"); got != nil {
 		t.Fatalf("%+v", got)
 	}
-	e := buildEdition(Due{TradingDate: "2026-11-25", Slot: SlotEvening}, nil, nil, nil, nil, "m", false, nil, eveningAt)
+	e := buildEdition(Due{TradingDate: "2026-11-25", Slot: SlotEvening}, nil, nil, nil, nil, "m", false, nil, nil, eveningAt)
 	raw, _ := json.Marshal(e)
 	f, _ := json.Marshal(buildFacts(SlotEvening, "2026-11-25", nil, nil, nil, nil, eveningAt))
 	if strings.Contains(string(raw), "marketSessions") || strings.Contains(string(f), "sessions") {
@@ -760,7 +760,7 @@ func ptrF(v float64) *float64 { return &v }
 
 func rangeRow(t *testing.T, q yahoochart.Quote) EditionInstrument {
 	t.Helper()
-	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{q}, nil, nil, nil, "m", false, nil, eveningAt)
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{q}, nil, nil, nil, "m", false, nil, nil, eveningAt)
 	if len(e.Instruments) != 1 {
 		t.Fatalf("rows %+v", e.Instruments)
 	}
@@ -853,7 +853,7 @@ func TestVolumeOnlyForFuturesAndCommodities(t *testing.T) {
 	at := time.Date(2026, 11, 20, 8, 25, 0, 0, time.UTC)
 	nq := usQuote("NQ=F", at.Add(-15*time.Minute))
 	nq.Volume = &vol
-	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotMorning}, []yahoochart.Quote{nq}, nil, nil, nil, "m", false, nil, at)
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotMorning}, []yahoochart.Quote{nq}, nil, nil, nil, "m", false, nil, nil, at)
 	if len(e.Instruments) != 1 || e.Instruments[0].Volume == nil || *e.Instruments[0].Volume != vol {
 		t.Errorf("NQ=F volume: %+v", e.Instruments)
 	}
@@ -877,7 +877,7 @@ func TestInstrumentSessionTag(t *testing.T) {
 
 	at := time.Date(2026, 11, 27, 22, 0, 0, 0, time.UTC)
 	due := Due{TradingDate: "2026-11-27", Slot: SlotEvening}
-	e := buildEdition(due, quotes(at, "^GSPC", "^GDAXI"), nil, nil, sessionsFor(due.Slot, due.TradingDate), "m", false, nil, at)
+	e := buildEdition(due, quotes(at, "^GSPC", "^GDAXI"), nil, nil, sessionsFor(due.Slot, due.TradingDate), "m", false, nil, nil, at)
 	got := byRow(e)
 	if got["^GSPC"] == nil || *got["^GSPC"] != SessionEarlyClose {
 		t.Errorf("^GSPC: %v", got["^GSPC"])
@@ -889,13 +889,13 @@ func TestInstrumentSessionTag(t *testing.T) {
 	// NQ=F has only a contextMarket (nyse), which never tags a row.
 	at = time.Date(2026, 11, 26, 8, 25, 0, 0, time.UTC)
 	due = Due{TradingDate: "2026-11-26", Slot: SlotMorning}
-	e = buildEdition(due, quotes(at, "NQ=F"), nil, nil, sessionsFor(due.Slot, due.TradingDate), "m", false, nil, at)
+	e = buildEdition(due, quotes(at, "NQ=F"), nil, nil, sessionsFor(due.Slot, due.TradingDate), "m", false, nil, nil, at)
 	if got = byRow(e); got["NQ=F"] != nil {
 		t.Errorf("NQ=F: %v", *got["NQ=F"])
 	}
 
 	// a regular day tags nothing
-	e = buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, quotes(eveningAt, "^GSPC"), nil, nil, nil, "m", false, nil, eveningAt)
+	e = buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, quotes(eveningAt, "^GSPC"), nil, nil, nil, "m", false, nil, nil, eveningAt)
 	if got = byRow(e); got["^GSPC"] != nil {
 		t.Errorf("regular day: %v", *got["^GSPC"])
 	}
@@ -993,7 +993,7 @@ func TestNewInstrumentsInEdition(t *testing.T) {
 	for _, in := range catalogInstruments(SlotEvening) {
 		all = append(all, eveningQuote(in.Symbol, 4.848+float64(len(all)), 4.704+float64(len(all))))
 	}
-	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, all, nil, nil, nil, "m", false, nil, eveningAt)
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, all, nil, nil, nil, "m", false, nil, nil, eveningAt)
 	for _, m := range e.Quality.Missing {
 		if strings.HasPrefix(m, "quote:") {
 			t.Errorf("missing %s", m)
@@ -1054,7 +1054,7 @@ func TestCurve(t *testing.T) {
 	if c.Name != "5s10s" || c.Bps != 18.8 || c.ChangeBps != -0.4 || c.AsOf != formatISOSeconds(tnx.MarketTime) {
 		t.Fatalf("%+v", c)
 	}
-	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{tnx, fvx}, nil, nil, nil, "m", false, nil, eveningAt)
+	e := buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, []yahoochart.Quote{tnx, fvx}, nil, nil, nil, "m", false, nil, nil, eveningAt)
 	if e.Curve == nil || *e.Curve != *c {
 		t.Fatalf("edition curve %+v", e.Curve)
 	}
@@ -1062,7 +1062,7 @@ func TestCurve(t *testing.T) {
 	if !strings.Contains(string(raw), `"curve":{"name":"5s10s","bps":18.8,"changeBps":-0.4,"asOf":`) {
 		t.Fatalf("%s", raw)
 	}
-	none, _ := json.Marshal(buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, nil, nil, nil, nil, "m", false, nil, eveningAt))
+	none, _ := json.Marshal(buildEdition(Due{TradingDate: "2026-11-20", Slot: SlotEvening}, nil, nil, nil, nil, "m", false, nil, nil, eveningAt))
 	if strings.Contains(string(none), `"curve"`) {
 		t.Fatalf("%s", none)
 	}
@@ -1180,13 +1180,13 @@ func TestCurveSkippedOnSifmaHoliday(t *testing.T) {
 	quotes := []yahoochart.Quote{eveningQuote("^TNX", 4.848, 4.904), eveningQuote("^FVX", 4.660, 4.712)}
 	due := Due{TradingDate: "2026-11-20", Slot: SlotEvening}
 	holiday := []MarketSession{{Market: "sifma", Status: SessionClosed}}
-	e := buildEdition(due, quotes, nil, nil, holiday, "m", false, nil, eveningAt)
+	e := buildEdition(due, quotes, nil, nil, holiday, "m", false, nil, nil, eveningAt)
 	f := buildFacts(due.Slot, due.TradingDate, quotes, nil, nil, holiday, eveningAt)
 	if e.Curve != nil || f.Curve != nil {
 		t.Fatalf("curve on a SIFMA holiday: %+v %+v", e.Curve, f.Curve)
 	}
 	for _, open := range [][]MarketSession{nil, {{Market: "nyse", Status: SessionClosed}}} {
-		e = buildEdition(due, quotes, nil, nil, open, "m", false, nil, eveningAt)
+		e = buildEdition(due, quotes, nil, nil, open, "m", false, nil, nil, eveningAt)
 		f = buildFacts(due.Slot, due.TradingDate, quotes, nil, nil, open, eveningAt)
 		if e.Curve == nil || f.Curve == nil {
 			t.Fatalf("no curve with sifma open: %+v %+v", e.Curve, f.Curve)

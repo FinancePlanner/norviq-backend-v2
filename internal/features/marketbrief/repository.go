@@ -56,11 +56,12 @@ func (r DBRepository) Exists(ctx context.Context, tradingDate, slot string) (boo
 func (r DBRepository) Save(ctx context.Context, briefs []Response, model string, generatedAt time.Time, edition *Edition) error {
 	rows := make([]marketbriefdb.InsertMarketBriefParams, 0, len(briefs))
 	payloads := make([]string, 0, len(briefs))
-	for _, b := range briefs {
+	for i := range briefs {
+		b := &briefs[i]
 		if b.TradingDate == nil || b.Slot == nil {
 			return errIncompleteBrief
 		}
-		payload, err := encodePayload(b)
+		payload, err := encodePayload(*b)
 		if err != nil {
 			return err
 		}

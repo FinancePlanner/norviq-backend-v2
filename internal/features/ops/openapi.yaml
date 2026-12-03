@@ -2179,8 +2179,9 @@ paths:
           required: false
           description: >-
             Comma-separated extras. `edition` adds the brief's structured,
-            language-neutral market data (`edition`). Briefs written before
-            editions existed never carry one.
+            language-neutral market data (`edition`), the `headline` and the
+            structured `narrative`. Briefs written before editions existed
+            never carry an edition.
           schema:
             type: string
             example: edition
@@ -15811,7 +15812,45 @@ components:
           allOf:
             - $ref: '#/components/schemas/MarketBriefEdition'
           description: Only with `include=edition`, and only for briefs that have one.
+        narrative:
+          allOf:
+            - $ref: '#/components/schemas/MarketBriefNarrative'
+          description: >-
+            Present only with include=edition; regime, read, watch and
+            whyItMatters are analysis (AI-generated), never advice. Absent on
+            briefs written before it existed. Its items are the same items as
+            `items`, in the same order.
       required: [enabled, language, groups, items, degraded]
+    MarketBriefNarrative:
+      type: object
+      description: >-
+        The structured, themed brief, in the response's language. regime,
+        read, watch and whyItMatters are analysis (AI-generated), never advice,
+        and use only figures from the brief's market data.
+      properties:
+        regime: { type: string, maxLength: 200, description: 'One sentence naming the market''s mood (analysis)' }
+        read: { type: string, maxLength: 875, description: 'The Norviq read: one paragraph of synthesis across markets (analysis)' }
+        watch:
+          type: array
+          maxItems: 3
+          description: Conditional observations ("If ..."), analysis.
+          items: { type: string, maxLength: 250 }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [highlight, earnings, story] }
+              category: { type: string, enum: [equities, rates_macro, cross_asset, policy] }
+              headline: { type: string }
+              summary: { type: string }
+              whyItMatters: { type: string, description: Why the item matters to a retail investor (analysis) }
+              tickers:
+                type: array
+                items: { type: string }
+              sourceUrl: { type: string, format: uri }
+            required: [kind, headline, summary, tickers]
+      required: [items]
     MarketBriefEdition:
       type: object
       description: >-
@@ -15876,11 +15915,23 @@ components:
           properties:
             attempts:
               type: array
-              description: Every writer tried, in order; the last one wrote the brief.
+              description: >-
+                Every attempt, in order: the English writers (no `stage`),
+                the last of which wrote the brief, then the pt-PT translators
+                (`stage: translate`), the last of which translated it.
               items:
                 type: object
                 properties:
-                  model: { type: string, example: claude-haiku-5-5+web_search, description: 'The attempt''s label, as in `quality.model`; `fallback-chain` for the app''s ordinary chain' }
+                  model:
+                    type: string
+                    example: claude-haiku-5-5+web_search
+                    description: >-
+                      The attempt's label. A write attempt's is as in
+                      `quality.model`; `fallback-chain` for the app's ordinary
+                      chain. A translate attempt carries its translator's label
+                      (e.g. `claude-haiku-5-5`, the OpenRouter model without
+                      `:online`, or `fallback-chain`), which need not appear in
+                      `quality.model`.
                   outcome: { type: string, enum: [ok, failed] }
                   error:
                     type: string
@@ -15898,14 +15949,24 @@ components:
                       provider, or `200` when Claude refused. Absent when the
                       attempt succeeded.
                   durationMs: { type: integer, format: int64, minimum: 0 }
+                  stage:
+                    type: string
+                    enum: [translate]
+                    description: The pass the attempt belongs to; absent for the English write.
                 required: [model, outcome, durationMs]
             webSearches: { type: integer, minimum: 0, description: 'Web searches the winning attempt''s model ran (billed, or returned with results, whichever is higher); absent when its provider reports no count' }
             droppedItems:
               type: object
-              description: Drafted items removed because a figure was not in the data the model was given, per language; only languages with at least one are listed.
+              description: >-
+                Drafted items removed because a figure was not in the data the
+                model was given, per language; only languages with at least one
+                are listed. Only the English draft is checked this way, so only
+                `en` appears.
               additionalProperties: { type: integer, minimum: 1 }
               example: { en: 1 }
-            durationMs: { type: integer, format: int64, minimum: 0, description: Time from the start of generation to the winning draft }
+            untranslatedItems: { type: integer, minimum: 1, description: 'Items dropped from both languages because their pt-PT headline or summary was too long or its numbers differed from the English; absent when none' }
+            omittedAnalysis: { type: integer, minimum: 1, description: 'Analysis fields (regime, read, watch entries, whyItMatters) left out by the English checks or the translation''s; absent when none' }
+            durationMs: { type: integer, format: int64, minimum: 0, description: Time from the start of generation to the finished translation }
           required: [attempts, durationMs]
         curve:
           type: object
@@ -15938,6 +15999,25 @@ components:
                 enum: [web_search, headline, model]
                 description: 'web_search or headline: a page the search returned or a FACTS headline. model: cited by a rung that reports no sources, not checked.'
             required: [url, publisher, via]
+        catalysts:
+          type: array
+          description: >-
+            Scheduled events the next session may react to, built by the
+            server: the open edition lists today's releases not yet past and
+            today's earnings of the companies the brief's earnings items name,
+            in the order first named (at most 10); the close edition lists
+            the next weekday's releases. Absent when there are none.
+          items:
+            type: object
+            properties:
+              key: { type: string, example: ecb, description: 'Release key (us_cpi, fomc, ecb, hicp_flash, boj, japan_cpi, china_cpi) or earnings' }
+              date: { type: string, format: date }
+              time: { type: string, example: '14:15', description: 'HH:MM in `timezone`; absent when the issuer fixes no time' }
+              timezone: { type: string, example: Europe/Berlin }
+              symbol: { type: string, description: Earnings only }
+              session: { type: string, enum: [before_open, during, after_close], description: Earnings only }
+              source: { type: string, enum: [calendar, earnings] }
+            required: [key, date, timezone, source]
       required: [schemaVersion, id, kind, revision, status, publishedAt, timezone, instruments, series, quality]
     MarketBriefEditionInstrument:
       type: object

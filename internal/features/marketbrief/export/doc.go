@@ -52,6 +52,74 @@ type Doc struct {
 	// "Written by claude-haiku-5-5 · generated in 41 s". Empty for an edition saved
 	// before its provenance was recorded.
 	Written []string
+	// Narrative is the structured, themed brief. Nil for a brief written
+	// before narratives (and for any export without one): the report then
+	// draws the lead story and the stories exactly as before.
+	Narrative *DocNarrative
+	// Catalysts are the scheduled events the next session may react to,
+	// soonest first as stored. Empty when the edition lists none.
+	Catalysts []DocCatalyst
+}
+
+// DocNarrative is the structured narrative of one brief. Regime, Read, Watch
+// and each item's Why are analysis, drawn under the analysis label.
+type DocNarrative struct {
+	Regime, Read string
+	Watch        []string
+	Items        []DocNarrativeItem
+}
+
+// DocNarrativeItem is one themed item. Category is the localized kicker, ""
+// when the item has none; Why is "" when the model gave no reason;
+// SourceHost is the cited page's host without "www.", "" when there is none.
+type DocNarrativeItem struct {
+	Category, Headline, Summary, Why string
+	Kind                             string
+	Tickers                          []string
+	SourceHost                       string
+}
+
+// DocCatalyst is one row of the catalysts table. Time is "14:15 CET" in the
+// release's own zone ("09:30 Beijing" for China, whose CST would read as US
+// Central), or "" when it fixes none; Note is the earnings session ("Before
+// the open") or the untimed copy, and "" for a timed release. Date is the
+// localized short date ("Mon 23 Nov", "seg., 23 nov."): the table's heading
+// shows it when every row shares one, and each row shows its own otherwise.
+type DocCatalyst struct{ Time, Title, Note, Date string }
+
+// CategoryLabel is the localized kicker for a narrative category key
+// ("equities", "rates_macro", "cross_asset" or "policy"); "" for any other.
+func CategoryLabel(lang, key string) string {
+	str := reportStringsFor(lang)
+	switch key {
+	case "equities":
+		return str.catEquities
+	case "rates_macro":
+		return str.catRatesMacro
+	case "cross_asset":
+		return str.catCrossAsset
+	case "policy":
+		return str.catPolicy
+	}
+	return ""
+}
+
+// SessionNote is the localized note for an earnings session ("before_open",
+// "during" or "after_close") and, for key "untimed", the copy for a release
+// with no fixed time; "" for anything else.
+func SessionNote(lang, key string) string {
+	str := reportStringsFor(lang)
+	switch key {
+	case "before_open":
+		return str.beforeOpen
+	case "during":
+		return str.during
+	case "after_close":
+		return str.afterClose
+	case "untimed":
+		return str.untimed
+	}
+	return ""
 }
 
 // Card is one instrument's scorecard.

@@ -30,13 +30,18 @@ type QuoteSource interface {
 // HoldingValuation is one symbol's position, after merging its rows. Every
 // amount except the InBase ones is in Currency, the holding's own currency.
 type HoldingValuation struct {
-	Symbol               string // normalized
-	Currency             string // ISO instrument currency, as shown on the wire
-	Shares               float64
-	CostBasis            float64  // Σ shares*buyPrice across merged rows
-	AverageBuyPrice      float64  // costBasis/shares
-	CurrentPrice         *float64 // live quote; nil when none
-	MarketValue          float64  // shares * (currentPrice ?? averageBuyPrice)
+	Symbol          string // normalized
+	Currency        string // ISO instrument currency, as shown on the wire
+	Shares          float64
+	CostBasis       float64 // Σ shares*buyPrice across merged rows
+	AverageBuyPrice float64 // costBasis/shares
+	// CurrentPrice is the live quote; converting, a holding with none takes
+	// its stored close here (HasLiveQuote false). Nil when neither.
+	CurrentPrice *float64
+	// MarketValue is shares * currentPrice. Not converting, a holding with no
+	// quote counts at cost (shares * averageBuyPrice); converting, it is left
+	// out of the valuation instead (see Valuation.Unpriced).
+	MarketValue          float64
 	UnrealizedPnl        float64
 	UnrealizedPnlPercent *float64
 	DayChange            *float64
@@ -45,14 +50,15 @@ type HoldingValuation struct {
 	// Rate is the conversion rate into the base; nil when missing, and when
 	// conversion is off.
 	Rate *float64
-	// MarketValueInBase and UnrealizedPnlInBase are in the base currency; nil
-	// when the rate is missing. With conversion off they equal the raw values,
+	// MarketValueInBase, UnrealizedPnlInBase and DayChangeInBase are in the
+	// base currency; nil when the rate is missing (DayChangeInBase also when
+	// there is no day change). With conversion off they equal the raw values,
 	// the way the totals have always summed them.
 	MarketValueInBase   *float64
 	UnrealizedPnlInBase *float64
+	DayChangeInBase     *float64
 
-	costInBase      float64
-	dayChangeInBase float64
+	costInBase float64
 }
 
 // Provenance says where converted amounts came from.
@@ -80,6 +86,11 @@ type Valuation struct {
 	// FxMissing lists the currencies with no rate, sorted and unique. Their
 	// holdings are left out of the totals.
 	FxMissing []string
+	// Unpriced lists the symbols (sorted, unique) left out because they had
+	// neither a live quote nor a usable stored close; converting only, nil
+	// otherwise and when every holding is priced. A left-out holding counts
+	// in no total and is not among Holdings.
+	Unpriced []string
 }
 
 // ValuationService is DefaultPortfolioValuationService: what holdings are
@@ -87,7 +98,19 @@ type Valuation struct {
 // provider failure degrades the price-dependent fields, it never fails.
 type ValuationService struct {
 	Quotes QuoteSource
+	// Closes prices a holding with no live quote while converting; nil finds
+	// no close, so every such holding is left out.
+	Closes CloseSource
 	Logger *slog.Logger
+}
+
+// CloseSource is where the converting valuation finds the stored close of a
+// holding with no live quote; SnapshotValuator satisfies it, so the live and
+// the snapshot valuation apply one rule.
+type CloseSource interface {
+	// LastCloses is the usable close per symbol on or before day; a symbol
+	// absent from the result has none.
+	LastCloses(ctx context.Context, symbols []string, day time.Time) (map[string]Price, error)
 }
 
 const quoteBatchLimit = 100
@@ -101,18 +124,37 @@ type position struct {
 }
 
 // Value values the given stock rows (already scoped by the caller) into base.
+// It is valueInto with base as both the fallback and the target.
 //
 // With rates not converting (the flag is off) amounts stay raw, exactly as
-// before: no listing guard, no minor-unit factor, no conversion; only the
-// labels are new. Converting, a holding is valued in its own currency (the
-// quote is dropped when it is for another listing, valuing it at cost), scaled
-// to ISO units and converted at asOf's rate; a missing rate leaves it out of
-// the totals. Only fx.ErrMissing is absorbed; other rate errors are returned.
+// before: no listing guard, no minor-unit factor, no conversion, and a holding
+// with no quote counts at cost (R25a); only the labels are new. Converting, a
+// holding is valued in its own currency at its live quote, else at its latest
+// stored close (Closes), else it is left out and listed in Unpriced; a quote
+// or close for another listing (a currency mismatch) or at price 0 counts as
+// none. Prices scale to ISO units and convert at asOf's rate; a missing rate
+// leaves the holding out of the totals. Only fx.ErrMissing is absorbed; other
+// rate errors are returned.
 func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock, cashBalance float64, base string, rates fx.Rates, asOf time.Time) (Valuation, error) {
+	return s.valueInto(ctx, stocks, cashBalance, base, base, rates, asOf)
+}
+
+// valueInto values stock rows held in a list whose base is fallback into the
+// target currency. fallback is the currency of a holding whose stored currency
+// and price currency are both unset or invalid, and the currency cashBalance
+// is in; target is what every amount converts into.
+func (s ValuationService) valueInto(ctx context.Context, stocks []portfoliodb.Stock, cashBalance float64, fallback, target string, rates fx.Rates, asOf time.Time) (Valuation, error) {
 	if rates == nil {
 		rates = fx.Passthrough{}
 	}
-	converting := fx.Converting(rates)
+	return s.valueWith(ctx, stocks, cashBalance, fallback, newRateBook(rates, target, asOf), asOf)
+}
+
+// valueWith is valueInto over a rate book the caller may share between
+// lists; the book's base is the target. Its Fx and FxMissing cover every
+// lookup the book has made so far.
+func (s ValuationService) valueWith(ctx context.Context, stocks []portfoliodb.Stock, cashBalance float64, fallback string, book *rateBook, asOf time.Time) (Valuation, error) {
+	converting := fx.Converting(book.rates)
 	positions := map[string]*position{}
 	var order []string
 	for i := range stocks {
@@ -153,29 +195,52 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 		}
 	}
 
-	book := newRateBook(rates, base, asOf)
+	var closes map[string]Price
+	if converting {
+		var err error
+		if closes, err = s.closesFor(ctx, order, positions, quotes, fallback, asOf); err != nil {
+			return Valuation{}, err
+		}
+	}
+
 	holdings := []HoldingValuation{}
+	var unpriced []string
 	for _, sym := range order {
 		p := positions[sym]
 		if p.shares <= 0 {
 			continue
 		}
 		q, hasQuote := quotes[sym]
+		if converting && q.CurrentPrice <= 0 {
+			hasQuote = false
+		}
 		quote := newPrice(q.CurrentPrice, q.Currency)
 		quoteCcy := ""
 		if hasQuote {
 			quoteCcy = quote.Currency
 		}
-		currency, mismatch := HoldingCurrency(p.currency, quoteCcy, base)
+		currency, mismatch := HoldingCurrency(p.currency, quoteCcy, fallback)
 		if !converting {
 			// Amounts stay in raw minor units, so the label stays the base.
 			if quote.Factor != 1 && hasQuote || storedCostFactor(p.currency) != 1 {
-				currency = base
+				currency = fallback
 			}
 			mismatch = false
 		}
 		if mismatch {
-			hasQuote = false // another listing's price; value at cost
+			hasQuote = false // another listing's price
+		}
+		var closed *Price // the stored close pricing a holding with no quote
+		if converting && !hasQuote {
+			if c, ok := closes[sym]; ok {
+				if ccy, mm := HoldingCurrency(p.currency, c.Currency, fallback); !mm {
+					currency, closed = ccy, &c
+				}
+			}
+			if closed == nil {
+				unpriced = append(unpriced, sym)
+				continue
+			}
 		}
 		cost, factor := p.rawCost, 1.0
 		if converting {
@@ -187,8 +252,13 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 		avg := cost / p.shares
 		price := avg
 		var current *float64
-		if hasQuote {
+		switch {
+		case hasQuote:
 			price = q.CurrentPrice * factor
+		case closed != nil:
+			price = closed.Value * closed.Factor
+		}
+		if hasQuote || closed != nil {
 			cp := price
 			current = &cp
 		}
@@ -233,7 +303,8 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 			h.MarketValueInBase, h.UnrealizedPnlInBase = &mvBase, &pnlBase
 			h.costInBase = cost * rate
 			if h.DayChange != nil {
-				h.dayChangeInBase = *h.DayChange * rate
+				dcBase := *h.DayChange * rate
+				h.DayChangeInBase = &dcBase
 			}
 		}
 		holdings = append(holdings, h)
@@ -246,7 +317,47 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 		return *a > *b
 	})
 
-	v := Valuation{Holdings: holdings, CashBalance: cashBalance, AsOf: asOf, BaseCurrency: base, FxMissing: book.fxMissing()}
+	if converting && fallback != book.base {
+		var err error
+		if cashBalance, err = convertCash(ctx, book, fallback, cashBalance); err != nil {
+			return Valuation{}, err
+		}
+	}
+	v := summed(holdings, cashBalance, asOf, book)
+	sort.Strings(unpriced)
+	v.Unpriced = unpriced
+	return v, nil
+}
+
+// closesFor is the stored close of each held symbol with no usable live
+// quote (none, price 0, or another listing's), from Closes on asOf's day.
+func (s ValuationService) closesFor(ctx context.Context, order []string, positions map[string]*position, quotes map[string]marketdata.QuoteResponse, fallback string, asOf time.Time) (map[string]Price, error) {
+	if s.Closes == nil {
+		return nil, nil
+	}
+	var need []string
+	for _, sym := range order {
+		p := positions[sym]
+		if p.shares <= 0 {
+			continue
+		}
+		if q, ok := quotes[sym]; ok && q.CurrentPrice > 0 {
+			if _, mismatch := HoldingCurrency(p.currency, newPrice(q.CurrentPrice, q.Currency).Currency, fallback); !mismatch {
+				continue
+			}
+		}
+		need = append(need, sym)
+	}
+	if len(need) == 0 {
+		return nil, nil
+	}
+	return s.Closes.LastCloses(ctx, need, StartOfDay(asOf))
+}
+
+// summed is the valuation's totals over its holdings (in the book's base) and
+// cash (already in it).
+func summed(holdings []HoldingValuation, cashBalance float64, asOf time.Time, book *rateBook) Valuation {
+	v := Valuation{Holdings: holdings, CashBalance: cashBalance, AsOf: asOf, BaseCurrency: book.base, FxMissing: book.fxMissing()}
 	for i := range holdings {
 		h := &holdings[i]
 		if h.MarketValueInBase != nil {
@@ -256,7 +367,9 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 			v.UnrealizedPnl += *h.UnrealizedPnlInBase
 		}
 		v.TotalCost += h.costInBase
-		v.DayChange += h.dayChangeInBase
+		if h.DayChangeInBase != nil {
+			v.DayChange += *h.DayChangeInBase
+		}
 	}
 	v.TotalValue = v.HoldingsMarketValue + math.Max(0, cashBalance)
 	if v.TotalCost > 0 {
@@ -268,7 +381,7 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 		v.DayChangePercent = &p
 	}
 	v.Fx = book.provenance()
-	return v, nil
+	return v
 }
 
 // round2 is `(value * 100).rounded() / 100` (half away from zero).

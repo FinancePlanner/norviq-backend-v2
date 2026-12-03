@@ -52,7 +52,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	q := dashboarddb.New(d.DB)
 	stats := f.Stats
 	if stats == nil {
-		stats = statistics.NewRepository(d.DB)
+		stats = statistics.NewRepository(d.DB, statistics.SharedCross(d))
 	}
 	insights := f.Insights
 	if insights == nil {
@@ -103,7 +103,7 @@ func (h *handlers) dashboard(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.svc.Dashboard(c.Request().Context(), s.UserID)
+	out, err := h.svc.DashboardFor(c.Request().Context(), s.UserID, c.Request().Header.Get("Accept-Language"))
 	if err != nil {
 		return err
 	}

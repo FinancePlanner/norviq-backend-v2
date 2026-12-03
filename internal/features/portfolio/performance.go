@@ -1,6 +1,7 @@
 package portfolio
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -100,6 +101,12 @@ type PerformancePoint struct {
 	Value     float64  `json:"value"`
 	CostBasis *float64 `json:"costBasis,omitempty"`
 	Source    *string  `json:"source,omitempty"`
+	// Converted is set only on the all-portfolios series while FX valuation
+	// is enabled: whether every row in Value was captured converted.
+	Converted *bool `json:"converted,omitempty"`
+	// FxMissing is set only there too: the currencies left out of this
+	// point's value for want of a rate, sorted; absent when none.
+	FxMissing []string `json:"fxMissing,omitempty"`
 }
 
 // PerformanceResponse is StockPlanShared.PortfolioPerformanceResponse.
@@ -109,6 +116,10 @@ type PerformanceResponse struct {
 	Range        *string            `json:"range,omitempty"`
 	AsOf         *string            `json:"asOf,omitempty"`
 	Changes      *PortfolioChanges  `json:"changes,omitempty"`
+	// FxMissing is set only on the all-portfolios series while FX valuation
+	// is enabled: the currencies with no rate anywhere in the history used
+	// (not only the returned points), sorted.
+	FxMissing []string `json:"fxMissing,omitempty"`
 }
 
 // PerformanceDays is PortfolioPerformanceBuilder.days(from:listIds:):
@@ -118,6 +129,38 @@ func PerformanceDays(snapshots []portfoliodb.PortfolioValueSnapshot, listIDs []u
 	if len(snapshots) == 0 {
 		return []PerformanceDay{}
 	}
+	out := []PerformanceDay{}
+	for _, d := range completeDays(snapshots, listIDs) {
+		present := d.rows
+		var total, cost float64
+		backfilled := false
+		for iR := range present {
+			r := &present[iR]
+			total += r.MarketValue + r.CashBalance
+		}
+		for iR := range present {
+			r := &present[iR]
+			cost += r.CostBasis
+			if r.Source == SourceBackfill {
+				backfilled = true
+			}
+		}
+		out = append(out, PerformanceDay{Date: d.day, TotalValue: round2(total), CostBasis: round2(cost), IsBackfilled: backfilled})
+	}
+	return out
+}
+
+// completeDay is one day PerformanceDays keeps, with the rows it sums (in
+// listIDs order).
+type completeDay struct {
+	day  time.Time
+	rows []portfoliodb.PortfolioValueSnapshot
+}
+
+// completeDays is PerformanceDays' day rule, shared with CrossSeries:
+// snapshots grouped per day, keeping a day only when every list in listIDs
+// that had started recording by then has a row for it.
+func completeDays(snapshots []portfoliodb.PortfolioValueSnapshot, listIDs []uuid.UUID) []completeDay {
 	sorted := append([]portfoliodb.PortfolioValueSnapshot(nil), snapshots...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].CapturedOn.Before(sorted[j].CapturedOn) })
 
@@ -160,7 +203,7 @@ func PerformanceDays(snapshots []portfoliodb.PortfolioValueSnapshot, listIDs []u
 	}
 	sort.Slice(days, func(i, j int) bool { return days[i].Before(days[j]) })
 
-	out := []PerformanceDay{}
+	var out []completeDay
 	for _, day := range days {
 		rows := byDay[day]
 		var present []portfoliodb.PortfolioValueSnapshot
@@ -179,20 +222,7 @@ func PerformanceDays(snapshots []portfoliodb.PortfolioValueSnapshot, listIDs []u
 		if !complete || len(present) == 0 {
 			continue
 		}
-		var total, cost float64
-		backfilled := false
-		for iR := range present {
-			r := &present[iR]
-			total += r.MarketValue + r.CashBalance
-		}
-		for iR := range present {
-			r := &present[iR]
-			cost += r.CostBasis
-			if r.Source == SourceBackfill {
-				backfilled = true
-			}
-		}
-		out = append(out, PerformanceDay{Date: day, TotalValue: round2(total), CostBasis: round2(cost), IsBackfilled: backfilled})
+		out = append(out, completeDay{day: day, rows: present})
 	}
 	return out
 }
@@ -302,6 +332,47 @@ func BuildPerformanceResponse(days []PerformanceDay, r PerformanceRange, baseCur
 	if n := len(days); n > 0 {
 		s := portfolios.FormatDateOnly(days[n-1].Date)
 		resp.AsOf = &s
+	}
+	return resp
+}
+
+// BuildCrossPerformanceResponse is BuildPerformanceResponse over a
+// CrossSeries, labeled with its display currency. Each point says whether it
+// was converted; FxMissing is the series' own, over the whole history used.
+// Changes come from the converted values, so they include FX moves, and one
+// is left out when its two ends differ in Converted or in the currencies they
+// left out (FxMissing).
+func BuildCrossPerformanceResponse(series Series, r PerformanceRange, display string, now time.Time) PerformanceResponse {
+	days := make([]PerformanceDay, len(series.Points))
+	byDate := make(map[string]SeriesPoint, len(series.Points))
+	for i, p := range series.Points {
+		days[i] = PerformanceDay{Date: p.Day, TotalValue: p.Value, CostBasis: p.CostBasis, IsBackfilled: p.Backfilled}
+		byDate[portfolios.FormatDateOnly(p.Day)] = p
+	}
+	resp := BuildPerformanceResponse(days, r, display, now)
+	for i := range resp.Points {
+		p := byDate[resp.Points[i].Date]
+		converted := p.Converted
+		resp.Points[i].Converted = &converted
+		resp.Points[i].FxMissing = p.FxMissing
+	}
+	resp.FxMissing = series.FxMissing
+	if c := resp.Changes; c != nil {
+		alike := func(ch *PortfolioChange) *PortfolioChange {
+			if ch == nil {
+				return nil
+			}
+			from, to := byDate[ch.FromDate], byDate[ch.ToDate]
+			// Equal sets leave the same currencies out of both totals.
+			if from.Converted != to.Converted || !slices.Equal(from.FxMissing, to.FxMissing) {
+				return nil
+			}
+			return ch
+		}
+		c.Day, c.Week, c.Month, c.YTD, c.SinceInception = alike(c.Day), alike(c.Week), alike(c.Month), alike(c.YTD), alike(c.SinceInception)
+		if c.Day == nil && c.Week == nil && c.Month == nil && c.YTD == nil && c.SinceInception == nil {
+			resp.Changes = nil
+		}
 	}
 	return resp
 }

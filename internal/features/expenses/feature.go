@@ -26,10 +26,21 @@ import (
 // other domains: StatisticsService.overviewStatistics (its generatedAt) and
 // ReportsController.resolvePortfolioStatistics (the importedStocks
 // statistics, falling back to live-priced holdings via
-// PortfolioSnapshotValuator). PortfolioStatistics is the encoded
-// ImportedStocksStatisticsDTO.
+// PortfolioSnapshotValuator).
 type OverviewSource interface {
-	PortfolioOverview(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID) (generatedAt string, portfolioStatistics json.RawMessage, err error)
+	PortfolioOverview(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID) (OverviewParts, error)
+}
+
+// OverviewParts is what an OverviewSource supplies. PortfolioStatistics is
+// the encoded ImportedStocksStatisticsDTO. While FX valuation is enabled
+// Currency, FxMissing and Unpriced label it, from the same statistics run;
+// all nil while it is disabled.
+type OverviewParts struct {
+	GeneratedAt         string
+	PortfolioStatistics json.RawMessage
+	Currency            *string
+	FxMissing           []string
+	Unpriced            []string
 }
 
 // Feature mounts the expenses, budget snapshot/item and reports routes.

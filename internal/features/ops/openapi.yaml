@@ -588,7 +588,8 @@ paths:
       tags: [Onboarding]
       summary: Record funnel position, finish the funnel, or dismiss the guided-start card
       description: >-
-        Only funnelStep, funnelCompleted (true only) and guidedStartDismissed are accepted.
+        Only funnelStep, funnelCompleted (true only), guidedStartDismissed and displayCurrency are accepted.
+        displayCurrency is an ECB-published currency or EUR; send null to clear it (see UserProfile).
         Guided-start progress is set by the server when the user performs the real action.
       security:
         - bearerAuth: []
@@ -1270,6 +1271,13 @@ paths:
       operationId: updateStock
       tags: [Stocks]
       summary: Update a stock holding
+      description: >-
+        An update that moves or renames a holding onto a symbol the target
+        portfolio already holds merges the two into one. When `currency` is omitted the merged holding keeps
+        the first stored currency, the target's before the moved holding's, and
+        two different stored currencies are a 400 with nothing changed. A
+        `currency` that is sent (null included) is stored on the merged
+        holding.
       security:
         - bearerAuth: []
       requestBody:
@@ -1285,6 +1293,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StockResponse'
+        '400':
+          description: >-
+            Invalid body or `currency`, or a merge of two holdings with
+            different stored currencies and no `currency` sent.
         '404':
           description: Not Found
         '401':
@@ -6475,6 +6487,53 @@ paths:
         '401':
           description: Unauthorized
 
+  /v1/net-worth:
+    get:
+      operationId: getNetWorth
+      tags: [Dashboard]
+      summary: Net worth across the user's actual portfolios
+      description: >-
+        Holdings plus cash across the user's actual portfolios, in their display
+        currency. `latest` and `components` come from one live valuation, the
+        same one the all-portfolios summary reads, so `latest.value` equals its
+        `totalValue` and the components sum to `latest.value` to the cent.
+        `history` is the stored daily series (the all-portfolios performance
+        points); today's live value is only in `latest`. An amount with no FX
+        rate is left out, never converted 1:1, and its currency is listed in
+        `fxMissing`; a holding with no price is left out and its symbol listed
+        in `unpriced`.
+        While FX valuation is disabled this route returns 404.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: range
+          in: query
+          required: false
+          description: >-
+            Window of `history`, back from today with its first day included
+            (1m = 30 days, 3m = 90, 6m = 182, 1y = 365; all = everything
+            stored). Case-insensitive. Absent, empty or blank is the default
+            (1y); any other value is a 400.
+          schema:
+            type: string
+            enum: ['1m', '3m', '6m', '1y', 'all']
+            default: '1y'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NetWorthResponse'
+        '400':
+          description: Unknown `range`.
+        '401':
+          description: Unauthorized
+        '403':
+          description: The token lacks the `portfolio:read` scope.
+        '404':
+          description: FX valuation is disabled.
+
   /v1/ai/assistant/conversations:
     get:
       operationId: listAIConversations
@@ -7799,6 +7858,64 @@ paths:
                 $ref: '#/components/schemas/PortfolioPerformanceResponse'
         '401':
           description: Unauthorized
+  /v1/portfolio/sector-exposure:
+    get:
+      operationId: portfolioSectorExposure
+      tags: [Portfolio]
+      summary: Holdings grouped by sector, with cash
+      description: >-
+        One position per symbol at its live price, grouped by the sector
+        inferred from the user's research notes (else a sector-ETF prefix).
+        With no portfolio identifier this covers all of the user's portfolios:
+        while FX valuation is enabled every amount is in the display currency
+        (`baseCurrency`) and a holding with no FX rate or no price is left out
+        and listed (`fxMissing`, `unpriced`);
+        while it is disabled amounts are summed in `USD`. A single portfolio
+        stays in that portfolio's base currency.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: portfolioId
+          in: query
+          required: false
+          description: Optional portfolio list identifier (`portfolioListId` is accepted as an alias). If omitted, covers all portfolio lists.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SectorExposureResponse'
+        '401':
+          description: Unauthorized
+  /v1/planning/prefill:
+    get:
+      operationId: planningPrefill
+      tags: [Planning]
+      summary: Planning inputs from the user's portfolios and latest budget
+      description: >-
+        While FX valuation is enabled `currency` is the display currency:
+        `portfolioValue` is the total across the user's actual portfolios
+        (holdings and cash) in it, and the budget amounts are converted into
+        it at the same day's rates (a budget currency with no rate leaves the
+        budget out: amounts absent and `hasBudget` false). While it is
+        disabled `currency` is the latest budget's currency (else `EUR`), the
+        budget amounts are as recorded, and `portfolioValue` is summed as the
+        all-portfolios summary sums it (in `USD`).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanningPrefill'
+        '401':
+          description: Unauthorized
   /v1/portfolio/lists:
     get:
       operationId: listPortfolioLists
@@ -8002,7 +8119,13 @@ paths:
       operationId: getPnl
       tags: [Portfolio]
       summary: Profit and loss by symbol
-      description: Per-symbol P&L computed server-side from holdings joined with cached live quotes. Price-dependent fields are omitted when no quote is available.
+      description: >-
+        Per-symbol P&L computed server-side from holdings joined with cached
+        live quotes. Price-dependent fields are omitted when no quote is
+        available. While FX valuation is enabled a holding with no live quote
+        is priced at its latest stored close (at most 31 days old), and one
+        with neither has no row (the summary lists its symbol in `unpriced`;
+        another holding of the same symbol may still have one).
       security:
         - bearerAuth: []
       parameters:
@@ -12860,6 +12983,27 @@ components:
           maxLength: 30
           pattern: '^[a-zA-Z0-9_]{4,30}$'
           example: long_term_investor
+        displayCurrency:
+          type: string
+          nullable: true
+          description: >-
+            The user's stored display-currency choice (an ECB-published reference-rate currency or
+            EUR, uppercase), null when unset. It round-trips: send the object back unchanged and nothing
+            changes. On update, omit to leave it unchanged, send null to clear it, send an unsupported
+            code for a 400. Setting it never fetches rates.
+          example: CHF
+        effectiveDisplayCurrency:
+          type: string
+          readOnly: true
+          description: >-
+            Response only. The currency totals are shown in: the stored choice, else the default
+            portfolio's base currency, else the Accept-Language region's currency, else EUR.
+          example: EUR
+        displayCurrencySource:
+          type: string
+          enum: [user, portfolio, locale, default]
+          readOnly: true
+          description: Response only. Where effectiveDisplayCurrency came from.
       required: [id, email]
     GetUserProfileRequest:
       type: object
@@ -13842,6 +13986,7 @@ components:
         funnelStep: { type: string, enum: [questionnaire, paywall, welcome, import, budget, done] }
         funnelCompleted: { type: boolean, enum: [true] }
         guidedStartDismissed: { type: boolean }
+        displayCurrency: { type: string, nullable: true, description: ECB-published currency or EUR; null clears it }
 
     BudgetPlanItemRequest:
       type: object
@@ -14662,6 +14807,29 @@ components:
           format: date-time
         portfolioStatistics:
           $ref: '#/components/schemas/ImportedStocksStatisticsDTO'
+        currency:
+          type: string
+          description: >-
+            The display currency `portfolioStatistics` is in. Present only
+            while FX valuation is enabled; absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency (sorted,
+            unique); their holdings are left out of `portfolioStatistics`.
+            Present only while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of `portfolioStatistics` because it
+            has neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
         monthlySummaries:
           type: array
           items:
@@ -14805,6 +14973,10 @@ components:
         portfolioListId:
           type: string
           format: uuid
+        currency:
+          type: string
+          nullable: true
+          description: Optional currency of a manually entered holding (an ISO 4217 code in uppercase, or a minor-unit code such as GBp). Omitted on update keeps the stored value; null clears it.
       required: [symbol, shares, buyPrice, buyDate, category]
     SellStockRequest:
       type: object
@@ -14846,6 +15018,10 @@ components:
         createdAt:
           type: string
           format: date-time
+        currency:
+          type: string
+          nullable: true
+          description: Currency the holding is priced in, as entered by the user; null when unset.
       required: [id, symbol, shares, buyPrice, buyDate, category, createdAt]
     StockListItem:
       type: object
@@ -14874,6 +15050,10 @@ components:
         createdAt:
           type: string
           format: date-time
+        currency:
+          type: string
+          nullable: true
+          description: Currency the holding is priced in, as entered by the user; null when unset.
       required: [id, symbol, shares, buyPrice, buyDate, category, createdAt]
     StockInsightsResponse:
       type: object
@@ -16845,7 +17025,7 @@ components:
           format: double
     WhyMovedResponse:
       type: object
-      required: [asOf, movers, context]
+      required: [asOf, movers, context, currency]
       properties:
         asOf:
           type: string
@@ -16865,6 +17045,13 @@ components:
           $ref: '#/components/schemas/WhyMovedAISummary'
         sentimentSource:
           $ref: '#/components/schemas/WhyMovedSentimentSource'
+        currency:
+          type: string
+          nullable: true
+          description: >-
+            The display currency `portfolioChangeValue` and the movers'
+            contributions are in. Always present: null while FX valuation is
+            disabled.
     WhyMovedSentimentSource:
       type: object
       required: [postsAnalyzed, symbolsCovered, windowDays]
@@ -17955,6 +18142,109 @@ components:
           type: boolean
           description: True when at least one amount was converted from another currency.
       required: [source, asOf, converted]
+    NetWorthResponse:
+      type: object
+      properties:
+        currency:
+          type: string
+          description: The display currency every amount is in.
+        fx:
+          $ref: '#/components/schemas/FxProvenance'
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency today (sorted,
+            unique); their holdings or cash are left out of `latest` and
+            `components`. Omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of `latest` and `components` because
+            it has neither a live quote nor a usable stored close (sorted,
+            unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Omitted when empty.
+        historyFxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate on some day of the `history` window
+            (sorted, unique), days dropped because every amount was left out
+            included. Omitted when empty.
+        displayCurrencySource:
+          type: string
+          enum: [user, portfolio, locale, default]
+          description: >-
+            Where the display currency came from: the user's setting, the
+            default actual portfolio's base currency, the request's
+            Accept-Language region, or the default (EUR).
+        latest:
+          type: object
+          properties:
+            value:
+              type: number
+              format: double
+              description: Holdings plus cash today, in the display currency.
+            asOf:
+              type: string
+              format: date
+          required: [value, asOf]
+        history:
+          type: array
+          description: One point per stored day in the window, oldest first; never null.
+          items:
+            $ref: '#/components/schemas/NetWorthPoint'
+        components:
+          type: array
+          description: >-
+            `investments` then `cash`, each rounded to the cent; they sum to
+            `latest.value` to the cent.
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [investments, cash]
+              value:
+                type: number
+                format: double
+              currency:
+                type: string
+            required: [kind, value, currency]
+      required: [currency, fx, displayCurrencySource, latest, history, components]
+    NetWorthPoint:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+        value:
+          type: number
+          format: double
+          description: >-
+            The day's holdings plus cash, each stored row converted at that
+            day's rate into the display currency.
+        converted:
+          type: boolean
+          description: >-
+            False when any row of the day was captured while FX valuation was
+            disabled: the value is then a raw sum across currencies, not a
+            converted total, and should not be compared with converted points.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies left out of this point's value for want of a rate
+            (sorted); omitted when none, so a point listing any is a partial
+            total.
+      required: [date, value, converted]
     PortfolioSummaryResponse:
       type: object
       properties:
@@ -17993,9 +18283,31 @@ components:
             Currencies with no FX rate (sorted, unique). Their holdings and
             realized sales are left out of the base-currency totals; a missing
             rate is never treated as 1:1. Omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of every total (value, cost,
+            unrealized P&L, day change) and of `allocation` because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            While FX valuation is enabled a holding with no live quote is valued
+            at its latest stored close, at most 31 days old and in its own
+            currency, and otherwise its symbol is listed here. Omitted when
+            empty, and always omitted while FX valuation is disabled (a holding
+            with no quote then counts at its buy price, as before).
       description: >-
         totalValue, totalCost, unrealizedPnl, realizedPnl and cashBalance are in
-        `baseCurrency`, summed over the holdings that have an FX rate.
+        `baseCurrency`, summed over the holdings that have an FX rate. For one
+        portfolio, `baseCurrency` is that portfolio's base currency. Across all
+        portfolios (no portfolio filter) it is the user's display currency while
+        FX valuation is enabled: each holding converts once into it, each
+        portfolio's cash converts from that portfolio's base, and totalValue is
+        the sum of the investments and cash amounts, each rounded to the cent
+        (cash floored at zero). While FX valuation is disabled the
+        all-portfolios `baseCurrency` stays `USD` and the amounts are raw sums.
       required: [baseCurrency, totalValue, totalCost, unrealizedPnl, realizedPnl, cashBalance, allocation, fx]
     PerformancePoint:
       type: object
@@ -18017,6 +18329,24 @@ components:
             How the point was arrived at. `live` was observed on the day it is
             dated; `backfill` was reconstructed afterwards from historical
             prices and is approximate.
+        converted:
+          type: boolean
+          description: >-
+            Present only on the all-portfolios series while FX valuation is
+            enabled. True when every portfolio's row in this point was recorded
+            with currency conversion; false when any was recorded without it
+            (holdings in other currencies were added to that portfolio's amount
+            unconverted). Points with different values here do not compare.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Present only on the all-portfolios series while FX valuation is
+            enabled, and only when non-empty. Currencies (sorted, unique) left
+            out of this point's value and cost basis for want of an FX rate:
+            portfolios that could not be converted that day, and holdings left
+            out when the day was recorded. The point is a partial total.
       required: [date, value]
     DividendProjectedItem:
       type: object
@@ -18096,6 +18426,12 @@ components:
       properties:
         baseCurrency:
           type: string
+          description: >-
+            Currency of every amount. For one portfolio it is that portfolio's
+            base currency. For all portfolios it is the user's display
+            currency while FX valuation is enabled (each day converted at that
+            day's ECB rate, so changes include currency moves), and USD while
+            it is disabled.
         points:
           type: array
           items:
@@ -18109,7 +18445,28 @@ components:
           format: date
           description: Date of the most recent recorded point.
         changes:
-          $ref: '#/components/schemas/PortfolioChanges'
+          allOf:
+            - $ref: '#/components/schemas/PortfolioChanges'
+          description: >-
+            Computed over the full recorded history. On the all-portfolios
+            series while FX valuation is enabled, a change is omitted when its
+            two end points differ in `converted` or in the currencies they
+            left out (their `fxMissing`); ends that leave out the same
+            currencies compare and keep the change.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Present only on the all-portfolios series while FX valuation is
+            enabled, and only when non-empty. Currencies (sorted, unique) with
+            no FX rate on some day anywhere in the history used, including
+            days outside the returned range and days with no point; the
+            portfolios (or, when the day was recorded, holdings) concerned are
+            left out of that day's value and cost basis, never converted 1:1,
+            and a day on which every portfolio is left out has no point. When
+            the display currency itself has no rate on a day, it is the
+            display currency that is listed.
       required: [baseCurrency, points]
     TransactionResponse:
       type: object
@@ -18228,18 +18585,27 @@ components:
         currentPrice:
           type: number
           format: double
-          description: Last quote price. Omitted when no quote is available.
+          description: >-
+            Last quote price. Omitted when no quote is available. While FX
+            valuation is enabled, the latest stored close for a holding with no
+            live quote.
         marketValue:
           type: number
           format: double
-          description: shares x currentPrice; falls back to cost basis when no quote is available.
+          description: >-
+            shares x currentPrice; falls back to cost basis when no quote is
+            available while FX valuation is disabled (enabled, an unpriced
+            holding has no row).
         unrealizedPnlPercent:
           type: number
           format: double
         dayChange:
           type: number
           format: double
-          description: Position day change (quote day change x shares). Omitted when no quote is available.
+          description: >-
+            Position day change (quote day change x shares). Omitted when no
+            live quote is available, including for a holding priced at a
+            stored close.
         dayChangePercent:
           type: number
           format: double
@@ -18253,6 +18619,10 @@ components:
       properties:
         baseCurrency:
           type: string
+          description: >-
+            The portfolio's base currency. Across all portfolios (no portfolio
+            filter) it is the user's display currency while FX valuation is
+            enabled, and `USD` while it is disabled.
         items:
           type: array
           items:
@@ -18261,71 +18631,227 @@ components:
     DashboardResponse:
       type: object
       properties:
-        generatedAt:
+        totalValue:
+          type: number
+          format: double
+          description: >-
+            Market value of the user's holdings (cash not included). While FX
+            valuation is enabled it covers the actual, non-archived portfolios
+            in the display currency and equals the net-worth `investments`
+            component.
+        dailyChange:
+          type: number
+          format: double
+        dailyChangePercent:
+          type: number
+          format: double
+        topPerformers:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardPerformer'
+        bottomPerformers:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardPerformer'
+        sectorAllocation:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardAllocation'
+        currency:
           type: string
-        portfolio:
-          $ref: '#/components/schemas/DashboardPortfolioSummary'
-        topHoldings:
+          nullable: true
+          description: >-
+            The display currency every amount is in (totals across the user's
+            actual portfolios). Always present: null while FX valuation is
+            disabled.
+        fx:
+          allOf:
+            - $ref: '#/components/schemas/FxProvenance'
+          description: >-
+            Conversion provenance. Present only while FX valuation is enabled;
+            absent while it is disabled.
+        fxMissing:
           type: array
           items:
-            $ref: '#/components/schemas/DashboardHolding'
-        recentNews:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency (sorted,
+            unique); their holdings are left out of every amount. Present only
+            while FX valuation is enabled, and omitted when empty.
+        unpriced:
           type: array
           items:
-            $ref: '#/components/schemas/DashboardNewsItem'
-      required: [generatedAt, portfolio, topHoldings, recentNews]
-    DashboardPortfolioSummary:
-      type: object
-      properties:
-        totalPositions:
-          type: integer
-          format: int32
-        totalCostBasis:
-          type: number
-          format: double
-        totalMarketValue:
-          type: number
-          format: double
-        totalUnrealizedPnl:
-          type: number
-          format: double
-        watchlistCount:
-          type: integer
-          format: int32
-        researchCount:
-          type: integer
-          format: int32
-        targetsCount:
-          type: integer
-          format: int32
-      required: [totalPositions, totalCostBasis, totalMarketValue, totalUnrealizedPnl, watchlistCount, researchCount, targetsCount]
-    DashboardHolding:
+            type: string
+          description: >-
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
+        displayCurrencySource:
+          type: string
+          nullable: true
+          enum: [user, portfolio, locale, default, null]
+          description: >-
+            Where the display currency came from: the user's setting, the
+            default actual portfolio's base currency, the request's
+            Accept-Language region, or the default (EUR). Always present: null
+            while FX valuation is disabled.
+      required: [totalValue, dailyChange, dailyChangePercent, topPerformers, bottomPerformers, sectorAllocation, currency, displayCurrencySource]
+    DashboardPerformer:
       type: object
       properties:
         symbol:
           type: string
-        marketValue:
+        change:
+          type: number
+          format: double
+        changePercent:
+          type: number
+          format: double
+      required: [symbol, change, changePercent]
+    DashboardAllocation:
+      type: object
+      properties:
+        sector:
+          type: string
+        value:
+          type: number
+          format: double
+        percent:
+          type: number
+          format: double
+      required: [sector, value, percent]
+    SectorExposureResponse:
+      type: object
+      properties:
+        baseCurrency:
+          type: string
+          description: >-
+            The currency every amount is in: for a single portfolio its base
+            currency; across all portfolios the display currency while FX
+            valuation is enabled, and `USD` while it is disabled.
+        totalValue:
+          type: number
+          format: double
+          description: Holdings plus cash.
+        investedValue:
+          type: number
+          format: double
+        cashBalance:
+          type: number
+          format: double
+        benchmarkName:
+          type: string
+        benchmarkAsOf:
+          type: string
+          format: date
+        sectors:
+          type: array
+          items:
+            $ref: '#/components/schemas/SectorExposureItem'
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into `baseCurrency` (sorted, unique);
+            their holdings or cash are left out of every amount. Present only
+            while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
+      required: [baseCurrency, totalValue, investedValue, cashBalance, benchmarkName, benchmarkAsOf, sectors]
+    SectorExposureItem:
+      type: object
+      properties:
+        sector:
+          type: string
+        value:
           type: number
           format: double
         weightPercent:
           type: number
           format: double
-      required: [symbol, marketValue, weightPercent]
-    DashboardNewsItem:
+        benchmarkWeightPercent:
+          type: number
+          format: double
+        overweightPercent:
+          type: number
+          format: double
+        holdings:
+          type: array
+          items:
+            $ref: '#/components/schemas/SectorExposureHolding'
+      required: [sector, value, weightPercent, holdings]
+    SectorExposureHolding:
       type: object
       properties:
-        id:
-          type: string
-          format: uuid
         symbol:
           type: string
-        headline:
+        value:
+          type: number
+          format: double
+        weightPercent:
+          type: number
+          format: double
+      required: [symbol, value, weightPercent]
+    PlanningPrefill:
+      type: object
+      properties:
+        currency:
           type: string
-        source:
-          type: string
-        publishedAt:
-          type: string
-      required: [id, symbol, headline, publishedAt]
+          description: >-
+            The currency `portfolioValue` and the budget amounts are reported
+            in: the display currency while FX valuation is enabled.
+        portfolioValue:
+          type: number
+          format: double
+        monthlyCostOfLife:
+          type: number
+          format: double
+        monthlyByPillar:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        monthlyHousing:
+          type: number
+          format: double
+        suggestedRetirementAge:
+          type: integer
+        hasBudget:
+          type: boolean
+        hasPortfolio:
+          type: boolean
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into `currency` (sorted, unique); their
+            holdings or cash are left out of `portfolioValue`, which is then a
+            partial value. It does not cover the budget amounts (see the
+            route). Present only while FX valuation is enabled, and omitted when
+            empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of `portfolioValue` because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
+      required: [currency, portfolioValue, monthlyByPillar, hasBudget, hasPortfolio]
 
     DashboardInsightsResponse:
       type: object
@@ -19697,9 +20223,44 @@ components:
           $ref: '#/components/schemas/LooklistStatisticsDTO'
         market:
           $ref: '#/components/schemas/MarketStatisticsDTO'
+        currency:
+          type: string
+          description: >-
+            The display currency every amount is in. Present only while FX
+            valuation is enabled; absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency (sorted,
+            unique); their holdings are left out of every amount. Present only
+            while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
       required: [generatedAt, importedStocks, watchlist, looklist, market]
     ImportedStocksStatisticsDTO:
       type: object
+      description: >-
+        While FX valuation is disabled the holdings are every stock row of the
+        user and the amounts are native prices summed as they are. While it is
+        enabled they come from the same cross-portfolio valuation as the
+        all-portfolios summary: only actual, unarchived portfolios count, every
+        amount (market values, cost, P&L, sector and stock allocation values,
+        calendar P&L) is in the user's display currency, a holding with no FX
+        rate into it or with neither a live quote nor a stored close is left
+        out, and the daily change percent is the live quote's. Percentages
+        keep their meaning. On /v1/statistics/* and /v1/reports/overview the
+        enclosing object's `currency` names the display currency while FX
+        valuation is enabled.
       properties:
         totalPositions:
           type: integer
@@ -19802,6 +20363,36 @@ components:
       properties:
         baseCurrency:
           type: string
+          description: >-
+            The currency of every amount. While FX valuation is disabled it is
+            `USD` and the amounts are native prices of every stock row summed
+            as they are; while it is enabled it is the user's display currency,
+            and the holdings are the all-portfolios valuation's (actual,
+            unarchived portfolios; a holding with no FX rate or no price left
+            out).
+        currency:
+          type: string
+          description: >-
+            The display currency every amount is in (equal to `baseCurrency`). Present only while FX
+            valuation is enabled; absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Currencies with no FX rate into the display currency (sorted,
+            unique); their holdings are left out of every amount. Present only
+            while FX valuation is enabled, and omitted when empty.
+        unpriced:
+          type: array
+          items:
+            type: string
+          description: >-
+            Symbols with a holding left out of every amount because it has
+            neither a live quote nor a usable stored close (sorted, unique).
+            A listed symbol is missing for at least one holding; another
+            holding of the same symbol may still be counted.
+            Present only while FX valuation is enabled, and omitted when empty.
         totalMarketValue:
           type: number
           format: double

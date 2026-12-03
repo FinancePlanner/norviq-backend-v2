@@ -178,6 +178,23 @@ func (q *Queries) SetUserAIConsent(ctx context.Context, arg SetUserAIConsentPara
 	return err
 }
 
+const setUserDisplayCurrency = `-- name: SetUserDisplayCurrency :exec
+UPDATE users SET display_currency = $2, updated_at = $3 WHERE id = $1
+`
+
+type SetUserDisplayCurrencyParams struct {
+	ID              uuid.UUID
+	DisplayCurrency *string
+	UpdatedAt       *time.Time
+}
+
+// Writes only this column; it never triggers an ECB fetch (the daily job
+// picks the code up through CurrenciesInUse).
+func (q *Queries) SetUserDisplayCurrency(ctx context.Context, arg SetUserDisplayCurrencyParams) error {
+	_, err := q.db.Exec(ctx, setUserDisplayCurrency, arg.ID, arg.DisplayCurrency, arg.UpdatedAt)
+	return err
+}
+
 const setUserEmail = `-- name: SetUserEmail :exec
 UPDATE users SET email = $2, email_verified_at = $3, updated_at = $4 WHERE id = $1
 `
@@ -321,7 +338,7 @@ func (q *Queries) SetUserUsername(ctx context.Context, arg SetUserUsernameParams
 }
 
 const userByEmail = `-- name: UserByEmail :one
-SELECT id, email, password_hash, created_at, updated_at, failed_login_attempts, lockout_until, is_verified, username, date_of_birth, bio, avatar_url, banner_avatar_url, household_partner_display_name, household_default_user_share_percent, date_of_birth_encrypted, bio_encrypted, household_partner_display_name_encrypted, trial_started_at, trial_days, trial_tier, trial_warning_sent_at, had_trial, dca_symbol, email_verified_at, password_set_at, sessions_valid_after, ai_data_consent_at FROM users WHERE email = $1 LIMIT 1
+SELECT id, email, password_hash, created_at, updated_at, failed_login_attempts, lockout_until, is_verified, username, date_of_birth, bio, avatar_url, banner_avatar_url, household_partner_display_name, household_default_user_share_percent, date_of_birth_encrypted, bio_encrypted, household_partner_display_name_encrypted, trial_started_at, trial_days, trial_tier, trial_warning_sent_at, had_trial, dca_symbol, email_verified_at, password_set_at, sessions_valid_after, ai_data_consent_at, display_currency FROM users WHERE email = $1 LIMIT 1
 `
 
 func (q *Queries) UserByEmail(ctx context.Context, email string) (User, error) {
@@ -356,13 +373,14 @@ func (q *Queries) UserByEmail(ctx context.Context, email string) (User, error) {
 		&i.PasswordSetAt,
 		&i.SessionsValidAfter,
 		&i.AiDataConsentAt,
+		&i.DisplayCurrency,
 	)
 	return i, err
 }
 
 const userByID = `-- name: UserByID :one
 
-SELECT id, email, password_hash, created_at, updated_at, failed_login_attempts, lockout_until, is_verified, username, date_of_birth, bio, avatar_url, banner_avatar_url, household_partner_display_name, household_default_user_share_percent, date_of_birth_encrypted, bio_encrypted, household_partner_display_name_encrypted, trial_started_at, trial_days, trial_tier, trial_warning_sent_at, had_trial, dca_symbol, email_verified_at, password_set_at, sessions_valid_after, ai_data_consent_at FROM users WHERE id = $1
+SELECT id, email, password_hash, created_at, updated_at, failed_login_attempts, lockout_until, is_verified, username, date_of_birth, bio, avatar_url, banner_avatar_url, household_partner_display_name, household_default_user_share_percent, date_of_birth_encrypted, bio_encrypted, household_partner_display_name_encrypted, trial_started_at, trial_days, trial_tier, trial_warning_sent_at, had_trial, dca_symbol, email_verified_at, password_set_at, sessions_valid_after, ai_data_consent_at, display_currency FROM users WHERE id = $1
 `
 
 // The users table as every domain sees it (internal/platform/users).
@@ -401,12 +419,13 @@ func (q *Queries) UserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.PasswordSetAt,
 		&i.SessionsValidAfter,
 		&i.AiDataConsentAt,
+		&i.DisplayCurrency,
 	)
 	return i, err
 }
 
 const userByUsername = `-- name: UserByUsername :one
-SELECT id, email, password_hash, created_at, updated_at, failed_login_attempts, lockout_until, is_verified, username, date_of_birth, bio, avatar_url, banner_avatar_url, household_partner_display_name, household_default_user_share_percent, date_of_birth_encrypted, bio_encrypted, household_partner_display_name_encrypted, trial_started_at, trial_days, trial_tier, trial_warning_sent_at, had_trial, dca_symbol, email_verified_at, password_set_at, sessions_valid_after, ai_data_consent_at FROM users WHERE username = $1 LIMIT 1
+SELECT id, email, password_hash, created_at, updated_at, failed_login_attempts, lockout_until, is_verified, username, date_of_birth, bio, avatar_url, banner_avatar_url, household_partner_display_name, household_default_user_share_percent, date_of_birth_encrypted, bio_encrypted, household_partner_display_name_encrypted, trial_started_at, trial_days, trial_tier, trial_warning_sent_at, had_trial, dca_symbol, email_verified_at, password_set_at, sessions_valid_after, ai_data_consent_at, display_currency FROM users WHERE username = $1 LIMIT 1
 `
 
 func (q *Queries) UserByUsername(ctx context.Context, username *string) (User, error) {
@@ -441,6 +460,19 @@ func (q *Queries) UserByUsername(ctx context.Context, username *string) (User, e
 		&i.PasswordSetAt,
 		&i.SessionsValidAfter,
 		&i.AiDataConsentAt,
+		&i.DisplayCurrency,
 	)
 	return i, err
+}
+
+const userDisplayCurrency = `-- name: UserDisplayCurrency :one
+SELECT display_currency FROM users WHERE id = $1
+`
+
+// NULL (or no row) means the user has not chosen one.
+func (q *Queries) UserDisplayCurrency(ctx context.Context, id uuid.UUID) (*string, error) {
+	row := q.db.QueryRow(ctx, userDisplayCurrency, id)
+	var display_currency *string
+	err := row.Scan(&display_currency)
+	return display_currency, err
 }

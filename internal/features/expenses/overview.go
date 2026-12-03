@@ -2,7 +2,6 @@ package expenses
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"sort"
 	"strings"
@@ -23,10 +22,13 @@ import (
 type StatisticsOverview struct {
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Cross is the cross-portfolio valuation the statistics overview reads
+	// while FX valuation is enabled.
+	Cross statistics.CrossValuer
 }
 
 // PortfolioOverview implements OverviewSource.
-func (o StatisticsOverview) PortfolioOverview(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID) (string, json.RawMessage, error) {
+func (o StatisticsOverview) PortfolioOverview(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID) (OverviewParts, error) {
 	now := o.Now
 	if now == nil {
 		now = time.Now
@@ -34,27 +36,33 @@ func (o StatisticsOverview) PortfolioOverview(ctx context.Context, db expensesdb
 	// StatisticsQueryInput(period: nil, top: nil, benchmark: nil, asOf: nil).
 	opts, err := statistics.BuildOptions(statistics.QueryInput{}, now())
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
-	vm, err := statistics.NewRepository(db).WithClock(now).Overview(ctx, userID, opts)
+	vm, err := statistics.NewRepository(db, o.Cross).WithClock(now).Overview(ctx, userID, opts)
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
 	dto := vm.DTO()
 	resolved, err := resolvePortfolioStatistics(ctx, db, dto.ImportedStocks, userID, now())
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
 	raw, err := apijson.Marshal(resolved)
 	if err != nil {
-		return "", nil, err
+		return OverviewParts{}, err
 	}
-	return dto.GeneratedAt, raw, nil
+	return OverviewParts{
+		GeneratedAt: dto.GeneratedAt, PortfolioStatistics: raw,
+		Currency: dto.Currency, FxMissing: dto.FxMissing, Unpriced: dto.Unpriced,
+	}, nil
 }
 
 // resolvePortfolioStatistics is ReportsController.resolvePortfolioStatistics.
+// While FX valuation is enabled the statistics are the cross-portfolio run's,
+// in the display currency, and kept as they are: the fallback would price
+// every stock row (what-if and archived lists included) natively.
 func resolvePortfolioStatistics(ctx context.Context, db expensesdb.DBTX, preferred statistics.ImportedStocksStatisticsDTO, userID uuid.UUID, now time.Time) (statistics.ImportedStocksStatisticsDTO, error) {
-	if preferred.TotalPositions > 0 || preferred.TotalMarketValue > 0 {
+	if portfolio.FxValuationEnabled() || preferred.TotalPositions > 0 || preferred.TotalMarketValue > 0 {
 		return preferred, nil
 	}
 	stocks, err := expensesdb.New(db).OverviewStocks(ctx, userID)

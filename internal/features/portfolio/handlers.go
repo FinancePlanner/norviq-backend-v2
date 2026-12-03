@@ -6,12 +6,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/portfoliocoredb"
@@ -40,6 +42,25 @@ func (h *handlers) resolveFilter(c *echo.Context, userID uuid.UUID) (ResolvedFil
 	return h.filters.Resolve(c.Request().Context(), h.d.DB, requested, userID, false)
 }
 
+// loadValuation is the filter's live valuation. While FX valuation is enabled
+// the all-portfolios filter reads the cross-portfolio run, in the display
+// currency, and takes that currency as its base (so realized P&L converts into
+// it too); cross reports that it did. Otherwise it is the filter's own
+// valuation, as before.
+func (h *handlers) loadValuation(c *echo.Context, filter *ResolvedFilter, rates fx.Rates) (v Valuation, cross bool, err error) {
+	ctx := c.Request().Context()
+	if filter.PortfolioID == nil && FxValuationEnabled() {
+		cv, err := h.valuation.ValueAcross(ctx, h.d.DB, filter.DataOwnerUserID, c.Request().Header.Get("Accept-Language"), rates, portfolios.Now())
+		if err != nil {
+			return Valuation{}, false, err
+		}
+		filter.BaseCurrency = cv.BaseCurrency
+		return cv.Valuation, true, nil
+	}
+	v, err = filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	return v, false, err
+}
+
 // MARK: - DTOs (StockPlanShared.PortfolioDTOs)
 
 type allocationItem struct {
@@ -66,6 +87,9 @@ type summaryResponse struct {
 	AsOf                 *string          `json:"asOf,omitempty"`
 	Fx                   Provenance       `json:"fx"`
 	FxMissing            []string         `json:"fxMissing,omitempty"`
+	// Unpriced is the holdings left out for want of a quote or stored close
+	// (FX valuation enabled only); omitted when empty.
+	Unpriced []string `json:"unpriced,omitempty"`
 }
 
 type dividendProjectedItem struct {
@@ -110,6 +134,10 @@ type sectorExposureResponse struct {
 	BenchmarkName string       `json:"benchmarkName"`
 	BenchmarkAsOf string       `json:"benchmarkAsOf"`
 	Sectors       []sectorItem `json:"sectors"`
+	// FxMissing and Unpriced are the holdings left out, as on summaryResponse
+	// (FX valuation enabled only); each omitted when empty.
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 type lotResponse struct {
@@ -226,10 +254,11 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 	}
 	// Vapor valued each stock row at cost (shares × buy price) and did not
 	// merge rows of the same symbol. v2 uses the portfolio valuation the
-	// summary uses: one position per symbol at its live price (cost when
-	// unpriced), in the base currency.
+	// summary uses: one position per symbol at its live price (unpriced: at
+	// cost while FX valuation is off; at the stored close, else left out,
+	// while it is on), in the base currency.
 	rates := RatesFor(h.d.DB)
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	v, cross, err := h.loadValuation(c, &filter, rates)
 	if err != nil {
 		return err
 	}
@@ -275,6 +304,10 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 		invested += sectorValues[sector]
 	}
 	total := invested + math.Max(0, cash)
+	if cross {
+		// The run's own amounts, so investedValue + cashBalance = totalValue.
+		invested, total = v.HoldingsMarketValue, v.TotalValue
+	}
 
 	sectors := make([]sectorItem, 0, len(sectorOrder))
 	for _, sector := range sectorOrder {
@@ -301,6 +334,8 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 		BenchmarkName: "S&P 500",
 		BenchmarkAsOf: portfolios.FormatDateOnly(portfolios.Now()),
 		Sectors:       sectors,
+		FxMissing:     v.FxMissing,
+		Unpriced:      v.Unpriced,
 	})
 }
 
@@ -373,7 +408,7 @@ func (h *handlers) summary(c *echo.Context) error {
 		return err
 	}
 	rates := RatesFor(h.d.DB)
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	v, _, err := h.loadValuation(c, &filter, rates)
 	if err != nil {
 		return err
 	}
@@ -408,6 +443,7 @@ func (h *handlers) summary(c *echo.Context) error {
 		AsOf:                 ptr(portfolios.FormatDateOnly(v.AsOf)),
 		Fx:                   mergeProvenance(v.Fx, realized.Fx),
 		FxMissing:            unionSorted(v.FxMissing, realized.FxMissing),
+		Unpriced:             v.Unpriced,
 	})
 }
 
@@ -465,12 +501,32 @@ func (h *handlers) performance(c *echo.Context) error {
 		return err
 	}
 	rng := ParsePerformanceRange(httpx.QueryString(c, "range"))
+	if filter.PortfolioID == nil && FxValuationEnabled() {
+		return h.crossPerformance(c, filter.DataOwnerUserID, rng)
+	}
 	snapshots, err := portfoliodb.New(h.d.DB).SnapshotsForUserLists(ctx, portfoliodb.SnapshotsForUserListsParams{UserID: filter.DataOwnerUserID, ListIds: filter.PortfolioIDs})
 	if err != nil {
 		return err
 	}
 	days := PerformanceDays(snapshots, filter.PortfolioIDs)
 	return httpx.OK(c, BuildPerformanceResponse(days, rng, filter.BaseCurrency, portfolios.Now()))
+}
+
+// crossPerformance is the all-portfolios series while FX valuation is
+// enabled: in the display currency, each day converted at its own rate. The
+// whole history is read, as changes need it.
+func (h *handlers) crossPerformance(c *echo.Context, userID uuid.UUID, rng PerformanceRange) error {
+	ctx := c.Request().Context()
+	display, _, err := ResolveDisplayCurrency(ctx, h.d.DB, userID, c.Request().Header.Get("Accept-Language"))
+	if err != nil {
+		return err
+	}
+	now := portfolios.Now()
+	series, err := CrossSeries(ctx, h.d.DB, userID, display, RatesFor(h.d.DB), time.Time{}, now)
+	if err != nil {
+		return err
+	}
+	return httpx.OK(c, BuildCrossPerformanceResponse(series, rng, display, now))
 }
 
 // MARK: - lots
@@ -567,7 +623,7 @@ func (h *handlers) pnl(c *echo.Context) error {
 		return err
 	}
 	rates := RatesFor(h.d.DB)
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
+	v, _, err := h.loadValuation(c, &filter, rates)
 	if err != nil {
 		return err
 	}
@@ -582,7 +638,6 @@ func (h *handlers) pnl(c *echo.Context) error {
 			Symbol:               hd.Symbol,
 			Currency:             hd.Currency,
 			BaseCurrency:         filter.BaseCurrency,
-			RealizedPnl:          round2(realized.BySymbol[hd.Symbol]),
 			UnrealizedPnl:        round2(hd.UnrealizedPnl),
 			UnrealizedPnlInBase:  round2Ptr(hd.UnrealizedPnlInBase),
 			ValueInBase:          round2Ptr(hd.MarketValueInBase),
@@ -601,6 +656,16 @@ func (h *handlers) pnl(c *echo.Context) error {
 		items = append(items, item)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return lessInBase(items[i].ValueInBase, items[j].ValueInBase) })
+	// Realized P&L is per symbol: across portfolios a symbol held in two
+	// currencies is two rows, and only the first carries it, so the rows sum
+	// to the summary's realizedPnl. One row per symbol otherwise.
+	seen := map[string]bool{}
+	for i := range items {
+		if !seen[items[i].Symbol] {
+			seen[items[i].Symbol] = true
+			items[i].RealizedPnl = round2(realized.BySymbol[items[i].Symbol])
+		}
+	}
 	return httpx.OK(c, pnlResponse{BaseCurrency: filter.BaseCurrency, Items: items})
 }
 

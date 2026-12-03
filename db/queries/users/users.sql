@@ -87,3 +87,12 @@ UPDATE oauth_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NUL
 
 -- name: DenyUserApprovedOAuthFlows :exec
 UPDATE oauth_authorization_flows SET status = 'denied' WHERE user_id = $1 AND status = 'approved';
+
+-- name: UserDisplayCurrency :one
+-- NULL (or no row) means the user has not chosen one.
+SELECT display_currency FROM users WHERE id = $1;
+
+-- name: SetUserDisplayCurrency :exec
+-- Writes only this column; it never triggers an ECB fetch (the daily job
+-- picks the code up through CurrenciesInUse).
+UPDATE users SET display_currency = $2, updated_at = $3 WHERE id = $1;

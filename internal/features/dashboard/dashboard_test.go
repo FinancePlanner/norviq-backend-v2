@@ -278,7 +278,7 @@ func TestDashboardPerformersAndAllocation(t *testing.T) {
 func TestDashboardEmpty(t *testing.T) {
 	a := newDashApp(t, nil)
 	r := a.Do(http.MethodGet, "/v1/dashboard", a.token, nil)
-	want := `{"totalValue":0,"dailyChange":0,"dailyChangePercent":0,"topPerformers":[],"bottomPerformers":[],"sectorAllocation":[]}`
+	want := `{"totalValue":0,"dailyChange":0,"dailyChangePercent":0,"topPerformers":[],"bottomPerformers":[],"sectorAllocation":[],"currency":null,"displayCurrencySource":null}`
 	if r.Status != 200 || string(r.Body) != want {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}

@@ -19,6 +19,10 @@ SELECT currency::text AS currency FROM (
     SELECT currency FROM positions
     UNION
     SELECT currency FROM stocks
+    UNION
+    SELECT display_currency FROM users
+    UNION
+    SELECT currency_code FROM budget_snapshots
 ) c
 WHERE currency IS NOT NULL AND currency <> ''
 ORDER BY currency
@@ -62,6 +66,17 @@ func (q *Queries) InsertECBRate(ctx context.Context, arg InsertECBRateParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const oldestSnapshotDay = `-- name: OldestSnapshotDay :one
+SELECT min(captured_on) AS day FROM portfolio_value_snapshots
+`
+
+func (q *Queries) OldestSnapshotDay(ctx context.Context) (interface{}, error) {
+	row := q.db.QueryRow(ctx, oldestSnapshotDay)
+	var day interface{}
+	err := row.Scan(&day)
+	return day, err
 }
 
 const ratesOnOrBefore = `-- name: RatesOnOrBefore :many

@@ -28,6 +28,8 @@ type Querier interface {
 	GetValuation(ctx context.Context, arg GetValuationParams) ([]StockValuation, error)
 	InsertCashBalance(ctx context.Context, arg InsertCashBalanceParams) error
 	InsertInstrument(ctx context.Context, arg InsertInstrumentParams) (Instrument, error)
+	// A manually entered holding: like InsertStock, plus the user-declared currency.
+	InsertManualStock(ctx context.Context, arg InsertManualStockParams) (Stock, error)
 	InsertStock(ctx context.Context, arg InsertStockParams) (Stock, error)
 	InsertTransaction(ctx context.Context, arg InsertTransactionParams) (Transaction, error)
 	InsertValuation(ctx context.Context, arg InsertValuationParams) (StockValuation, error)
@@ -51,6 +53,9 @@ type Querier interface {
 	StocksInList(ctx context.Context, arg StocksInListParams) ([]Stock, error)
 	TransactionsForAccounts(ctx context.Context, accountIds []uuid.UUID) ([]Transaction, error)
 	UpdateCashBalance(ctx context.Context, arg UpdateCashBalanceParams) error
+	// Like UpdateStock, plus the user-declared currency (the caller passes the
+	// final value, NULL clears it).
+	UpdateManualStock(ctx context.Context, arg UpdateManualStockParams) (Stock, error)
 	UpdateStock(ctx context.Context, arg UpdateStockParams) (Stock, error)
 	UpdateTransaction(ctx context.Context, arg UpdateTransactionParams) (Transaction, error)
 	UpdateValuation(ctx context.Context, arg UpdateValuationParams) (StockValuation, error)

@@ -30,7 +30,7 @@ func (f Feature) Reader(d *server.Deps) (Reader, error) {
 
 // Summary reads the prefill and the user's scenarios.
 func (r Reader) Summary(ctx context.Context, userID uuid.UUID) (Summary, error) {
-	prefill, err := r.h.prefillFor(ctx, userID)
+	prefill, err := r.h.prefillFor(ctx, userID, "")
 	if err != nil {
 		return Summary{}, err
 	}

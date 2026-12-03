@@ -22,9 +22,9 @@ type OverviewSource interface {
 type MonthlyReports func(ctx context.Context, userID uuid.UUID) ([]expenses.BudgetMonthSummaryResponse, error)
 
 // overviewOptions are the options dashboard and why-moved both pass:
-// one month, top 5, SPY.
-func overviewOptions() statistics.QueryOptions {
-	return statistics.QueryOptions{Period: statistics.PeriodOneMonth, Top: 5, BenchmarkSymbol: "SPY"}
+// one month, top 5, SPY, and the request's Accept-Language ("" without one).
+func overviewOptions(acceptLanguage string) statistics.QueryOptions {
+	return statistics.QueryOptions{Period: statistics.PeriodOneMonth, Top: 5, BenchmarkSymbol: "SPY", AcceptLanguage: acceptLanguage}
 }
 
 // Service is DefaultDashboardService.
@@ -37,9 +37,13 @@ type Service struct {
 // round2 is Swift's `(value * 100).rounded() / 100` (half away from zero).
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
-// absoluteDailyChange is the day's change in value implied by the daily
-// change percent.
+// absoluteDailyChange is the day's change in value: while FX valuation is
+// enabled the holding's own absolute change (in the display currency),
+// otherwise the change implied by the daily change percent.
 func absoluteDailyChange(s statistics.StockStatisticsSummaryDTO) float64 {
+	if s.DailyChange != nil {
+		return round2(*s.DailyChange)
+	}
 	percent := 0.0
 	if s.DailyChangePercent != nil {
 		percent = *s.DailyChangePercent
@@ -73,9 +77,16 @@ func makePerformer(s statistics.StockStatisticsSummaryDTO) PerformerDTO {
 	return PerformerDTO{Symbol: s.Symbol, Change: absoluteDailyChange(s), ChangePercent: round2(dailyPct(s))}
 }
 
-// Dashboard is DefaultDashboardService.dashboard.
+// Dashboard is DefaultDashboardService.dashboard, for a caller with no
+// request (the assistant).
 func (s *Service) Dashboard(ctx context.Context, userID uuid.UUID) (Response, error) {
-	overview, err := s.Stats.Overview(ctx, userID, overviewOptions())
+	return s.DashboardFor(ctx, userID, "")
+}
+
+// DashboardFor is Dashboard for a request with acceptLanguage, the display
+// currency's locale fallback while FX valuation is enabled.
+func (s *Service) DashboardFor(ctx context.Context, userID uuid.UUID, acceptLanguage string) (Response, error) {
+	overview, err := s.Stats.Overview(ctx, userID, overviewOptions(acceptLanguage))
 	if err != nil {
 		return Response{}, err
 	}
@@ -110,6 +121,13 @@ func (s *Service) Dashboard(ctx context.Context, userID uuid.UUID) (Response, er
 		TopPerformers:      []PerformerDTO{},
 		BottomPerformers:   []PerformerDTO{},
 		SectorAllocation:   []AllocationDTO{},
+		// The statistics overview's labels: all nil while FX valuation
+		// is disabled.
+		Currency:              overview.Currency,
+		Fx:                    overview.Fx,
+		FxMissing:             overview.FxMissing,
+		Unpriced:              overview.Unpriced,
+		DisplayCurrencySource: overview.DisplayCurrencySource,
 	}
 	for _, sm := range minCount(summaries, 5, desc) {
 		resp.TopPerformers = append(resp.TopPerformers, makePerformer(sm))

@@ -8,9 +8,12 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/onboarding"
 	"norviq-api/internal/store/onboardingdb"
+	"norviq-api/internal/store/usersdb"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v5"
 )
 
@@ -19,6 +22,7 @@ import (
 var clientWritableOnboardingKeys = []string{
 	"funnelStep", "funnel_step", "funnelCompleted", "funnel_completed",
 	"guidedStartDismissed", "guided_start_dismissed",
+	"displayCurrency", "display_currency",
 }
 
 var funnelSteps = []string{"questionnaire", "paywall", "welcome", "import", "budget", "done"}
@@ -85,6 +89,8 @@ func (s *service) onboardingPatch(c *echo.Context) error {
 		FunnelStep           *string `json:"funnelStep"`
 		FunnelCompleted      *bool   `json:"funnelCompleted"`
 		GuidedStartDismissed *bool   `json:"guidedStartDismissed"`
+		// DisplayCurrency: absent leaves it, null clears it, a code sets it.
+		DisplayCurrency jsonx.OptionalString `json:"displayCurrency"`
 	}
 	if err := apijson.Unmarshal(body, &p); err != nil {
 		return httpx.BadRequest(err.Error())
@@ -95,9 +101,22 @@ func (s *service) onboardingPatch(c *echo.Context) error {
 	if p.FunnelStep != nil && !slices.Contains(funnelSteps, *p.FunnelStep) {
 		return httpx.BadRequest("Unknown funnel step " + *p.FunnelStep)
 	}
-	row, err := onboarding.Apply(c.Request().Context(), s.d.DB, sess.UserID, onboarding.Patch{
-		FunnelStep: p.FunnelStep, FunnelCompleted: p.FunnelCompleted, GuidedStartDismissed: p.GuidedStartDismissed,
-	}, s.now())
+	if err := validateDisplayCurrency(p.DisplayCurrency); err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	var row onboardingdb.OnboardingState
+	err = pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
+		now := s.now()
+		var err error
+		row, err = onboarding.Apply(ctx, tx, sess.UserID, onboarding.Patch{
+			FunnelStep: p.FunnelStep, FunnelCompleted: p.FunnelCompleted, GuidedStartDismissed: p.GuidedStartDismissed,
+		}, now)
+		if err != nil {
+			return err
+		}
+		return setDisplayCurrency(ctx, usersdb.New(tx), sess.UserID, p.DisplayCurrency, now)
+	})
 	if err != nil {
 		return err
 	}

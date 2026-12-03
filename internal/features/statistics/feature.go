@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"norviq-api/internal/auth"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/server"
@@ -24,6 +25,9 @@ type Feature struct {
 	Entitlements func(d *server.Deps) *entitlements.Service
 	// Now overrides the clock (tests).
 	Now func() time.Time
+	// Quotes overrides the market data service the cross-portfolio run
+	// prices from while FX valuation is enabled (tests).
+	Quotes func(d *server.Deps) (portfolio.QuoteSource, error)
 }
 
 // Name implements server.Feature.
@@ -46,7 +50,15 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if now == nil {
 		now = time.Now
 	}
-	h := &handlers{repo: NewRepository(d.DB).WithClock(now), ent: ent, now: now}
+	cross := SharedCross(d)
+	if f.Quotes != nil {
+		quotes, err := f.Quotes(d)
+		if err != nil {
+			return err
+		}
+		cross = CrossWith(d, quotes)
+	}
+	h := &handlers{repo: NewRepository(d.DB, cross).WithClock(now), ent: ent, now: now}
 
 	mw := []echo.MiddlewareFunc{d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopePortfolioRead)}
 	st := r.V1.Group("/statistics")
@@ -119,6 +131,7 @@ func (h *handlers) prepare(c *echo.Context) (uuid.UUID, QueryOptions, error) {
 	if err != nil {
 		return uuid.Nil, QueryOptions{}, err
 	}
+	opts.AcceptLanguage = c.Request().Header.Get("Accept-Language")
 	return s.UserID, opts, nil
 }
 

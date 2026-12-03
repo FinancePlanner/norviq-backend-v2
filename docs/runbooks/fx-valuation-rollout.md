@@ -339,8 +339,9 @@ Resolve these before the production flip:
    The fix is to read cash per currency and convert each one. It needs two decisions first,
    because two sources have labels that cannot be converted as they stand:
    - (a) Manual ledger accounts. They are always created with the currency `USD`, whatever
-     the portfolio's base, and each trade adds or subtracts its own amount there, whatever
-     currency the trade was in. The label is a default, not evidence of the currency: a EUR
+     the portfolio's base, and each sale of a holding adds its proceeds there, whatever
+     currency the sale was in (logged trades do not change this cash). The label is a
+     default, not evidence of the currency: a EUR
      sale in a EUR portfolio sits in a row labelled `USD`, and converting it would make a
      right number wrong. Decide which currency this cash is in (for example the portfolio's
      base).

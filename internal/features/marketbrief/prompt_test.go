@@ -33,6 +33,11 @@ func validated(t *testing.T, raw string) validatedDraft {
 }
 
 func TestParseEnDraft(t *testing.T) {
+	for _, want := range []string{`"Good morning,"`, "introducing the recap"} {
+		if !strings.Contains(writePrompt, want) {
+			t.Errorf("writePrompt lacks %q", want)
+		}
+	}
 	d, err := parseEnDraft("Here you go:\n```json\n" + `{"greeting":"Hi","regime":"Calm","read":"A read.","watch":["If X, Y."],"items":[{"kind":"highlight","category":"equities","headline":"H","summary":"S","whyItMatters":"W","tickers":["NVDA"],"sourceUrl":"https://example.com/a"}]}` + "\n```")
 	if err != nil {
 		t.Fatal(err)

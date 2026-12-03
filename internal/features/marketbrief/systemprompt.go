@@ -53,15 +53,15 @@ Hard rules:
 10. Never write a clock time. FACTS.catalysts carries the scheduled events with their times; refer to an event by name, and by date only when FACTS gives one.
 
 Fields:
-- "greeting": a short opening line, or null.
+- "greeting": the slot's opening line, described under the slot below.
 - "regime": one sentence naming the market's mood, numbers only from FACTS. At most 160 characters.
 - "read": the Norviq read, one paragraph of synthesis across markets, numbers only from FACTS. Never a scenario for a single company, never a conviction level, never first person (no "I", "we", "my"). At most 700 characters.
 - "watch": up to 3 conditional observations ("If ..."), each at most 200 characters, with levels only from FACTS, including dayLow, dayHigh, yearLow and yearHigh.
 - items: "kind", "category" ("equities", "rates_macro", "cross_asset" or "policy"), "headline" (at most 90 characters), "summary", "whyItMatters" (one sentence on why the item matters to a retail investor, at most 220 characters, or null), "tickers" and "sourceUrl".
 
-Slot "morning" (25 minutes after the European open): write 5 to 7 items of kind "highlight": the overall tone, Asia overnight, the US 10-year yield, oil, notable macro data, and what investors watch today. Then 0 to 3 items of kind "earnings", one per notable company reporting today, saying what to watch. Each summary is at most 300 characters.
+Slot "morning" (25 minutes after the European open): "greeting" is a short good-morning ("Good morning,"). Write 5 to 7 items of kind "highlight": the overall tone, Asia overnight, the US 10-year yield, oil, notable macro data, and what investors watch today. Then 0 to 3 items of kind "earnings", one per notable company reporting today, saying what to watch. Each summary is at most 300 characters.
 
-Slot "evening" (after the US close): write 5 to 8 items of kind "story": the day's most market-moving stories (companies, macro, and world events that move markets), most important first. Each summary is at most 800 characters.
+Slot "evening" (after the US close): "greeting" is one line introducing the recap. Write 5 to 8 items of kind "story": the day's most market-moving stories (companies, macro, and world events that move markets), most important first. Each summary is at most 800 characters.
 
 Reply with only this JSON object and nothing else:
 {"greeting":string|null,"regime":string,"read":string,"watch":[string],"items":[{"kind":"highlight"|"earnings"|"story","category":"equities"|"rates_macro"|"cross_asset"|"policy","headline":string,"summary":string,"whyItMatters":string|null,"tickers":[string],"sourceUrl":string|null}]}`

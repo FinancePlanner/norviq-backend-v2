@@ -1121,3 +1121,73 @@ func TestExportSourceListRenders(t *testing.T) {
 		})
 	}
 }
+
+func narrativeBrief(lang string) Response {
+	r := docBrief(lang)
+	why := "It weighs on the indices."
+	if lang == LanguagePtPT {
+		why = "Pesa nos índices."
+	}
+	r.Narrative = &Narrative{
+		Regime: strPtr("Risk-off."),
+		Read:   strPtr("The tech selloff dragged the indices."),
+		Watch:  []string{"Yields above 5%."},
+		Items: []NarrativeItem{
+			{Kind: KindStory, Category: "rates_macro", Headline: "Yields eased", Summary: "The 10-year fell.", WhyItMatters: &why, Tickers: []string{"TNX"}},
+			{Kind: KindStory, Category: "bogus", Headline: "Oil rose", Summary: "Brent up.", Tickers: []string{}},
+			{Kind: KindEarnings, Headline: "Walmart", Summary: "Reports early.", Tickers: []string{"WMT"}},
+		},
+	}
+	return r
+}
+
+func TestDocNarrativeMapped(t *testing.T) {
+	e := docEdition()
+	e.Catalysts = []EditionCatalyst{
+		{Key: "ecb", Date: "2026-12-10", Time: "14:15", Timezone: "Europe/Berlin", Source: catalystSourceCalendar},
+		{Key: "earnings", Date: "2026-12-10", Timezone: "America/New_York", Symbol: "WMT", Session: SessionBeforeOpen, Source: catalystSourceEarnings},
+		{Key: "boj", Date: "2026-12-10", Timezone: "Asia/Tokyo", Source: catalystSourceCalendar},
+	}
+	d := BuildDoc(narrativeBrief("en"), e, "https://x")
+	want := &export.DocNarrative{
+		Regime: "Risk-off.", Read: "The tech selloff dragged the indices.", Watch: []string{"Yields above 5%."},
+		Items: []export.DocNarrativeItem{
+			{Category: "Rates & macro", Headline: "Yields eased", Summary: "The 10-year fell.", Why: "It weighs on the indices.", Kind: KindStory, Tickers: []string{"TNX"}},
+			{Headline: "Oil rose", Summary: "Brent up.", Kind: KindStory, Tickers: []string{}},
+		},
+	}
+	if !reflect.DeepEqual(d.Narrative, want) {
+		t.Fatalf("narrative %+v, want %+v", d.Narrative, want)
+	}
+	if d.Lead != nil || len(d.Stories) != 0 {
+		t.Fatalf("a narrative brief still has a lead and stories: %+v %+v", d.Lead, d.Stories)
+	}
+	wantCat := []export.DocCatalyst{
+		{Time: "14:15 CET", Title: "ECB rate decision"},
+		{Title: "WMT earnings", Note: "Before the open"},
+		{Title: "Bank of Japan rate decision", Note: "Time not fixed"},
+	}
+	if !reflect.DeepEqual(d.Catalysts, wantCat) {
+		t.Fatalf("catalysts %+v, want %+v", d.Catalysts, wantCat)
+	}
+
+	pt := BuildDoc(narrativeBrief(LanguagePtPT), e, "https://x")
+	if pt.Narrative.Items[0].Category != "Taxas e macro" || pt.Narrative.Items[0].Why != "Pesa nos índices." {
+		t.Fatalf("pt-PT item %+v", pt.Narrative.Items[0])
+	}
+	if pt.Catalysts[0] != (export.DocCatalyst{Time: "14:15 CET", Title: "Decisão de taxas do BCE"}) || pt.Catalysts[1].Note != "Antes da abertura" || pt.Catalysts[2].Note != "Hora por confirmar" {
+		t.Fatalf("pt-PT catalysts %+v", pt.Catalysts)
+	}
+}
+
+func TestDocLegacyUnchanged(t *testing.T) {
+	e := docEdition()
+	e.Catalysts = []EditionCatalyst{{Key: "ecb", Date: "2026-12-10", Time: "14:15", Timezone: "Europe/Berlin"}}
+	d := BuildDoc(docBrief("en"), e, "https://x")
+	if d.Narrative != nil || len(d.Catalysts) != 0 {
+		t.Fatalf("legacy brief got a narrative or catalysts: %+v %+v", d.Narrative, d.Catalysts)
+	}
+	if d.Lead == nil || d.Lead.Text != "Nvidia led the selloff." || len(d.Stories) != 2 {
+		t.Fatalf("legacy lead and stories changed: %+v %+v", d.Lead, d.Stories)
+	}
+}

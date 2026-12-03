@@ -59,6 +59,14 @@ const (
 	sparkW     = 58.0
 	sparkH     = 15.0
 
+	regimeSize, regimeLead = 12.5, 17.5 // the regime line under the dek
+	readSize, readLead     = 11.5, 16.5 // the Norviq read
+	readPad, readBar       = 14.0, 3.0
+	itemHeadSize           = 12.0 // a narrative item's headline
+	itemHeadLead           = 16.0
+	whySize, whyLead       = 8.5, 12.0
+	catalystTimeW          = 78.0 // catalysts table: time column
+
 	crossRowH = 21.0
 	crossSize = 9.5
 
@@ -236,6 +244,9 @@ func (r *report) blocks() []reportBlock {
 	if d.Dek != "" {
 		add(r.paraBlock(SerifRegular, dekSize, dekLead, Light.Muted, d.Dek, dekLines, 12))
 	}
+	if d.Narrative != nil && d.Narrative.Regime != "" {
+		add(r.regimeBlock(d.Narrative.Regime))
+	}
 	if len(d.Cards) > 0 {
 		add(r.heading(str.marketsAtAGlance, str.glanceNote, false))
 		add(r.cardHeader())
@@ -246,7 +257,13 @@ func (r *report) blocks() []reportBlock {
 	if d.Revision == 0 {
 		add(r.paraBlock(SansRegular, noteSize+0.5, 11, Light.Muted, str.legacyNote, 0, 12))
 	}
-	if d.Lead != nil {
+	if d.Narrative != nil {
+		// A narrative replaces the lead story and the stories: its read sits
+		// here and its items follow the market data.
+		if d.Narrative.Read != "" {
+			add(r.readBlock(d.Narrative.Read))
+		}
+	} else if d.Lead != nil {
 		add(r.heading(str.leadStory, "", false))
 		add(r.storyBlock(d.Lead, true, true))
 	}
@@ -272,7 +289,9 @@ func (r *report) blocks() []reportBlock {
 		}
 		add(r.crossBlocks()...)
 	}
-	if len(d.Stories) > 0 {
+	if d.Narrative != nil {
+		add(r.narrativeBlocks(listed, open)...)
+	} else if len(d.Stories) > 0 {
 		title := str.developmentsClose
 		if strings.HasSuffix(d.EditionID, "-O") {
 			title = str.developmentsOpen
@@ -949,4 +968,178 @@ func publishedAt(d Doc) time.Time {
 		return time.Date(day.Year(), day.Month(), day.Day(), clock.Hour(), clock.Minute(), 0, 0, loc)
 	}
 	return day
+}
+
+// regimeBlock is the one-line market regime under the dek, over the
+// analysis label that marks it as written by a model.
+func (r *report) regimeBlock(text string) reportBlock {
+	label := strings.ToUpper(r.str.analysisLabel)
+	lines := Wrap(r.s, SerifSemiBold, regimeSize, r.right-r.left, text, 2)
+	labelH := labelSize*capHeight + 6
+	return reportBlock{
+		h: labelH + textBox(regimeSize, regimeLead, len(lines)), gap: 12,
+		draw: func(s Surface, top float64, _ bool) {
+			trackedText(s, r.left, top+labelSize*capHeight, SansSemiBold, labelSize, Light.Gold, label, AlignLeft)
+			r.drawLines(r.left, top+labelH, SerifSemiBold, regimeSize, regimeLead, Light.Text, lines)
+		},
+	}
+}
+
+// readBlock is the "Norviq read" box: one paragraph on a tinted panel with a
+// gold edge, its label and the analysis label above the text.
+func (r *report) readBlock(text string) reportBlock {
+	name, analysis := strings.ToUpper(r.str.norviqRead), strings.ToUpper(r.str.analysisLabel)
+	x := r.left + readBar + readPad
+	w := r.right - readPad - x
+	lines := Wrap(r.s, SerifRegular, readSize, w, text, paraLines)
+	labelH := labelSize*capHeight + 8
+	textH := textBox(readSize, readLead, len(lines))
+	h := readPad + labelH + textH + readPad
+	return reportBlock{
+		h: h, gap: sectionGap - 6,
+		draw: func(s Surface, top float64, _ bool) {
+			s.FillRect(r.left, top, r.right-r.left, h, Light.Elevated)
+			s.FillRect(r.left, top, readBar, h, Light.Gold)
+			base := top + readPad + labelSize*capHeight
+			trackedText(s, x, base, SansSemiBold, labelSize, Light.Gold, name, AlignLeft)
+			trackedText(s, r.right-readPad, base, SansMedium, labelSize, Light.Muted, analysis, AlignRight)
+			r.drawLines(x, top+readPad+labelH, SerifRegular, readSize, readLead, Light.Text, lines)
+		},
+	}
+}
+
+// narrativeBlocks are the narrative's items, its watch list and the
+// catalysts table, in reading order. listed and open are blocks()'s own: the
+// items' heading is the one the cover lists, as the stories' was.
+func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() bool) []reportBlock {
+	d, str := r.d, r.str
+	var bs []reportBlock
+	n := d.Narrative
+	if len(n.Items) > 0 {
+		title := str.developmentsClose
+		if strings.HasSuffix(d.EditionID, "-O") {
+			title = str.developmentsOpen
+		}
+		listed(title, r.heading(title, "", open()))
+		for i := range n.Items {
+			bs = append(bs, r.narrativeItemBlock(&n.Items[i], i == 0))
+		}
+	}
+	if len(n.Watch) > 0 {
+		bs = append(bs, r.heading(str.watch, str.analysisLabel, open()))
+		for i, w := range n.Watch {
+			bs = append(bs, r.watchBlock(w, i == 0))
+		}
+	}
+	if len(d.Catalysts) > 0 {
+		bs = append(bs, r.heading(str.catalysts, "", open()))
+		for i := range d.Catalysts {
+			bs = append(bs, r.catalystBlock(&d.Catalysts[i], i == 0))
+		}
+	}
+	return bs
+}
+
+// narrativeItemBlock is one themed item: a category kicker, a bold headline,
+// the summary, the "Why it matters" line and the tickers.
+func (r *report) narrativeItemBlock(it *DocNarrativeItem, first bool) reportBlock {
+	width := r.right - r.left
+	kicker := strings.ToUpper(it.Category)
+	head := Wrap(r.s, SerifSemiBold, itemHeadSize, width, it.Headline, 3)
+	body := Wrap(r.s, SerifRegular, storySize, width, it.Summary, paraLines)
+	var why []string
+	if it.Why != "" {
+		why = Wrap(r.s, SansRegular, whySize, width, r.str.why+": "+it.Why, 4)
+	}
+	tickers := strings.Join(it.Tickers, " · ")
+
+	kickerH := 0.0
+	if kicker != "" {
+		kickerH = labelSize*capHeight + 6
+	}
+	headH, bodyH, whyH := textBox(itemHeadSize, itemHeadLead, len(head)), textBox(storySize, storyLead, len(body)), textBox(whySize, whyLead, len(why))
+	h := kickerH + headH
+	if len(body) > 0 {
+		h += 4 + bodyH
+	}
+	if len(why) > 0 {
+		h += 6 + whyH
+	}
+	if tickers != "" {
+		h += 8 + storyMeta*capHeight + storyMeta*descent
+	}
+	return reportBlock{
+		h: h + 2*storyPad,
+		draw: func(s Surface, top float64, onTop bool) {
+			if !first && !onTop {
+				s.Line(r.left, top, r.right, top, rHair, paperRule, 0)
+			}
+			y := top + storyPad
+			if kicker != "" {
+				trackedText(s, r.left, y+labelSize*capHeight, SansSemiBold, labelSize, Light.Gold, kicker, AlignLeft)
+				y += kickerH
+			}
+			r.drawLines(r.left, y, SerifSemiBold, itemHeadSize, itemHeadLead, Light.Text, head)
+			y += headH
+			if len(body) > 0 {
+				y += 4
+				r.drawLines(r.left, y, SerifRegular, storySize, storyLead, Light.Text, body)
+				y += bodyH
+			}
+			if len(why) > 0 {
+				y += 6
+				r.drawLines(r.left, y, SansRegular, whySize, whyLead, Light.Muted, why)
+				y += whyH
+			}
+			if tickers != "" {
+				trackedText(s, r.left, y+8+storyMeta*capHeight, SansSemiBold, storyMeta, Light.Text, tickers, AlignLeft)
+			}
+		},
+	}
+}
+
+// watchBlock is one "What to watch" line, set after a gold bullet.
+func (r *report) watchBlock(text string, first bool) reportBlock {
+	x := r.left + rankW/2
+	lines := Wrap(r.s, SerifRegular, storySize, r.right-x, text, paraLines)
+	h := textBox(storySize, storyLead, len(lines))
+	pad := storyPad / 2
+	return reportBlock{
+		h: h + 2*pad,
+		draw: func(s Surface, top float64, onTop bool) {
+			if !first && !onTop {
+				s.Line(r.left, top, r.right, top, rHair, paperRule, 0)
+			}
+			s.Text(r.left, top+pad+storySize*xAscent, SerifSemiBold, storySize, Light.Gold, "•", AlignLeft)
+			r.drawLines(x, top+pad, SerifRegular, storySize, storyLead, Light.Text, lines)
+		},
+	}
+}
+
+// catalystBlock is one row of the catalysts table: the release time in its
+// own zone, its title, and the note (an earnings session, or "time not
+// fixed") set right.
+func (r *report) catalystBlock(c *DocCatalyst, first bool) reportBlock {
+	noteW := 0.0
+	if c.Note != "" {
+		noteW = r.s.Measure(SansRegular, crossSize, c.Note) + 12
+	}
+	x := r.left + catalystTimeW
+	title := fitLine(r.s, crossSize, r.right-noteW-x, c.Title)
+	return reportBlock{
+		h: crossRowH,
+		draw: func(s Surface, top float64, _ bool) {
+			if !first {
+				s.Line(r.left, top, r.right, top, rHair, paperRule, 0)
+			}
+			base := top + crossRowH/2 + crossSize*capHeight/2
+			if c.Time != "" {
+				s.Text(r.left, base, SansSemiBold, crossSize, Light.Text, c.Time, AlignLeft)
+			}
+			s.Text(x, base, SansRegular, crossSize, Light.Text, title, AlignLeft)
+			if c.Note != "" {
+				s.Text(r.right, base, SansRegular, crossSize, Light.Muted, c.Note, AlignRight)
+			}
+		},
+	}
 }

@@ -18,6 +18,11 @@ type reportStrings struct {
 	degradedBody, notAvailable, legacyNote, disclaimer        string
 	marketSessions, earningsToday, unverified                 string
 
+	// The narrative: analysisLabel marks AI-written analysis.
+	analysisLabel, norviqRead, why, watch, catalysts     string
+	beforeOpen, during, afterClose, untimed              string
+	catEquities, catRatesMacro, catCrossAsset, catPolicy string
+
 	index, changePct, inThisEdition string
 	page                            string // "Page %d of %d"
 }
@@ -61,6 +66,20 @@ var reportEN = reportStrings{
 	notAvailable:   "Not available in this edition",
 	legacyNote:     "This edition predates detailed market data, so it shows only the published levels.",
 	disclaimer:     "AI-written from market data. Not financial advice.",
+
+	analysisLabel: "Analysis \u00b7 AI-generated",
+	norviqRead:    "Norviq read",
+	why:           "Why it matters",
+	watch:         "What to watch",
+	catalysts:     "Catalysts",
+	beforeOpen:    "Before the open",
+	during:        "During the session",
+	afterClose:    "After the close",
+	untimed:       "Time not fixed",
+	catEquities:   "Equities",
+	catRatesMacro: "Rates & macro",
+	catCrossAsset: "Cross-asset",
+	catPolicy:     "Policy",
 
 	index:         "Index",
 	changePct:     "Change %",
@@ -108,6 +127,20 @@ var reportPT = reportStrings{
 	notAvailable:   "Indisponível nesta edição",
 	legacyNote:     "Esta edição é anterior aos dados de mercado detalhados, por isso mostra apenas os níveis publicados.",
 	disclaimer:     "Escrito por IA a partir de dados de mercado. Não constitui aconselhamento financeiro.",
+
+	analysisLabel: "An\u00e1lise \u00b7 gerada por IA",
+	norviqRead:    "Leitura Norviq",
+	why:           "Porque importa",
+	watch:         "A acompanhar",
+	catalysts:     "Agenda",
+	beforeOpen:    "Antes da abertura",
+	during:        "Durante a sess\u00e3o",
+	afterClose:    "Ap\u00f3s o fecho",
+	untimed:       "Hora por confirmar",
+	catEquities:   "A\u00e7\u00f5es",
+	catRatesMacro: "Taxas e macro",
+	catCrossAsset: "Multiativos",
+	catPolicy:     "Pol\u00edtica",
 
 	index:         "Índice",
 	changePct:     "Variação %",

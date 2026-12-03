@@ -106,12 +106,75 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 	if open {
 		doc.Earnings = rankedItems(r.Items, KindEarnings)
 	}
-	if len(narrative) > 0 {
+	if r.Narrative != nil {
+		// The structured narrative replaces the lead story and the stories.
+		doc.Narrative = docNarrative(r.Narrative, lang)
+		if e != nil {
+			doc.Catalysts = docCatalysts(e.Catalysts, lang)
+		}
+	} else if len(narrative) > 0 {
 		lead := narrative[0]
 		doc.Lead = &lead
 		doc.Stories = narrative[1:]
 	}
 	return doc
+}
+
+// docNarrative maps the narrative to the report's. Earnings items are left
+// out: the open edition's earnings section draws them, from Response.Items.
+func docNarrative(n *Narrative, lang string) *export.DocNarrative {
+	out := &export.DocNarrative{
+		Regime: drawable(derefString(n.Regime)),
+		Read:   drawable(derefString(n.Read)),
+	}
+	for _, w := range n.Watch {
+		if w = drawable(w); w != "" {
+			out.Watch = append(out.Watch, w)
+		}
+	}
+	for _, it := range n.Items {
+		if it.Kind == KindEarnings {
+			continue
+		}
+		tickers := make([]string, len(it.Tickers))
+		for i, t := range it.Tickers {
+			tickers[i] = drawable(t)
+		}
+		out.Items = append(out.Items, export.DocNarrativeItem{
+			Category: export.CategoryLabel(lang, it.Category),
+			Headline: drawable(it.Headline),
+			Summary:  drawable(it.Summary),
+			Why:      drawable(derefString(it.WhyItMatters)),
+			Kind:     it.Kind,
+			Tickers:  tickers,
+		})
+	}
+	return out
+}
+
+// docCatalysts formats the edition's catalysts for the report. A timed
+// release shows its own zone's clock and abbreviation ("14:15 CET"); an
+// earnings row shows its session, and any other untimed release says so.
+func docCatalysts(cs []EditionCatalyst, lang string) []export.DocCatalyst {
+	var out []export.DocCatalyst
+	for _, c := range cs {
+		row := export.DocCatalyst{Title: drawable(catalystTitle(c.Key, c.Symbol, lang))}
+		switch {
+		case c.Time != "":
+			row.Time = c.Time
+			if loc, err := time.LoadLocation(c.Timezone); err == nil {
+				if when, err := time.ParseInLocation("2006-01-02 15:04", c.Date+" "+c.Time, loc); err == nil {
+					row.Time = when.Format("15:04 MST")
+				}
+			}
+		case c.Session != "":
+			row.Note = export.SessionNote(lang, c.Session)
+		default:
+			row.Note = export.SessionNote(lang, "untimed")
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 type docStrings struct {

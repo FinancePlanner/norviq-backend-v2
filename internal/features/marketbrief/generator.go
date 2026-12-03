@@ -99,6 +99,7 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	}
 	facts := buildFacts(due.Slot, due.TradingDate, quotes, g.headlines(ctx), g.calendar(ctx, due.TradingDate), sessions, at)
 	series := g.series(ctx, due, at, quotes)
+	catalysts := catalystsFor(due.Slot, due.TradingDate, facts.Earnings, at)
 	attempts := []ProvenanceAttempt{}
 	// try runs one attempt, records it, and on success builds the edition.
 	try := func(client ai.ChatClient, webSearch, strict bool, model string, degraded bool) (GeneratedBrief, error) {
@@ -119,7 +120,7 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		if len(b.dropped) > 0 {
 			prov.DroppedItems = b.dropped
 		}
-		e := buildEdition(due, quotes, dropped, series, sessions, b.Model, b.Responses[0].Degraded, prov, at)
+		e := buildEdition(due, quotes, dropped, series, sessions, b.Model, b.Responses[0].Degraded, prov, catalysts, at)
 		e.Sources = b.sources
 		b.Edition = &e
 		return b, nil

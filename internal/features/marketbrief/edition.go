@@ -75,6 +75,9 @@ type Edition struct {
 	// Sources are the sources the kept items cite, de-duplicated by
 	// canonical URL, in item order (en items first, then pt-PT).
 	Sources []EditionSource `json:"sources,omitempty"`
+	// Catalysts are the scheduled events the next session may react to,
+	// built by the server; absent when there are none.
+	Catalysts []EditionCatalyst `json:"catalysts,omitempty"`
 }
 
 // EditionCurve is the US 10-year minus 5-year yield, in basis points.
@@ -426,7 +429,7 @@ func curveFor(quotes []yahoochart.Quote, sessions []MarketSession) *EditionCurve
 
 // buildEdition assembles the edition from the quotes the brief was written
 // from (dropped says why a quote was left out) and the intraday series that arrived. Revision is set when saving.
-func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string, series map[string]*yahoochart.Intraday, sessions []MarketSession, model string, degraded bool, prov *EditionProvenance, at time.Time) Edition {
+func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string, series map[string]*yahoochart.Intraday, sessions []MarketSession, model string, degraded bool, prov *EditionProvenance, catalysts []EditionCatalyst, at time.Time) Edition {
 	groupOf := map[string]string{}
 	for _, g := range catalogGroups(due.Slot) {
 		for _, in := range g.instruments {
@@ -467,6 +470,7 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		Quality:       EditionQuality{Degraded: degraded, Model: model, Missing: []string{}},
 		Provenance:    prov,
 		Curve:         curveFor(quotes, sessions),
+		Catalysts:     catalysts,
 	}
 	if len(sessions) > 0 {
 		e.MarketSessions = sessions

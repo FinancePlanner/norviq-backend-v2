@@ -366,7 +366,7 @@ func TestPromptMessages(t *testing.T) {
 		t.Fatal(off)
 	}
 	// JSONEncoder(.sortedKeys): keys sorted, slashes escaped.
-	if !strings.Contains(user, `SERVER-SELECTED FACTS:`+"\n"+`{"earnings":[{"epsEstimate":2.26,"hour":"bmo","symbol":"PEP"}],"headlines":[{"publishedAt":"2026-10-08T20:53:20Z","source":"Reuters","title":"German exports fell 0.8% in August","url":"https:\/\/example.com\/34"}],"quotes":[{"changePercent":-0.77,"name":"DAX","previousClose":25226.6,"price":25032.36,"symbol":"^GDAXI"}],"slot":"morning","tradingDate":"2026-10-08"}`) {
+	if !strings.Contains(user, `SERVER-SELECTED FACTS:`+"\n"+`{"catalysts":[{"date":"2026-10-08","timezone":"America\/New_York","title":"PEP earnings"}],"earnings":[{"epsEstimate":2.26,"hour":"bmo","symbol":"PEP"}],"headlines":[{"publishedAt":"2026-10-08T20:53:20Z","source":"Reuters","title":"German exports fell 0.8% in August","url":"https:\/\/example.com\/34"}],"quotes":[{"changePercent":-0.77,"name":"DAX","previousClose":25226.6,"price":25032.36,"symbol":"^GDAXI"}],"slot":"morning","tradingDate":"2026-10-08"}`) {
 		t.Fatal(user)
 	}
 	for _, m := range append(web, offline...) {

@@ -106,21 +106,61 @@ func boundaryAfter(s string, i int) bool {
 	return size == 0 || !isWordRune(r)
 }
 
-// macroAcronyms may collide with a company symbol and are never read as one.
+// macroAcronyms may collide with a company symbol and are never read as one:
+// macro terms, currencies, and index and cross-asset names (an index-level
+// regime or watch is what the brief wants).
 var macroAcronyms = map[string]bool{
 	"US": true, "UK": true, "EU": true, "CPI": true, "GDP": true, "PCE": true, "PMI": true,
 	"ECB": true, "BOJ": true, "BOE": true, "FED": true, "FOMC": true, "ETF": true, "AI": true,
 	"IPO": true, "EPS": true, "USD": true, "EUR": true, "JPY": true, "GBP": true, "CNY": true,
+	"DAX": true, "VIX": true, "TNX": true, "FVX": true, "SPX": true, "NDX": true, "RUT": true,
+	"DJI": true, "CAC": true, "FTSE": true, "STOXX": true, "NIKKEI": true, "HSI": true, "DXY": true,
+	"WTI": true, "BTC": true, "ETH": true, "KOSPI": true, "TWII": true, "CSI": true, "NQ": true,
+	"ES": true, "YM": true, "RTY": true, "GC": true, "CL": true, "HG": true,
+}
+
+// bareSymbol is a market symbol without its quote decorations: a leading
+// "^", a trailing "=F", "=X" or "-USD".
+func bareSymbol(s string) string {
+	s = strings.TrimPrefix(s, "^")
+	for _, suffix := range []string{"=F", "=X", "-USD"} {
+		s = strings.TrimSuffix(s, suffix)
+	}
+	return s
+}
+
+// catalogSymbols are the brief's own instruments, as bare symbols and as
+// their upper-cased display labels, derived from the catalog and the
+// instrument metadata so a new instrument is covered without a list here.
+var catalogSymbols = func() map[string]bool {
+	out := map[string]bool{}
+	for _, slot := range slots {
+		for _, in := range catalogInstruments(slot) {
+			out[bareSymbol(in.Symbol)] = true
+			out[strings.ToUpper(in.Name)] = true
+		}
+	}
+	for symbol := range instrumentMetas {
+		out[bareSymbol(symbol)] = true
+	}
+	return out
+}()
+
+// isMarketSymbol reports whether s names a market instrument rather than a
+// company: a macro, index or cross-asset name, or one of the catalog's.
+func isMarketSymbol(s string) bool {
+	bare := bareSymbol(s)
+	return macroAcronyms[s] || macroAcronyms[bare] || catalogSymbols[bare]
 }
 
 // companySymbols are the symbols regime, read and watch may not name: the
 // day's earnings calendar and every kept item's tickers, from two characters
-// long, without the macro acronyms. The owner rule is no scenario on a
-// single company; a company's name is left to the prompt.
+// long, without market instruments (isMarketSymbol). The owner rule is no
+// scenario on a single company; a company's name is left to the prompt.
 func companySymbols(earnings []string, items []NarrativeItem) map[string]bool {
 	out := map[string]bool{}
 	add := func(s string) {
-		if len(s) >= 2 && !macroAcronyms[s] {
+		if len(s) >= 2 && !isMarketSymbol(s) {
 			out[s] = true
 		}
 	}

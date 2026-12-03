@@ -308,3 +308,42 @@ func TestParseEnDraftLenient(t *testing.T) {
 		t.Fatalf("dropped item's why counted: omitted %d dropped %d", v.OmittedAnalysis, v.Dropped)
 	}
 }
+
+// Market instruments are never company symbols: an index-level watch stands
+// even when an item is tagged with the index, by name or by catalog symbol,
+// while a company is still caught.
+func TestValidateDraftIndexSymbolsAreNotCompanies(t *testing.T) {
+	grounded := append(enFacts().GroundedNumbers(), 23000)
+	build := func(tickers string, earnings []string, watch string) validatedDraft {
+		t.Helper()
+		item := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%.","tickers":` + tickers + `}`
+		plain := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}`
+		d, err := parseEnDraft(`{"regime":"Calm; the VIX and DXY are quiet.","read":"A read.","watch":[` + jsonString(watch) + `],"items":[` + item + `,` + plain + `,` + plain + `]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := validateDraft(d, SlotMorning, grounded, nil, earnings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	const dax = "If the DAX holds 23,000, risk appetite may return."
+	for _, tickers := range []string{`["DAX"]`, `["^GDAXI"]`, `["GDAXI"]`, `["VIX","DXY"]`} {
+		v := build(tickers, []string{"^GDAXI", "^VIX", "DX-Y.NYB"}, dax)
+		if len(v.Narrative.Watch) != 1 || v.Narrative.Regime == nil || v.OmittedAnalysis != 0 {
+			t.Errorf("tickers %s: narrative %+v omitted %d", tickers, v.Narrative, v.OmittedAnalysis)
+		}
+	}
+	const nvda = "If NVDA misses tonight, the Nasdaq could slide."
+	if v := build(`["DAX"]`, []string{"NVDA"}, nvda); len(v.Narrative.Watch) != 0 || v.OmittedAnalysis != 1 {
+		t.Errorf("earnings NVDA: watch %v", v.Narrative.Watch)
+	}
+	if v := build(`["NVDA","DAX"]`, nil, nvda); len(v.Narrative.Watch) != 0 || v.OmittedAnalysis != 1 {
+		t.Errorf("item NVDA: watch %v", v.Narrative.Watch)
+	}
+	syms := companySymbols([]string{"^GDAXI", "EURUSD=X", "BTC-USD", "CL=F", "NQ=F", "KOSPI", "FTSE", "SPX", "AAPL"}, nil)
+	if len(syms) != 1 || !syms["AAPL"] {
+		t.Errorf("companySymbols %v, want only AAPL", syms)
+	}
+}

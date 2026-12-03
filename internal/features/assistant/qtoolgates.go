@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 
+	"norviq-api/internal/platform/entitlements"
+
 	"github.com/google/uuid"
 )
 
@@ -36,6 +38,21 @@ func (h *handlers) qToolsAllowed(ctx context.Context, flag bool, userID uuid.UUI
 		return false
 	}
 	return !bound
+}
+
+// chartsForTurn decides whether this turn is offered build_chart. base is every
+// other condition (no file, and qToolsAllowed); only when it holds is the
+// user's plan looked up, since charts read market fundamentals, a Pro feature.
+// A failed lookup denies.
+func (h *handlers) chartsForTurn(ctx context.Context, userID uuid.UUID, base bool) bool {
+	if !base {
+		return false
+	}
+	err := h.ent.RequirePremium(ctx, entitlements.FeatureMarketFundamentals, userID)
+	if err != nil && !isUpgradeRequired(err) {
+		h.d.Logger.Warn("ai_chart_entitlement_lookup_failed", "error", err)
+	}
+	return err == nil
 }
 
 // parseUUIDAllowlist reads a comma-separated list of UUIDs. Blank entries are

@@ -128,7 +128,8 @@ func (h *handlers) getConversation(c *echo.Context) error {
 	}
 	now := h.now()
 	values := make([]messageResponse, 0, len(msgs))
-	for _, m := range msgs {
+	for i := range msgs {
+		m := &msgs[i]
 		content, err := h.pii.DecryptString(m.ContentEncrypted)
 		if err != nil {
 			return err
@@ -144,6 +145,7 @@ func (h *handlers) getConversation(c *echo.Context) error {
 		values = append(values, messageResponse{
 			ID: apijson.FormatUUID(m.ID), ConversationID: apijson.FormatUUID(row.ID), Role: role,
 			Content: content, CreatedAt: isoTimestamp(m.CreatedAt, now), Origin: origin, SourceLabel: m.SourceLabel,
+			Chart: h.openChart(m.ID, m.ChartEncrypted),
 		})
 	}
 	title, err := h.pii.DecryptString(row.TitleEncrypted)

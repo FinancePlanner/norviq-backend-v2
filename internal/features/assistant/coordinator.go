@@ -32,6 +32,8 @@ type turnOutcome struct {
 	messageCreatedAt string
 	memo             *MemoCard
 	watchProposal    *WatchProposal
+	// chart is the chart saved with the reply.
+	chart *AssistantChart
 }
 
 // confirmResult is AIConfirmedActionExecutor.Result.
@@ -62,33 +64,40 @@ func (h *handlers) insertUserMessage(ctx context.Context, userID, conversationID
 }
 
 // persistReply writes the assistant's reply and extends the thread, in one
-// transaction.
-func (h *handlers) persistReply(ctx context.Context, userID, conversationID uuid.UUID, text string) (uuid.UUID, string, error) {
+// transaction. A nil chart stores NULL. It returns the chart it saved: one that
+// cannot be sealed is logged and dropped, so the reply is kept and the live
+// response never shows a chart a reload would not.
+func (h *handlers) persistReply(ctx context.Context, userID, conversationID uuid.UUID, text string, chart *AssistantChart) (uuid.UUID, string, *AssistantChart, error) {
 	enc, err := h.pii.EncryptString(text)
 	if err != nil {
-		return uuid.Nil, "", err
+		return uuid.Nil, "", nil, err
+	}
+	chartEnc, err := h.sealChart(chart)
+	if err != nil {
+		h.d.Logger.Error("ai_chart_not_saved", "error", err)
+		chart = nil
 	}
 	now := h.now()
 	id := uuid.New()
 	tx, err := h.d.DB.Begin(ctx)
 	if err != nil {
-		return id, "", err
+		return id, "", nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := h.q.WithTx(tx)
 	origin := originReply
 	if err := q.InsertMessage(ctx, assistantdb.InsertMessageParams{
 		ID: id, ConversationID: conversationID, UserID: userID, Role: roleAssistant, ContentEncrypted: enc,
-		CreatedAt: &now, Origin: &origin,
+		CreatedAt: &now, Origin: &origin, ChartEncrypted: chartEnc,
 	}); err != nil {
-		return id, "", err
+		return id, "", nil, err
 	}
 	if err := q.TouchConversation(ctx, assistantdb.TouchConversationParams{
 		ID: conversationID, ExpiresAt: now.Add(conversationTTL), UpdatedAt: &now,
 	}); err != nil {
-		return id, "", err
+		return id, "", nil, err
 	}
-	return id, isoTimestamp(&now, now), tx.Commit(ctx)
+	return id, isoTimestamp(&now, now), chart, tx.Commit(ctx)
 }
 
 // runCoordinator is AIAssistantTurnCoordinator.run. requireConsent is
@@ -159,6 +168,7 @@ func (h *handlers) runCoordinator(ctx context.Context, requireConsent func() err
 	}
 
 	var out turnOutcome
+	var chart *AssistantChart
 	if ask != nil {
 		if onEvent != nil {
 			onEvent("Writing the memo…")
@@ -170,13 +180,14 @@ func (h *handlers) runCoordinator(ctx context.Context, requireConsent func() err
 		out.text, out.memo = "Memo on "+card.Symbol+" is ready.", &card
 	} else {
 		opt.extended = !hasFiles && h.extendedToolsAllowed(ctx, scoped, client, conversationID)
+		opt.charts = h.chartsForTurn(ctx, userID, !hasFiles && h.qToolsAllowed(ctx, h.chartTool, userID, scoped, conversationID))
 		res, err := h.runTurn(ctx, resolved, userID, conversationID, opt)
 		if err != nil {
 			return turnOutcome{}, err
 		}
-		out.text, out.pendingAction = res.text, res.pendingAction
+		out.text, out.pendingAction, chart = res.text, res.pendingAction, res.chart
 	}
-	if out.messageID, out.messageCreatedAt, err = h.persistReply(ctx, userID, conversationID, out.text); err != nil {
+	if out.messageID, out.messageCreatedAt, out.chart, err = h.persistReply(ctx, userID, conversationID, out.text, chart); err != nil {
 		return turnOutcome{}, err
 	}
 	return out, nil
@@ -196,7 +207,7 @@ func (h *handlers) proposeWatchTurn(ctx context.Context, intent *watchIntent, us
 		return turnOutcome{}, err
 	}
 	out := turnOutcome{text: proposalText(intent), pendingAction: &action, watchProposal: args.proposal()}
-	if out.messageID, out.messageCreatedAt, err = h.persistReply(ctx, userID, conversationID, out.text); err != nil {
+	if out.messageID, out.messageCreatedAt, _, err = h.persistReply(ctx, userID, conversationID, out.text, nil); err != nil {
 		return turnOutcome{}, err
 	}
 	return out, nil

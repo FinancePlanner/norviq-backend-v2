@@ -126,10 +126,11 @@ func (h *handlers) turnHTTP(c *echo.Context, onEvent eventSink) (turnResponse, e
 		ConversationID: convID,
 		Message: messageResponse{
 			ID: apijson.FormatUUID(outcome.messageID), ConversationID: convID, Role: roleAssistant,
-			Content: outcome.text, CreatedAt: outcome.messageCreatedAt, Origin: &origin,
+			Content: outcome.text, CreatedAt: outcome.messageCreatedAt, Origin: &origin, Chart: outcome.chart,
 		},
 		Memo:          outcome.memo,
 		WatchProposal: outcome.watchProposal,
+		Chart:         outcome.chart,
 	}
 	if outcome.pendingAction != nil {
 		dto, err := h.pendingActionDTO(*outcome.pendingAction, statusPending, h.now())

@@ -18319,7 +18319,107 @@ components:
           type: string
           nullable: true
           description: Caption shown above a proactive bubble, e.g. "Standing task" or "Daily tip".
+        chart:
+          allOf:
+            - $ref: '#/components/schemas/AssistantChart'
+          nullable: true
+          description: >-
+            The chart an assistant reply was sent with. Absent when there is none, and when a
+            stored chart can no longer be read. `content` stands alone without it.
       required: [id, conversationId, role, content, createdAt]
+
+    AssistantChart:
+      type: object
+      description: >-
+        A chart of company fundamentals shown under a Q reply. Every number comes from the
+        server's market data, never from the model.
+      properties:
+        version:
+          type: integer
+          description: Shape of this object, currently 1. Clients ignore a chart whose version they do not know.
+        id:
+          type: string
+          format: uuid
+        title: { type: string }
+        subtitle: { type: string, nullable: true }
+        periodLabel:
+          type: string
+          description: The first panel's period range, e.g. "FY2022 – FY2024". Each panel keeps its own `periods`.
+        source:
+          type: string
+          description: Where the data comes from, for attribution.
+        footnote:
+          type: string
+          nullable: true
+          description: What was left out and which reporting currencies differ. Absent when there is nothing to say.
+        panels:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/AssistantChartPanel'
+      required: [version, id, title, periodLabel, source, panels]
+
+    AssistantChartPanel:
+      type: object
+      description: One metric for one or more companies.
+      properties:
+        title: { type: string }
+        kind:
+          type: string
+          enum: [line, area, bar]
+        format:
+          type: string
+          enum: [currency, percent, ratio, perShare, shares]
+          description: How to show the values. A `percent` value is a fraction, so 0.46 is 46%.
+        currency:
+          type: string
+          nullable: true
+          description: >-
+            The currency every series reports in. Absent when the metric has none, or when the
+            companies report in different currencies; the chart's `footnote` then names them.
+        headline:
+          allOf:
+            - $ref: '#/components/schemas/AssistantChartHeadline'
+          nullable: true
+          description: Present only on a panel with one series.
+        periods:
+          type: array
+          items: { type: string }
+        series:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/AssistantChartSeries'
+      required: [title, kind, format, periods, series]
+
+    AssistantChartHeadline:
+      type: object
+      description: The latest reported value, in the panel's `format`.
+      properties:
+        value: { type: number, format: double }
+        caption: { type: string }
+      required: [value, caption]
+
+    AssistantChartSeries:
+      type: object
+      properties:
+        symbol: { type: string }
+        label: { type: string }
+        latest:
+          type: number
+          format: double
+          nullable: true
+          description: The last value that is not null.
+        values:
+          type: array
+          description: One entry per panel period, in the same order; null marks a period with no reported value.
+          items:
+            type: number
+            format: double
+            nullable: true
+      required: [symbol, label, values]
 
     AIMessageOrigin:
       type: string
@@ -18476,6 +18576,13 @@ components:
           description: >-
             Present when the turn proposes a standing task. `kind` is then `confirmation_required`
             and `pendingAction.toolName` is `create_watch`.
+        chart:
+          allOf:
+            - $ref: '#/components/schemas/AssistantChart'
+          nullable: true
+          description: >-
+            The chart to show under the reply, the same value as `message.chart`. Absent when the
+            turn built none, and when `kind` is `confirmation_required`.
       required: [kind, conversationId, message]
 
     PositionMemoCard:

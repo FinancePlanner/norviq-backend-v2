@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"encoding/json"
 	"strings"
 
 	"norviq-api/internal/features/market"
@@ -232,4 +233,41 @@ func newAssistantChart(spec chartSpec, panels []AssistantChartPanel, footnotes [
 		c.Footnote = &f
 	}
 	return c
+}
+
+// sealChart encrypts a chart for ai_messages.chart_encrypted; nil stays NULL.
+func (h *handlers) sealChart(chart *AssistantChart) ([]byte, error) {
+	if chart == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(chart)
+	if err != nil {
+		return nil, err
+	}
+	return h.pii.EncryptString(string(raw))
+}
+
+// openChart reads a stored chart back. One that cannot be read, or is of
+// another version, is left out so the conversation still loads. The log names
+// the message and the reason only: a decode error can quote the chart.
+func (h *handlers) openChart(messageID uuid.UUID, sealed []byte) *AssistantChart {
+	if sealed == nil {
+		return nil
+	}
+	omit := func(reason string) *AssistantChart {
+		h.d.Logger.Warn("ai_chart_omitted", "message_id", messageID, "reason", reason)
+		return nil
+	}
+	plain, err := h.pii.DecryptString(sealed)
+	if err != nil {
+		return omit("decrypt")
+	}
+	var chart AssistantChart
+	if json.Unmarshal([]byte(plain), &chart) != nil {
+		return omit("decode")
+	}
+	if chart.Version != assistantChartVersion {
+		return omit("version")
+	}
+	return &chart
 }

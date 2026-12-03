@@ -84,6 +84,9 @@ type turnOptions struct {
 	documentsEnabled bool
 	client           clientContext
 	extended         bool
+	// charts offers build_chart; see chartsForTurn. A turn that is read-only or
+	// has a file never offers it, whatever this says.
+	charts bool
 }
 
 func (o turnOptions) hasFiles() bool {
@@ -93,6 +96,9 @@ func (o turnOptions) hasFiles() bool {
 type turnResult struct {
 	text          string
 	pendingAction *assistantdb.AiPendingAction
+	// chart is the last chart the turn built. A turn that ends in a pending
+	// action has none.
+	chart *AssistantChart
 }
 
 func trimSwiftSpace(s string) string { return strings.TrimFunc(s, unicode.IsSpace) }
@@ -196,12 +202,18 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 		if opt.extended {
 			tools = append(tools, extendedReadToolDefinitions()...)
 		}
+		if opt.charts {
+			tools = append(tools, buildChartToolDefinition())
+		}
 	}
 	offered := make(map[string]bool, len(tools))
 	for i := range tools {
 		offered[tools[i].Function.Name] = true
 	}
 	inlineWrites := 0
+	// One slot per run: a credential fallback runs generate again and must not
+	// inherit the failed run's chart.
+	var slot chartSlot
 
 	for round := range maxToolRounds {
 		message, err := client.Chat(ctx, messages, tools, "")
@@ -219,7 +231,7 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 		}
 		calls := message.ToolCalls
 		if len(calls) == 0 {
-			return turnResult{text: responseText(message.Content)}, nil
+			return turnResult{text: responseText(message.Content), chart: slot.chart}, nil
 		}
 
 		messages = append(messages, message)
@@ -235,6 +247,19 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 				}
 				emit(activityLabel(name))
 				out, err := h.reads.execute(ctx, name, call.Function.Arguments, userID)
+				if err != nil {
+					if ctx.Err() != nil {
+						return turnResult{}, ctx.Err()
+					}
+					h.d.Logger.Warn("ai_read_tool_failed", "tool", name, "error", err)
+					out = readToolFailure
+				}
+				messages = append(messages, toolMessage(out, call.ID, name))
+				continue
+			}
+			if name == buildChartToolName && offered[name] {
+				emit(activityLabel(name))
+				out, err := h.reads.buildChart(ctx, parseArgs(call.Function.Arguments), userID, &slot)
 				if err != nil {
 					if ctx.Err() != nil {
 						return turnResult{}, ctx.Err()
@@ -330,7 +355,7 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 	if err != nil {
 		return turnResult{}, err
 	}
-	return turnResult{text: responseText(final.Content)}, nil
+	return turnResult{text: responseText(final.Content), chart: slot.chart}, nil
 }
 
 // countCalls counts a round's calls to one tool, under any of its names.

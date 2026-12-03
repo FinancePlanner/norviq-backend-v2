@@ -159,6 +159,9 @@ type ProvenanceAttempt struct {
 	// Error is a failure's class, never its message (see attemptErrorClass).
 	Error      string `json:"error,omitempty"`
 	DurationMs int64  `json:"durationMs"`
+	// Stage names the pass an attempt belongs to: "translate" for the pt-PT
+	// translation. Omitted means the write pass.
+	Stage string `json:"stage,omitempty"`
 }
 
 // EditionInstrument is one quote with its raw numbers and provenance.

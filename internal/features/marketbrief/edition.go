@@ -512,7 +512,7 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		// The day fields belong to the quote's session: shown only when that
 		// is the edition's trading date. The 52-week range is not
 		// session-bound.
-		if LocalDate(q.MarketTime) == due.TradingDate {
+		if quoteInSession(q, due.TradingDate) {
 			row.DayLow, row.DayHigh = consistentRange(q.DayLow, q.DayHigh, q.Price, meta.precision)
 			if meta.assetClass == AssetFuture || meta.assetClass == AssetCommodity {
 				row.Volume = q.Volume
@@ -545,6 +545,12 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		})
 	}
 	return e
+}
+
+// quoteInSession reports whether q was last traded on the trading date, the
+// condition under which its day fields are shown or quoted.
+func quoteInSession(q yahoochart.Quote, tradingDate string) bool {
+	return LocalDate(q.MarketTime) == tradingDate
 }
 
 // consistentRange rounds a low/high pair to precision, or returns nils unless

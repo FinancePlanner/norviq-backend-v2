@@ -128,14 +128,12 @@ func buildFacts(slot, tradingDate string, quotes []yahoochart.Quote, news []news
 			bps := changeBps(q)
 			fq.ChangeBps = &bps
 		}
-		round := func(v *float64) *float64 {
-			if v == nil {
-				return nil
-			}
-			r := roundTo(*v, places)
-			return &r
+		// Same validity rules as the edition: the day range only for the
+		// trading date's session, every range consistent with the price.
+		if quoteInSession(q, tradingDate) {
+			fq.DayLow, fq.DayHigh = consistentRange(q.DayLow, q.DayHigh, q.Price, places)
 		}
-		fq.DayLow, fq.DayHigh, fq.YearLow, fq.YearHigh = round(q.DayLow), round(q.DayHigh), round(q.YearLow), round(q.YearHigh)
+		fq.YearLow, fq.YearHigh = consistentRange(q.YearLow, q.YearHigh, q.Price, places)
 		f.Quotes = append(f.Quotes, fq)
 	}
 	if c := curveFor(quotes, sessions); c != nil {

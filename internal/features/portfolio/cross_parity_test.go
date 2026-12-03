@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"norviq-api/internal/features"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/server"
 	"norviq-api/internal/testutil"
 
@@ -37,11 +38,16 @@ import (
 //
 // The fixture is seeded relative to today (UTC) and the production clocks are
 // not pinned, so date-valued keys (parityDateKeys) are compared by shape
-// only; every amount, percent and count is compared exactly. A run that
-// straddles midnight UTC, or runs on 1-3 January (the performance ytd
-// baseline then falls inside the seeded days), can differ.
+// only; every amount, percent and count is compared exactly, with one
+// exception. The performance changes.ytd is measured from 1 January, or from
+// the oldest snapshot when that is later. In the first days of a year
+// 1 January is after the oldest seeded day, so ytd is measured from another
+// day than in the golden, or is absent: on those days changes.ytd alone is
+// removed from both bodies (parityYTDInSeededDays). A run that straddles
+// midnight UTC can still differ.
 func TestOneNumberAcrossEndpoints(t *testing.T) {
 	t.Run("flag off: bodies equal the branch base", func(t *testing.T) {
+		dropsYTD := parityYTDInSeededDays(time.Now())
 		parityEnv(t, "false")
 		a := parityApp(t)
 		paritySeed(t, a)
@@ -51,7 +57,12 @@ func TestOneNumberAcrossEndpoints(t *testing.T) {
 			if r.Status != http.StatusOK {
 				t.Fatalf("%s: status %d: %s", p, r.Status, r.Body)
 			}
-			for _, d := range compareGolden(p, parityGoldens[p], r.Body) {
+			golden, body := parityGoldens[p], r.Body
+			if p == parityPerformance && dropsYTD {
+				t.Logf("%s: changes.ytd not compared: 1 January is after the oldest seeded day", p)
+				golden, body = string(dropYTD(t, []byte(golden))), dropYTD(t, body)
+			}
+			for _, d := range compareGolden(p, golden, body) {
 				t.Errorf("%s: %s", p, d)
 			}
 		}
@@ -189,7 +200,113 @@ func TestOneNumberAcrossEndpoints(t *testing.T) {
 	})
 }
 
+// The decision to drop changes.ytd agrees with the production builder: run on
+// the seeded days at each date, its ytd equals the golden's exactly when the
+// decision is to keep comparing it.
+func TestParityYTDBaselineInSeededDays(t *testing.T) {
+	var golden struct {
+		Changes struct {
+			YTD struct {
+				Absolute float64 `json:"absolute"`
+			} `json:"ytd"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(parityGoldens[parityPerformance]), &golden); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		day  string
+		want bool
+	}{
+		{"2026-12-31", false},
+		{"2027-01-01", true},
+		{"2027-01-02", true},
+		{"2027-01-03", true},
+		{"2027-01-04", false},
+	} {
+		t.Run(tc.day, func(t *testing.T) {
+			now, err := time.Parse("2006-01-02", tc.day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(15 * time.Hour)
+			if got := parityYTDInSeededDays(now); got != tc.want {
+				t.Errorf("parityYTDInSeededDays = %v, want %v", got, tc.want)
+			}
+			var days []portfolio.PerformanceDay
+			for back := paritySnapshotDays; back >= 1; back-- {
+				a, b := paritySnapshotValues(back)
+				days = append(days, portfolio.PerformanceDay{Date: portfolio.AddDays(portfolio.StartOfDay(now), -back), TotalValue: a + b + 200})
+			}
+			c := portfolio.PerformanceChanges(days, now)
+			if c == nil {
+				t.Fatal("no changes")
+			}
+			asGolden := c.YTD != nil && c.YTD.Absolute == golden.Changes.YTD.Absolute
+			if asGolden == tc.want {
+				t.Errorf("production ytd %+v (golden absolute %v), but the decision to drop it is %v", c.YTD, golden.Changes.YTD.Absolute, tc.want)
+			}
+		})
+	}
+}
+
+// Dropping changes.ytd hides that key only: a body without it, or with
+// another value in it, then equals the golden, and any other change still
+// shows.
+func TestParityDropYTD(t *testing.T) {
+	golden := parityGoldens[parityPerformance]
+	const ytd = `"ytd":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"ytd"},`
+	if strings.Count(golden, ytd) != 1 {
+		t.Fatal("the golden no longer holds the ytd literal")
+	}
+	for name, tc := range map[string]struct {
+		body  string
+		diffs int
+	}{
+		"absent":         {strings.Replace(golden, ytd, "", 1), 0},
+		"another value":  {strings.Replace(golden, `"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"ytd"`, `"absolute":17,"fromDate":"2026-12-01","toDate":"2026-12-02","basis":"ytd"`, 1), 0},
+		"day changed":    {strings.Replace(golden, `"absolute":17`, `"absolute":18`, 1), 1},
+		"inception gone": {strings.Replace(golden, `"sinceInception"`, `"renamed"`, 1), 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := compareGolden(parityPerformance, string(dropYTD(t, []byte(golden))), dropYTD(t, []byte(tc.body)))
+			if len(got) != tc.diffs {
+				t.Errorf("diffs %v, want %d", got, tc.diffs)
+			}
+		})
+	}
+}
+
 // MARK: - golden compare
+
+const parityPerformance = "/v1/portfolio/performance"
+
+// parityYTDInSeededDays reports whether 1 January of now's year (UTC) is
+// after the oldest seeded snapshot day.
+func parityYTDInSeededDays(now time.Time) bool {
+	oldest := portfolio.AddDays(portfolio.StartOfDay(now), -paritySnapshotDays)
+	newYear := time.Date(now.UTC().Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+	return newYear.After(oldest)
+}
+
+// dropYTD is a performance body without changes.ytd.
+func dropYTD(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var body map[string]any
+	if err := d.Decode(&body); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	if changes, ok := body["changes"].(map[string]any); ok {
+		delete(changes, "ytd")
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
 
 // parityDateKeys hold a date or a timestamp, from the wall clock or the
 // fixture's days relative to today: where the golden holds one, compared by
@@ -303,7 +420,7 @@ func compareGolden(path, golden string, got []byte) []string {
 
 // parityGoldens are the flag-off bodies GET returns at the branch base
 // (1fdcc7a) for paritySeed, captured once in a temporary worktree at that
-// commit with this file's fixture.
+// commit with the same seeded rows.
 var parityGoldens = map[string]string{
 	"/v1/portfolio/summary":     `{"baseCurrency":"USD","totalValue":2600,"totalCost":2200,"unrealizedPnl":200,"realizedPnl":0,"cashBalance":200,"allocation":[{"symbol":"NOVO","value":1400,"currency":"DKK","valueInBase":1400,"baseCurrency":"USD"},{"symbol":"AAPL","value":1000,"currency":"USD","valueInBase":1000,"baseCurrency":"USD"},{"symbol":"CASH","value":200,"currency":"USD","valueInBase":200,"baseCurrency":"USD"}],"dayChange":6,"dayChangePercent":0.23,"unrealizedPnlPercent":9.09,"asOf":"2026-12-03","fx":{"source":null,"asOf":null,"converted":false}}`,
 	"/v1/portfolio/performance": `{"baseCurrency":"USD","points":[{"date":"2026-11-30","value":2549,"costBasis":2200,"source":"live"},{"date":"2026-12-01","value":2566,"costBasis":2200,"source":"live"},{"date":"2026-12-02","value":2583,"costBasis":2200,"source":"live"}],"range":"1M","asOf":"2026-12-02","changes":{"day":{"percent":0.006625097427903352,"absolute":17,"fromDate":"2026-12-01","toDate":"2026-12-02","basis":"previousTradingDay"},"ytd":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"ytd"},"sinceInception":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"inception"}}}`,
@@ -379,6 +496,15 @@ func parityApp(t *testing.T) *testutil.App {
 	return testutil.NewApp(t, mounted)
 }
 
+// paritySnapshotDays is how many days back, from yesterday, have snapshots.
+const paritySnapshotDays = 3
+
+// paritySnapshotValues are lists A and B's snapshot market values back days
+// ago.
+func paritySnapshotValues(back int) (a, b float64) {
+	return 1000 - 10*float64(back), 1400 - 7*float64(back)
+}
+
 func parityExec(t *testing.T, a *testutil.App, sql string, args ...any) {
 	t.Helper()
 	if _, err := a.Deps.DB.Exec(context.Background(), sql, args...); err != nil {
@@ -450,13 +576,14 @@ func paritySeed(t *testing.T, a *testutil.App) {
 			parityExec(t, a, `INSERT INTO fx_daily_rates (id, date, base, quote, rate) VALUES (gen_random_uuid(), $1, 'EUR', $2, $3::numeric)`, day(back), r[0], r[1])
 		}
 	}
-	for back := 1; back <= 3; back++ {
+	for back := 1; back <= paritySnapshotDays; back++ {
+		marketA, marketB := paritySnapshotValues(back)
 		for _, s := range []struct {
 			list               uuid.UUID
 			market, cost, cash float64
 		}{
-			{parityListA, 1000 - 10*float64(back), 900, 200},
-			{parityListB, 1400 - 7*float64(back), 1300, 0},
+			{parityListA, marketA, 900, 200},
+			{parityListB, marketB, 1300, 0},
 		} {
 			parityExec(t, a, `INSERT INTO portfolio_value_snapshots (id, user_id, portfolio_list_id, captured_on, currency, market_value, cost_basis,
 				cash_balance, position_count, source, priced_symbols, missing_symbols, created_at)

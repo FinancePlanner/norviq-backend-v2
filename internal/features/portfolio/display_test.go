@@ -94,10 +94,10 @@ func TestCurrenciesInUseIncludesDisplayCurrency(t *testing.T) {
 	}
 }
 
-// migration00010SQL reads the backfill UPDATE from the migration file itself.
-func migration00010SQL(t *testing.T) string {
+// migration00012SQL reads the backfill UPDATE from the migration file itself.
+func migration00012SQL(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile("../../../db/migrations/00010_display_currency.sql")
+	b, err := os.ReadFile("../../../db/migrations/00012_display_currency.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,11 +107,11 @@ func migration00010SQL(t *testing.T) string {
 			return strings.TrimSpace(stmt)
 		}
 	}
-	t.Fatal("no backfill UPDATE block in 00010_display_currency.sql")
+	t.Fatal("no backfill UPDATE block in 00012_display_currency.sql")
 	return ""
 }
 
-func TestMigration00010MarksConvertedRows(t *testing.T) {
+func TestMigration00012MarksConvertedRows(t *testing.T) {
 	app := testutil.NewApp(t, nil)
 	ctx := context.Background()
 	db := app.Deps.DB
@@ -135,7 +135,7 @@ func TestMigration00010MarksConvertedRows(t *testing.T) {
 	withMissing := insert("2026-11-21", nil, []string{"DKK"})
 	neither := insert("2026-11-22", nil, nil)
 
-	if _, err := db.Exec(ctx, migration00010SQL(t)); err != nil {
+	if _, err := db.Exec(ctx, migration00012SQL(t)); err != nil {
 		t.Fatal(err)
 	}
 	conv := func(id uuid.UUID) bool {

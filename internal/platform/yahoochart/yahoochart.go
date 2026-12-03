@@ -61,6 +61,11 @@ type Quote struct {
 	// Currency is the quote currency Yahoo reports ("USD", "EUR"), nil when
 	// absent. Index levels are points, but the field still names the market.
 	Currency *string
+	// DayHigh, DayLow, YearHigh and YearLow are Yahoo's regular-session and
+	// 52-week range, nil when absent, non-finite or not positive. Volume is
+	// nil when absent or not positive: Yahoo zero-fills it for indices.
+	DayHigh, DayLow, YearHigh, YearLow *float64
+	Volume                             *int64
 }
 
 // ChangePercent is IndexQuote.changePercent.
@@ -95,7 +100,7 @@ func New(baseURL string, client *http.Client, logger *slog.Logger) *Client {
 	return &Client{BaseURL: baseURL, HTTP: client, Logger: logger}
 }
 
-// Quotes implements QuoteProvider. Sequential on purpose: about a dozen
+// Quotes implements QuoteProvider. Sequential on purpose: 21 or 22
 // calls twice a day does not need concurrency, and a burst is what gets an
 // IP throttled.
 func (c *Client) Quotes(ctx context.Context, symbols []string, now time.Time) []Quote {
@@ -188,8 +193,15 @@ type quoteMeta struct {
 	Symbol             *string  `json:"symbol"`
 	RegularMarketPrice *float64 `json:"regularMarketPrice"`
 	ChartPreviousClose *float64 `json:"chartPreviousClose"`
+	FulldayChange      *float64 `json:"fulldayChange"`
+	FulldayPrice       *float64 `json:"fulldayPrice"`
 	RegularMarketTime  *float64 `json:"regularMarketTime"`
 	Currency           *string  `json:"currency"`
+	DayHigh            *float64 `json:"regularMarketDayHigh"`
+	DayLow             *float64 `json:"regularMarketDayLow"`
+	YearHigh           *float64 `json:"fiftyTwoWeekHigh"`
+	YearLow            *float64 `json:"fiftyTwoWeekLow"`
+	Volume             *float64 `json:"regularMarketVolume"`
 }
 
 // decodeResults decodes the chart envelope into one T per result, failing
@@ -217,7 +229,19 @@ func decodeResults[T any](data []byte, symbolOf func(*T) *string) ([]T, error) {
 }
 
 // ParseQuote is YahooChartQuoteProvider.parse: nil (no error) for Yahoo's
-// error envelope or a meta without a positive price and previous close.
+// error envelope or a meta without a positive price, a usable baseline and a
+// time.
+//
+// The baseline is fulldayPrice - fulldayChange, Yahoo's own day change, when
+// that is present, non-zero and leaves a positive number. fulldayChange is
+// relative to fulldayPrice, which can differ from regularMarketPrice; without
+// a positive fulldayPrice, regularMarketPrice stands in. Quote.Price stays
+// regularMarketPrice. meta.chartPreviousClose is
+// not trusted on its own: on a range=1d chart it can be the close from two
+// sessions back (on 2026-11-26 Hang Seng reported 22219.7 against a true
+// previous close of 21966.01, so the brief showed +0.14% for a +1.19% day).
+// Yahoo zero-fills fields it lacks, so a zero fulldayChange means unknown,
+// not flat; it falls back to chartPreviousClose like an absent one.
 func ParseQuote(data []byte) (*Quote, error) {
 	type result struct {
 		Meta *quoteMeta `json:"meta"`
@@ -232,18 +256,54 @@ func ParseQuote(data []byte) (*Quote, error) {
 		return nil, err
 	}
 	m := results[0].Meta
-	if m.RegularMarketPrice == nil || !finitePositive(*m.RegularMarketPrice) ||
-		m.ChartPreviousClose == nil || !finitePositive(*m.ChartPreviousClose) ||
-		m.RegularMarketTime == nil {
+	if m.RegularMarketPrice == nil || !finitePositive(*m.RegularMarketPrice) || m.RegularMarketTime == nil {
+		return nil, nil
+	}
+	fullday := *m.RegularMarketPrice
+	if m.FulldayPrice != nil && finitePositive(*m.FulldayPrice) {
+		fullday = *m.FulldayPrice
+	}
+	var prev float64
+	switch {
+	case m.FulldayChange != nil && *m.FulldayChange != 0 && finitePositive(fullday-*m.FulldayChange):
+		prev = fullday - *m.FulldayChange
+	case m.ChartPreviousClose != nil && finitePositive(*m.ChartPreviousClose):
+		prev = *m.ChartPreviousClose
+	default:
 		return nil, nil
 	}
 	return &Quote{
 		Symbol:        *m.Symbol,
 		Price:         *m.RegularMarketPrice,
-		PreviousClose: *m.ChartPreviousClose,
+		PreviousClose: prev,
 		MarketTime:    unixSeconds(*m.RegularMarketTime),
 		Currency:      nonEmpty(m.Currency),
+		DayHigh:       positive(m.DayHigh),
+		DayLow:        positive(m.DayLow),
+		YearHigh:      positive(m.YearHigh),
+		YearLow:       positive(m.YearLow),
+		Volume:        positiveInt(m.Volume),
 	}, nil
+}
+
+// positive is v when present, finite and > 0, else nil.
+func positive(v *float64) *float64 {
+	if v == nil || !finitePositive(*v) {
+		return nil
+	}
+	return v
+}
+
+// positiveInt is a whole-number volume when v is present, finite and > 0.
+func positiveInt(v *float64) *int64 {
+	if v == nil || !finitePositive(*v) || *v >= math.MaxInt64 {
+		return nil
+	}
+	n := int64(math.Round(*v))
+	if n <= 0 {
+		return nil
+	}
+	return &n
 }
 
 func nonEmpty(s *string) *string {

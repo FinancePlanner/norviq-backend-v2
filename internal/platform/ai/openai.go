@@ -216,11 +216,30 @@ func completeResumingTruncation(
 				ToolCalls:        next.Message.ToolCalls,
 				ReasoningDetails: next.Message.ReasoningDetails,
 				Reasoning:        next.Message.Reasoning,
+				Usage:            result.Message.Usage.plus(next.Message.Usage),
+				Sources:          mergeSources(result.Message.Sources, next.Message.Sources),
 			},
 			FinishReason: next.FinishReason,
 		}
 	}
 	return result.Message, nil
+}
+
+// mergeSources joins two rounds' sources, de-duplicated by URL, first wins.
+// It stays nil when neither round ran a search tool.
+func mergeSources(first, later []WebSource) []WebSource {
+	if first == nil && later == nil {
+		return nil
+	}
+	merged := make([]WebSource, 0, len(first)+len(later))
+	seen := map[string]bool{}
+	for _, s := range append(append([]WebSource(nil), first...), later...) {
+		if !seen[s.URL] {
+			seen[s.URL] = true
+			merged = append(merged, s)
+		}
+	}
+	return merged
 }
 
 func (c *OpenAIClient) logger() *slog.Logger {
@@ -351,6 +370,10 @@ func (c *OpenAIClient) completion(ctx context.Context, messages []Message, tools
 	)
 	if choice.Message.HasNoUsableOutput() {
 		logger.Warn(fmt.Sprintf("ai_completion_empty finish_reason=%s model=%s", finishReason, responseModel))
+	}
+	if u := decoded.Usage; u != nil {
+		// No search count: OpenRouter's `:online` does not report one.
+		choice.Message.Usage = &Usage{InputTokens: intOr(u.PromptTokens, 0), OutputTokens: intOr(u.CompletionTokens, 0)}
 	}
 	return Completion(choice), nil
 }

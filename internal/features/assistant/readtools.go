@@ -352,6 +352,8 @@ func activityLabel(tool string) string {
 		return "Reading your portfolio…"
 	case "get_quote", "search_symbols":
 		return "Looking up the market…"
+	case buildChartToolName:
+		return "Building a chart…"
 	case "get_insights":
 		return "Reading market insights…"
 	case "get_financial_goals":

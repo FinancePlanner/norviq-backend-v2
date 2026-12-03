@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -616,4 +617,530 @@ func TestReportLongStoryStaysAboveFooter(t *testing.T) {
 	if cut < 3 {
 		t.Fatalf("%d paragraphs end in an ellipsis; want the dek and both stories cut", cut)
 	}
+}
+
+// methodologyHeading is where a methodology item's tracked label starts:
+// labels are drawn uppercased a glyph at a time, without the spaces, and may
+// wrap, so the label's first line is a prefix of the squashed heading.
+func methodologyHeading(rec *RecordingSurface, heading string) (Op, bool) {
+	want := strings.ReplaceAll(strings.ToUpper(heading), " ", "")
+	for _, op := range textRuns(rec) {
+		if op.Font == SansSemiBold && op.Size == labelSize && len(op.Text) >= 6 && strings.HasPrefix(want, op.Text) {
+			return op, true
+		}
+	}
+	return Op{}, false
+}
+
+// Market sessions are their own methodology item, before "Not available",
+// and only when there are some: a regular day draws exactly what it drew.
+func TestReportMarketSessions(t *testing.T) {
+	for _, lang := range []string{"en", "pt-PT"} {
+		t.Run(lang, func(t *testing.T) {
+			str := reportStringsFor(lang)
+			line, missing := "US stocks — shortened session (closes 13:00 ET)", "Euro Stoxx 50 — quote"
+			if lang == "pt-PT" {
+				line, missing = "Ações dos EUA — sessão reduzida (fecha às 13:00 ET)", "Euro Stoxx 50 — cotação"
+			}
+
+			regular := fixtureDoc(lang)
+			regular.Missing = []string{missing}
+			rec, _ := recordReport(regular)
+			if _, ok := methodologyHeading(rec, str.marketSessions); ok {
+				t.Fatalf("%q drawn without sessions", str.marketSessions)
+			}
+			empty := regular
+			empty.Sessions = []string{}
+			if recEmpty, _ := recordReport(empty); !reflect.DeepEqual(recEmpty.Ops, rec.Ops) {
+				t.Fatal("an empty Sessions changed the drawing")
+			}
+
+			d := regular
+			d.Sessions = []string{line}
+			rec, _ = recordReport(d)
+			sessions, ok := methodologyHeading(rec, str.marketSessions)
+			if !ok {
+				t.Fatalf("no %q heading", str.marketSessions)
+			}
+			notAvailable, ok := methodologyHeading(rec, str.notAvailable)
+			if !ok {
+				t.Fatalf("no %q heading", str.notAvailable)
+			}
+			if sessions.Page > notAvailable.Page || (sessions.Page == notAvailable.Page && sessions.Y >= notAvailable.Y) {
+				t.Errorf("sessions at p%d y%.1f, not before %q at p%d y%.1f", sessions.Page, sessions.Y, str.notAvailable, notAvailable.Page, notAvailable.Y)
+			}
+			var drawn bool
+			for _, op := range textRuns(rec) {
+				drawn = drawn || (op.Text == line && op.Page == sessions.Page && op.Y == sessions.Y)
+			}
+			if !drawn {
+				t.Errorf("%q is not drawn beside its heading", line)
+			}
+
+			only := d
+			only.Missing = nil
+			rec, _ = recordReport(only)
+			if _, ok := methodologyHeading(rec, str.marketSessions); !ok {
+				t.Errorf("no %q heading without missing items", str.marketSessions)
+			}
+			if _, ok := methodologyHeading(rec, str.notAvailable); ok {
+				t.Errorf("%q drawn with nothing missing", str.notAvailable)
+			}
+		})
+	}
+}
+
+// snapshotDoc is the fixture with every S3 field: ranges and a session tag
+// on the cards, the morning's earnings and how the edition was written.
+func snapshotDoc(lang string) Doc {
+	d := fixtureDoc(lang)
+	ranges := []string{
+		"Day 24,950.10–26,540.00 · 52w 19,100.25–26,800.75 · Vol 812,345,678",
+		"Day 6,890.00–7,180.20 · 52w 5,600.10–7,210.00",
+		"52w 41,200.00–49,600.30",
+		"",
+	}
+	session, written := "Shortened session", []string{
+		"Written by backup model · generated in 41 s",
+		"1 sentence removed by the number check",
+		"Earlier attempt claude-haiku-5-5: unusable reply",
+	}
+	ers := []Story{
+		{Rank: 1, Text: "Walmart reports before the bell, with guidance in focus after a strong holiday quarter.", Tickers: []string{"WMT"}, SourceHost: "reuters.com"},
+		{Rank: 2, Text: "Deere reports later in the day.", Tickers: []string{"DE"}},
+	}
+	if lang == "pt-PT" {
+		ranges[0] = "Dia 24.950,10–26.540,00 · 52 sem. 19.100,25–26.800,75 · Vol. 812.345.678"
+		ranges[1] = "Dia 6.890,00–7.180,20 · 52 sem. 5.600,10–7.210,00"
+		ranges[2] = "52 sem. 41.200,00–49.600,30"
+		session, written = "Sessão reduzida", []string{
+			"Escrito por modelo de reserva · gerado em 41 s",
+			"2 frases removidas pela verificação de números",
+			"Tentativa anterior claude-haiku-5-5: resposta inutilizável",
+		}
+		ers[0].Text = "A Walmart apresenta resultados antes da abertura."
+		ers[1].Text = "A Deere apresenta mais tarde."
+	}
+	for i := range d.Cards {
+		d.Cards[i].Ranges = ranges[i]
+	}
+	d.Cards[0].Session = session
+	d.Earnings = ers
+	d.Written = written
+	return d
+}
+
+func shownContains(shown []string, want string) bool {
+	for _, s := range shown {
+		if strings.Contains(s, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestReportSnapshotMetadata(t *testing.T) {
+	for _, lang := range []string{"en", "pt-PT"} {
+		t.Run(lang, func(t *testing.T) {
+			earnings, written, day := "Earnings today", "Written by", "Day "
+			if lang == "pt-PT" {
+				earnings, written, day = "Resultados hoje", "Escrito por", "Dia "
+			}
+			d := snapshotDoc(lang)
+			b, _, err := Render(FormatPDF, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shown := pdfShownText(t, b)
+			// Section headings are tracked caps, shown a glyph at a time.
+			heading := strings.ToUpper(strings.ReplaceAll(earnings, " ", ""))
+			if !strings.Contains(strings.Join(shown, ""), heading) {
+				t.Errorf("the PDF does not show the %q heading", earnings)
+			}
+			for _, want := range []string{d.Cards[0].Ranges, d.Cards[2].Ranges, d.Written[0], d.Written[2], d.Earnings[0].Text[:20]} {
+				if !shownContains(shown, want) {
+					t.Errorf("the PDF does not show %q", want)
+				}
+			}
+
+			plain, _, err := Render(FormatPDF, fixtureDoc(lang))
+			if err != nil {
+				t.Fatal(err)
+			}
+			plainShown := pdfShownText(t, plain)
+			if strings.Contains(strings.Join(plainShown, ""), heading) {
+				t.Errorf("a plain edition shows the %q heading", earnings)
+			}
+			for _, s := range plainShown {
+				// The disclaimer is "Escrito por IA…": the AI, not a model's name.
+				if strings.Contains(s, earnings) || strings.HasPrefix(s, day) || strings.HasPrefix(s, "52") ||
+					(strings.Contains(s, written) && !strings.HasPrefix(s, "Escrito por IA")) {
+					t.Errorf("a plain edition shows %q", s)
+				}
+			}
+			// Empty, not nil, draws nothing either.
+			empty := fixtureDoc(lang)
+			empty.Earnings, empty.Written = []Story{}, []string{}
+			recPlain, _ := recordReport(fixtureDoc(lang))
+			if recEmpty, _ := recordReport(empty); !reflect.DeepEqual(recEmpty.Ops, recPlain.Ops) {
+				t.Error("empty Earnings and Written changed the drawing")
+			}
+		})
+	}
+}
+
+// A row's ranges sit under its meta line, inside the row; the session tag
+// follows the name without touching it.
+func TestReportCardRangesAndSession(t *testing.T) {
+	d := snapshotDoc("en")
+	rec, _ := recordReport(d)
+	runs := textRuns(rec)
+	find := func(text string, size float64) (Op, bool) {
+		for _, op := range runs {
+			if op.Text == text && op.Size == size {
+				return op, true
+			}
+		}
+		return Op{}, false
+	}
+	for i, c := range d.Cards {
+		name, ok := find(c.Name, nameSize)
+		if !ok {
+			t.Fatalf("no name for %s", c.Name)
+		}
+		meta, ok := find(c.Meta, metaSize)
+		if !ok {
+			t.Fatalf("no meta for %s", c.Name)
+		}
+		if c.Ranges == "" {
+			continue
+		}
+		rg, ok := find(c.Ranges, metaSize)
+		if !ok {
+			t.Fatalf("no ranges line for %s", c.Name)
+		}
+		if rg.Y <= meta.Y+metaSize || rg.X != meta.X || rg.Page != meta.Page {
+			t.Errorf("%s: ranges at (%.1f, %.1f) not under meta at (%.1f, %.1f)", c.Name, rg.X, rg.Y, meta.X, meta.Y)
+		}
+		if i+1 < len(d.Cards) {
+			next, _ := find(d.Cards[i+1].Name, nameSize)
+			if rg.Y+metaSize*descent >= next.Y-nameSize {
+				t.Errorf("%s: ranges at y %.1f run into the next row's name at %.1f", c.Name, rg.Y, next.Y)
+			}
+		}
+		_, nameRight := textExtent(rec, name)
+		if c.Session != "" {
+			tag, ok := find(strings.ToUpper(strings.ReplaceAll(c.Session, " ", "")), labelSize)
+			if !ok {
+				t.Fatalf("no session tag for %s", c.Name)
+			}
+			if tag.X <= nameRight || tag.Page != name.Page {
+				t.Errorf("%s: tag at x %.1f overlaps the name ending at %.1f", c.Name, tag.X, nameRight)
+			}
+		}
+	}
+}
+
+// The earnings follow the developments, before sources and methodology, and
+// start page 2 like any other section when they are its first.
+func TestReportEarningsSection(t *testing.T) {
+	for name, d := range map[string]Doc{
+		"with stories": snapshotDoc("en"),
+		"alone": func() Doc {
+			d := snapshotDoc("en")
+			d.Chart, d.CrossAsset, d.Stories = nil, nil, nil
+			return d
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec, _ := recordReport(d)
+			head, ok := methodologyHeadingAny(rec, "Earnings today")
+			if !ok {
+				t.Fatal("no earnings heading")
+			}
+			if head.Page == 0 {
+				t.Error("the earnings start on the cover")
+			}
+			method, ok := methodologyHeadingAny(rec, "Sources and methodology")
+			if !ok {
+				t.Fatal("no methodology heading")
+			}
+			if method.Page < head.Page || (method.Page == head.Page && method.Y <= head.Y) {
+				t.Errorf("earnings at p%d y%.1f are not before methodology at p%d y%.1f", head.Page, head.Y, method.Page, method.Y)
+			}
+			if dev, ok := methodologyHeadingAny(rec, "Market-moving developments"); ok && (dev.Page > head.Page || (dev.Page == head.Page && dev.Y >= head.Y)) {
+				t.Errorf("developments at p%d y%.1f are not before the earnings", dev.Page, dev.Y)
+			}
+			for _, st := range d.Earnings {
+				var drawn bool
+				for _, op := range textRuns(rec) {
+					drawn = drawn || (op.Page >= head.Page && strings.HasPrefix(st.Text, op.Text) && len(op.Text) > 10)
+				}
+				if !drawn {
+					t.Errorf("earnings item %q not drawn after its heading", st.Text)
+				}
+			}
+		})
+	}
+}
+
+// methodologyHeadingAny is a section heading: tracked Brygada caps.
+func methodologyHeadingAny(rec *RecordingSurface, heading string) (Op, bool) {
+	want := strings.ReplaceAll(strings.ToUpper(heading), " ", "")
+	for _, op := range textRuns(rec) {
+		if op.Font == SerifSemiBold && op.Size == sectionSize && op.Text == want {
+			return op, true
+		}
+	}
+	return Op{}, false
+}
+
+// A name the tag would cut keeps its whole width: the tag moves to the
+// symbol's line instead.
+func TestReportSessionTagNeverCutsTheName(t *testing.T) {
+	d := snapshotDoc("pt-PT")
+	d.Cards[0].Name, d.Cards[0].Meta = "Futuros do Nasdaq 100", "NQ · US"
+	rec, _ := recordReport(d)
+	var name, meta, tag Op
+	for _, op := range textRuns(rec) {
+		switch {
+		case op.Text == d.Cards[0].Name && op.Size == nameSize:
+			name = op
+		case op.Text == d.Cards[0].Meta && op.Size == metaSize:
+			meta = op
+		case op.Text == "SESSÃOREDUZIDA" && op.Size == labelSize && tag.Text == "":
+			tag = op
+		}
+	}
+	if name.Text == "" || meta.Text == "" || tag.Text == "" {
+		t.Fatalf("name %+v, meta %+v, tag %+v", name, meta, tag)
+	}
+	if _, right := textExtent(rec, meta); tag.Y != meta.Y || tag.X <= right {
+		t.Errorf("tag at (%.1f, %.1f), not after the meta ending at (%.1f, %.1f)", tag.X, tag.Y, right, meta.Y)
+	}
+}
+
+// pdfMetricsSurface records like RecordingSurface but measures text with
+// the PDF's own font metrics, so pagination matches the rendered report.
+type pdfMetricsSurface struct {
+	*RecordingSurface
+	pdf Surface
+}
+
+func (p pdfMetricsSurface) Measure(f Font, size float64, s string) float64 {
+	return p.pdf.Measure(f, size, s)
+}
+
+// A full evening, every catalog row with its ranges and the US rows on the
+// 11-27 half day, still has its lead story on the cover.
+func TestReportSixRangedRowsKeepLeadOnCover(t *testing.T) {
+	out := os.Getenv("MARKET_BRIEF_EXPORT_OUT")
+	for _, lang := range []string{"en", "pt-PT"} {
+		t.Run(lang, func(t *testing.T) {
+			d := fixtureDoc(lang)
+			d.EditionID, d.DateLong, d.URL = "MI-2026-11-27-C", "27 November 2026", "https://www.norviq.org/brief/2026-11-27/evening"
+			if lang == "pt-PT" {
+				d.DateLong, d.URL = "27 de novembro de 2026", d.URL+"?lang=pt-PT"
+			}
+			d.Cards = append(d.Cards,
+				Card{Name: "CAC 40", Meta: "FCHI · FR", Level: "7,980.10", Change: "−80.20", ChangePct: "−1.00%", Dir: "down"},
+				Card{Name: "Euro Stoxx 50", Meta: "STOXX50E · EU", Level: "5,480.10", Change: "−50.20", ChangePct: "−0.90%", Dir: "down"},
+			)
+			ranges, tag := "Day 7,950.10–8,044.54 · 52w 7,120.10–8,755.03 · Vol 81,281,000", "Shortened session"
+			if lang == "pt-PT" {
+				ranges, tag = "Dia 7.950,10–8.044,54 · 52 sem. 7.120,10–8.755,03 · Vol. 81.281.000", "Sessão reduzida"
+			}
+			for i := range d.Cards {
+				d.Cards[i].Ranges = ranges
+				if d.Cards[i].Meta != "" && strings.HasSuffix(d.Cards[i].Meta, "· US") {
+					d.Cards[i].Session = tag
+				}
+			}
+			if premise := strings.Count(fmt.Sprint(d.Cards), tag); premise != 3 || len(d.Cards) != 6 {
+				t.Fatalf("premise: %d cards, %d tagged", len(d.Cards), premise)
+			}
+			rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+			DrawReport(rec, d)
+			lead := -1
+			for _, op := range textOps(rec.RecordingSurface) {
+				if op.Size == leadSize && len(op.Text) > 10 && strings.HasPrefix(d.Lead.Text, op.Text) {
+					lead = op.Page
+					break
+				}
+			}
+			if lead != 0 {
+				t.Errorf("the lead story is on page %d, want the cover", lead+1)
+			}
+			if out != "" {
+				b, _, err := Render(FormatPDF, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(out, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(out, "snapshot-close-six-rows-report-"+lang+".pdf"), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// crossAssetRows is a full Close's cross-asset table: every section and
+// seventeen rows.
+func crossAssetRows(lang string) []Row {
+	titles := []string{"Rates", "Currencies", "Commodities", "Volatility", "Crypto", "Asia"}
+	if lang == "pt-PT" {
+		titles = []string{"Taxas de juro", "Câmbio", "Matérias-primas", "Volatilidade", "Cripto", "Ásia"}
+	}
+	var rows []Row
+	for sec, n := range []int{3, 3, 4, 1, 1, 5} {
+		for k := 0; k < n; k++ {
+			rows = append(rows, Row{Section: titles[sec], Name: fmt.Sprintf("Row %d.%d", sec, k), Level: "1,234.56", Change: "+0.50%", Dir: "up"})
+		}
+	}
+	return rows
+}
+
+// A full Close paginates cleanly wherever the table lands: each section's
+// heading shares a page with its first row, and the page count is the one
+// ReportPages promises.
+func TestReportFullCrossAssetPaginates(t *testing.T) {
+	for _, lang := range []string{"en", "pt-PT"} {
+		for extra := 0; extra <= 8; extra++ {
+			t.Run(fmt.Sprintf("%s/%d", lang, extra), func(t *testing.T) {
+				d := richReportDoc(lang)
+				d.CrossAsset = crossAssetRows(lang)
+				d.MarketNotes = []string{"Bitcoin's move is from 00:00 UTC."}
+				for k := 0; k < extra; k++ {
+					d.Stories = append(d.Stories, Story{Rank: 6 + k, Text: strings.Repeat("Filler words for story. ", 12), SourceHost: "example.com"})
+				}
+				// Real font metrics, as the PDF is drawn with.
+				rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+				n := DrawReport(rec, d)
+				if want := ReportPages(d); n != want {
+					t.Errorf("drew %d pages, ReportPages says %d", n, want)
+				}
+				ops := textOps(rec.RecordingSurface)
+				seen := map[string]bool{}
+				for i, row := range d.CrossAsset {
+					if seen[row.Section] {
+						continue
+					}
+					seen[row.Section] = true
+					name := -1
+					for j, op := range ops {
+						if op.Text == row.Name {
+							name = j
+							break
+						}
+					}
+					if name <= 0 {
+						t.Fatalf("row %d %q was not drawn", i, row.Name)
+					}
+					// The heading is drawn letter by letter just before the row.
+					head := ops[name-1]
+					upper := []rune(strings.ToUpper(row.Section))
+					if head.Font != SansSemiBold || head.Size != labelSize || head.Text != string(upper[len(upper)-1]) {
+						t.Fatalf("section %q: the text before its first row is %+v", row.Section, head)
+					}
+					if head.Page != ops[name].Page {
+						t.Errorf("section %q: heading on page %d, first row on page %d", row.Section, head.Page+1, ops[name].Page+1)
+					}
+				}
+				if len(seen) != 6 {
+					t.Errorf("%d sections drawn, want 6", len(seen))
+				}
+			})
+		}
+	}
+}
+
+func TestReportDrawsMarketNotes(t *testing.T) {
+	has := func(d Doc) bool {
+		rec, _ := recordReport(d)
+		for _, op := range textOps(rec) {
+			if strings.Contains(op.Text, "Bitcoin") {
+				return true
+			}
+		}
+		return false
+	}
+	d := fixtureDoc("en")
+	if has(d) {
+		t.Fatal("premise: the fixture mentions Bitcoin")
+	}
+	d.MarketNotes = []string{"Bitcoin's move is from 00:00 UTC."}
+	if !has(d) {
+		t.Error("the note is not drawn in the methodology")
+	}
+}
+
+func TestReportDrawsSourceList(t *testing.T) {
+	for _, lang := range []string{"en", "pt-PT"} {
+		t.Run(lang, func(t *testing.T) {
+			d := richReportDoc(lang)
+			d.SourceList = nil
+			for k := 1; k <= 12; k++ {
+				tag := fmt.Sprintf("src%02d", k)
+				d.SourceList = append(d.SourceList, DocSource{
+					Title:     tag + " " + strings.Repeat("headline words ", 8),
+					Publisher: "pub" + tag + ".com",
+					Date:      "1 December 2026",
+					Model:     k == 12,
+				})
+			}
+			rec, pages := recordReport(d)
+			if want := ReportPages(d); pages != want {
+				t.Fatalf("DrawReport pages %d, ReportPages %d", pages, want)
+			}
+			ops := textRuns(rec)
+			for k := 1; k <= 12; k++ {
+				tag := fmt.Sprintf("src%02d", k)
+				for _, op := range ops {
+					if strings.Contains(op.Text, "pub"+tag+".com") {
+						goto found
+					}
+				}
+				t.Errorf("entry %d is not drawn", k)
+			found:
+			}
+			for _, op := range ops {
+				if strings.Contains(op.Text, "headline words") && strings.Contains(op.Text, "src05") && !strings.HasPrefix(op.Text, "5. ") {
+					t.Errorf("entry 5 line %q is not numbered", op.Text)
+				}
+			}
+			label, ok := methodologyHeading(rec, reportStringsFor(lang).citedSources)
+			if !ok {
+				t.Fatal("no Cited sources label")
+			}
+			first := -1
+			for _, op := range ops {
+				if strings.HasPrefix(op.Text, "1. src01") {
+					first = op.Page
+				}
+			}
+			if first != label.Page {
+				t.Errorf("label on page %d, entry 1 on page %d", label.Page, first)
+			}
+			if lang == "pt-PT" && !shownContains(textStrings(ops), "n\u00e3o verificada") {
+				t.Error("no pt-PT unverified label")
+			}
+			// the host line is not also drawn
+			for _, op := range ops {
+				if strings.Contains(op.Text, "  \u00b7  ") && strings.Contains(op.Text, "bloomberg.com") {
+					t.Errorf("host line drawn: %q", op.Text)
+				}
+			}
+		})
+	}
+}
+
+func textStrings(ops []Op) []string {
+	out := make([]string, len(ops))
+	for i, o := range ops {
+		out[i] = o.Text
+	}
+	return out
 }

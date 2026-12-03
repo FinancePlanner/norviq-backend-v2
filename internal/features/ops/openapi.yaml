@@ -2131,7 +2131,7 @@ paths:
       tags: [MarketData]
       summary: Latest market brief (morning pre-market or evening recap)
       description: >-
-        Shared, non-personalised brief generated twice per weekday (08:15 and
+        Shared, non-personalised brief generated twice per weekday (08:25 and
         22:30 Europe/Lisbon). Index rows come from market data; the text is
         model-written and any unsourced number in it was checked against those
         rows. Without `slot` and `date` this returns the newest brief for the
@@ -2297,7 +2297,7 @@ paths:
       tags: [Notifications]
       summary: Turn the market brief push on or off
       description: >-
-        One push per brief (08:15 and 22:30 Europe/Lisbon, weekdays), written
+        One push per brief (08:25 and 22:30 Europe/Lisbon, weekdays), written
         from the brief in `language`.
       security:
         - bearerAuth: []
@@ -15816,6 +15816,19 @@ components:
         series:
           type: array
           items: { $ref: '#/components/schemas/MarketBriefEditionSeries' }
+        marketSessions:
+          type: array
+          description: >-
+            Markets closed or on a shortened session on the trading date,
+            sorted by market id (absent on an ordinary day).
+          items:
+            type: object
+            properties:
+              market: { type: string, example: nyse }
+              status: { type: string, enum: [closed, early_close] }
+              name: { type: string, example: Thanksgiving Day }
+              closeAt: { type: string, format: date-time, description: The shortened close; present only when verified }
+            required: [market, status, name]
         quality:
           type: object
           properties:
@@ -15824,17 +15837,100 @@ components:
             missing:
               type: array
               items: { type: string, example: 'series:^DJI' }
+            missingReasons:
+              type: object
+              description: |
+                Why each `missing` entry is missing, keyed exactly like `missing`
+                (absent when nothing is missing). One of `unavailable` (the provider
+                returned no fresh quote), `pre_open` (a European open row stamped
+                before 08:00 Lisbon), `previous_session` (a row from another Lisbon
+                date), `no_bars` (no intraday bars in the window, or no quote to
+                anchor them) or `holiday` (the instrument's own market is closed
+                that day; see `marketSessions`).
+              additionalProperties:
+                type: string
+                enum: [unavailable, pre_open, previous_session, no_bars, holiday]
           required: [degraded, model, missing]
+        provenance:
+          type: object
+          description: >-
+            How the narrative was written. Absent on editions saved before it
+            was recorded.
+          properties:
+            attempts:
+              type: array
+              description: Every writer tried, in order; the last one wrote the brief.
+              items:
+                type: object
+                properties:
+                  model: { type: string, example: claude-haiku-5-5+web_search, description: 'The attempt''s label, as in `quality.model`; `fallback-chain` for the app''s ordinary chain' }
+                  outcome: { type: string, enum: [ok, failed] }
+                  error:
+                    type: string
+                    example: 429_rate_limited
+                    description: >-
+                      Why a failed attempt failed, as a class and never the
+                      provider's message. One of `429_rate_limited`,
+                      `provider_unavailable` (the provider rejected the key or
+                      the account is out of credit; which one is not
+                      published), `timeout`, `cancelled`, `200_no_usable_output`
+                      (a 200 with nothing usable, including a web search that
+                      found nothing), `unparseable_draft`, `too_few_items`, or
+                      `error` for anything else. A bare HTTP status code (such
+                      as `500` or `503`) is any other non-2xx answer from the
+                      provider, or `200` when Claude refused. Absent when the
+                      attempt succeeded.
+                  durationMs: { type: integer, format: int64, minimum: 0 }
+                required: [model, outcome, durationMs]
+            webSearches: { type: integer, minimum: 0, description: 'Web searches the winning attempt''s model ran (billed, or returned with results, whichever is higher); absent when its provider reports no count' }
+            droppedItems:
+              type: object
+              description: Drafted items removed because a figure was not in the data the model was given, per language; only languages with at least one are listed.
+              additionalProperties: { type: integer, minimum: 1 }
+              example: { en: 1 }
+            durationMs: { type: integer, format: int64, minimum: 0, description: Time from the start of generation to the winning draft }
+          required: [attempts, durationMs]
+        curve:
+          type: object
+          description: >-
+            The US 5s10s curve: the 10-year yield (^TNX) minus the 5-year
+            (^FVX). Absent unless both are quoted and their exchange times are
+            within 60 minutes of each other.
+          properties:
+            name: { type: string, enum: ['5s10s'] }
+            bps: { type: number, example: 18.8, description: 'Basis points, one decimal: (10-year - 5-year) x 100' }
+            changeBps: { type: number, example: -0.4, description: 'The 10-year''s move minus the 5-year''s, in basis points, one decimal' }
+            asOf: { type: string, format: date-time, description: The later of the two quotes' exchange times }
+          required: [name, bps, changeBps, asOf]
+        sources:
+          type: array
+          description: >-
+            The sources the kept items cite, de-duplicated by canonical URL, in
+            item order (English items first, then Portuguese). Absent when no
+            item cites one.
+          items:
+            type: object
+            properties:
+              url: { type: string, format: uri }
+              title: { type: string }
+              publisher: { type: string, example: reuters.com, description: 'The headline''s source name, else the page host' }
+              pageAge: { type: string, description: 'Web results only; the provider''s own wording, opaque' }
+              publishedAt: { type: string, format: date-time, description: Headlines only }
+              via:
+                type: string
+                enum: [web_search, headline, model]
+                description: 'web_search or headline: a page the search returned or a FACTS headline. model: cited by a rung that reports no sources, not checked.'
+            required: [url, publisher, via]
       required: [schemaVersion, id, kind, revision, status, publishedAt, timezone, instruments, series, quality]
     MarketBriefEditionInstrument:
       type: object
       properties:
         symbol: { type: string, example: ^NDX }
         name: { type: string }
-        assetClass: { type: string, enum: [index, future, rate, commodity] }
+        assetClass: { type: string, enum: [index, future, rate, commodity, fx, volatility, crypto] }
         region: { type: string, description: 'ISO 3166 code, EU for euro-area aggregates, empty when global' }
         group: { type: string, nullable: true, description: 'Brief group shown in (eu_open, us_futures, eu_close, us_close); absent for context instruments' }
-        unit: { type: string, enum: [points, percent, usd_bbl] }
+        unit: { type: string, enum: [points, percent, usd_bbl, usd_oz, usd_lb, usd, fx] }
         currency: { type: string, nullable: true }
         precision: { type: integer, description: 'Decimals of last, previousClose and change' }
         last: { type: number }
@@ -15844,6 +15940,12 @@ components:
         changeBps: { type: number, nullable: true, description: 'Yields only: the move in basis points, one decimal' }
         asOf: { type: string, format: date-time }
         source: { type: string, example: yahoo }
+        dayLow: { type: number, description: 'Session low, rounded to precision. Present only for a quote from the edition''s trading date, only with dayHigh, and only when last lies inside the range.' }
+        dayHigh: { type: number, description: 'Session high; see dayLow.' }
+        yearLow: { type: number, description: '52-week low, rounded to precision. Present only with yearHigh, and only when last lies inside the range.' }
+        yearHigh: { type: number, description: '52-week high; see yearLow.' }
+        volume: { type: integer, format: int64, description: 'Contracts traded, futures and commodities only. Present only for a quote from the edition''s trading date and when the provider reports more than zero.' }
+        session: { type: string, enum: [closed, early_close], description: 'The row''s own market status on the trading date (see marketSessions); absent on a regular day.' }
       required: [symbol, name, assetClass, region, unit, precision, last, previousClose, change, changePct, asOf, source]
     MarketBriefEditionSeries:
       type: object
@@ -18683,7 +18785,107 @@ components:
           type: string
           nullable: true
           description: Caption shown above a proactive bubble, e.g. "Standing task" or "Daily tip".
+        chart:
+          allOf:
+            - $ref: '#/components/schemas/AssistantChart'
+          nullable: true
+          description: >-
+            The chart an assistant reply was sent with. Absent when there is none, and when a
+            stored chart can no longer be read. `content` stands alone without it.
       required: [id, conversationId, role, content, createdAt]
+
+    AssistantChart:
+      type: object
+      description: >-
+        A chart of company fundamentals shown under a Q reply. Every number comes from the
+        server's market data, never from the model.
+      properties:
+        version:
+          type: integer
+          description: Shape of this object, currently 1. Clients ignore a chart whose version they do not know.
+        id:
+          type: string
+          format: uuid
+        title: { type: string }
+        subtitle: { type: string, nullable: true }
+        periodLabel:
+          type: string
+          description: The first panel's period range, e.g. "FY2022 – FY2024". Each panel keeps its own `periods`.
+        source:
+          type: string
+          description: Where the data comes from, for attribution.
+        footnote:
+          type: string
+          nullable: true
+          description: What was left out and which reporting currencies differ. Absent when there is nothing to say.
+        panels:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/AssistantChartPanel'
+      required: [version, id, title, periodLabel, source, panels]
+
+    AssistantChartPanel:
+      type: object
+      description: One metric for one or more companies.
+      properties:
+        title: { type: string }
+        kind:
+          type: string
+          enum: [line, area, bar]
+        format:
+          type: string
+          enum: [currency, percent, ratio, perShare, shares]
+          description: How to show the values. A `percent` value is a fraction, so 0.46 is 46%.
+        currency:
+          type: string
+          nullable: true
+          description: >-
+            The currency every series reports in. Absent when the metric has none, or when the
+            companies report in different currencies; the chart's `footnote` then names them.
+        headline:
+          allOf:
+            - $ref: '#/components/schemas/AssistantChartHeadline'
+          nullable: true
+          description: Present only on a panel with one series.
+        periods:
+          type: array
+          items: { type: string }
+        series:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/AssistantChartSeries'
+      required: [title, kind, format, periods, series]
+
+    AssistantChartHeadline:
+      type: object
+      description: The latest reported value, in the panel's `format`.
+      properties:
+        value: { type: number, format: double }
+        caption: { type: string }
+      required: [value, caption]
+
+    AssistantChartSeries:
+      type: object
+      properties:
+        symbol: { type: string }
+        label: { type: string }
+        latest:
+          type: number
+          format: double
+          nullable: true
+          description: The last value that is not null.
+        values:
+          type: array
+          description: One entry per panel period, in the same order; null marks a period with no reported value.
+          items:
+            type: number
+            format: double
+            nullable: true
+      required: [symbol, label, values]
 
     AIMessageOrigin:
       type: string
@@ -18840,6 +19042,13 @@ components:
           description: >-
             Present when the turn proposes a standing task. `kind` is then `confirmation_required`
             and `pendingAction.toolName` is `create_watch`.
+        chart:
+          allOf:
+            - $ref: '#/components/schemas/AssistantChart'
+          nullable: true
+          description: >-
+            The chart to show under the reply, the same value as `message.chart`. Absent when the
+            turn built none, and when `kind` is `confirmation_required`.
       required: [kind, conversationId, message]
 
     PositionMemoCard:

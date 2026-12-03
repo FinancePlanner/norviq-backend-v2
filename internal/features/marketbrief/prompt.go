@@ -24,7 +24,7 @@ func promptMessages(f Facts, webSearch bool) ([]ai.Message, error) {
 	research := "Web search is unavailable. Use only FACTS; sourceUrl is null or a headline url from FACTS. " +
 		"Keep it short: at most 5 items per language, each under 300 characters."
 	if webSearch {
-		research = "Use web search for today's market news and cite each source in sourceUrl."
+		research = "Use web search for today's market news. Set sourceUrl to the exact URL of a search result you used, or a headline url from FACTS; never write any other URL."
 	}
 	return []ai.Message{
 		ai.Text("system", systemPrompt),
@@ -160,19 +160,25 @@ func limitsFor(slot string) limits {
 type validatorOutput struct {
 	Greeting *string
 	Items    []Item
-	Dropped  int
+	// Dropped counts every rejected item; Ungrounded only those rejected
+	// because a figure was not in the data the model was given.
+	Dropped    int
+	Ungrounded int
+	// Unlisted counts sourceUrls the index rejected.
+	Unlisted int
 }
 
 // swiftCount is String.count, approximated by runes (grapheme clusters in
 // Swift; the two differ only for combining marks and emoji sequences).
 func swiftCount(s string) int { return utf8.RuneCountInString(s) }
 
-// validateSection is MarketBriefValidator.validate. allowedSources nil
-// means any https source counts; otherwise only those URLs do.
-func validateSection(sec draftSection, slot, language string, grounded []float64, allowedSources map[string]bool) (validatorOutput, error) {
+// validateSection is MarketBriefValidator.validate. A nil index means any
+// https source counts; otherwise only a URL the index lists does, and it is
+// rewritten to the listed page's own string.
+func validateSection(sec draftSection, slot, language string, grounded []float64, index *sourceIndex) (validatorOutput, error) {
 	lim := limitsFor(slot)
 	kept := []Item{}
-	dropped := 0
+	dropped, ungrounded, unlisted := 0, 0, 0
 	for _, it := range sec.Items {
 		if len(kept) >= lim.maxItems {
 			break
@@ -185,11 +191,18 @@ func validateSection(sec draftSection, slot, language string, grounded []float64
 		// Without web search the model saw no page but the headlines, so
 		// a link is only a source if it is one of theirs.
 		source := httpsURL(it.SourceURL)
-		if source != nil && allowedSources != nil && !allowedSources[*source] {
-			source = nil
+		if source != nil && index != nil {
+			if listed, ok := index.lookup(*source); ok {
+				u := listed.URL
+				source = &u
+			} else {
+				source = nil
+				unlisted++
+			}
 		}
 		if source == nil && !isGrounded(text, grounded) {
 			dropped++
+			ungrounded++
 			continue
 		}
 		raw := it.Tickers
@@ -208,7 +221,7 @@ func validateSection(sec draftSection, slot, language string, grounded []float64
 			greeting = &g
 		}
 	}
-	return validatorOutput{Greeting: greeting, Items: kept, Dropped: dropped}, nil
+	return validatorOutput{Greeting: greeting, Items: kept, Dropped: dropped, Ungrounded: ungrounded, Unlisted: unlisted}, nil
 }
 
 // isGrounded is MarketBriefValidator.isGrounded: every checked number

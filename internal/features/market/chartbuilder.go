@@ -233,20 +233,60 @@ func fetchChartBundle(ctx context.Context, svc *marketdata.Service, symbol strin
 	return b, nil
 }
 
+// chartStatementParams is the provider period and row count a request needs:
+// TTM reads three extra quarters to seed the rolling sum.
+func chartStatementParams(r chartRequest) (period string, limit int) {
+	period = "quarter"
+	if r.period == chartPeriodAnnual {
+		period = "annual"
+	}
+	limit = r.limit
+	if r.period == chartPeriodTTM {
+		limit = r.limit + 3
+	}
+	return period, limit
+}
+
+// fetchSymbol is the test seam for fetchChartSymbol.
+var fetchSymbol = fetchChartSymbol
+
+// fetchChartSymbol loads one symbol's statement bundle and its company
+// header (name and reporting currency). A failed profile lookup is not an
+// error: the company just has no name.
+func fetchChartSymbol(ctx context.Context, svc *marketdata.Service, sym string, sources chartSource, statementPeriod string, statementLimit int) (chartBundle, ChartBuilderCompany, error) {
+	b, err := fetchChartBundle(ctx, svc, sym, sources, statementPeriod, statementLimit)
+	if err != nil {
+		return chartBundle{}, ChartBuilderCompany{}, err
+	}
+	var profile *marketdata.CompanyProfileResponse
+	if p, err := svc.Profile(ctx, sym); err == nil {
+		profile = &p
+	}
+	var currency *string
+	switch {
+	case len(b.income) > 0 && b.income[0].ReportedCurrency != nil:
+		currency = b.income[0].ReportedCurrency
+	case len(b.cashFlow) > 0 && b.cashFlow[0].ReportedCurrency != nil:
+		currency = b.cashFlow[0].ReportedCurrency
+	case len(b.balance) > 0 && b.balance[0].ReportedCurrency != nil:
+		currency = b.balance[0].ReportedCurrency
+	case profile != nil:
+		currency = profile.Currency
+	}
+	company := ChartBuilderCompany{Symbol: sym, Currency: currency}
+	if profile != nil {
+		company.Name = profile.Name
+	}
+	return b, company, nil
+}
+
 // buildChart is DefaultChartBuilderService.build: every symbol's statements
 // are fetched concurrently, as the Swift task group did. When several fail,
 // the first failing symbol in request order wins (Swift surfaced whichever
 // task threw first).
 func buildChart(ctx context.Context, svc *marketdata.Service, r chartRequest) (ChartBuilderResponse, error) {
 	sources := requiredChartSources(r.metricKeys, r.period)
-	statementPeriod := "quarter"
-	if r.period == chartPeriodAnnual {
-		statementPeriod = "annual"
-	}
-	statementLimit := r.limit
-	if r.period == chartPeriodTTM {
-		statementLimit = r.limit + 3
-	}
+	statementPeriod, statementLimit := chartStatementParams(r)
 	symbols := r.allSymbols()
 	type result struct {
 		bundle  chartBundle
@@ -259,31 +299,8 @@ func buildChart(ctx context.Context, svc *marketdata.Service, r chartRequest) (C
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			b, err := fetchChartBundle(ctx, svc, sym, sources, statementPeriod, statementLimit)
-			if err != nil {
-				results[i] = result{err: err}
-				return
-			}
-			var profile *marketdata.CompanyProfileResponse
-			if p, err := svc.Profile(ctx, sym); err == nil {
-				profile = &p
-			}
-			var currency *string
-			switch {
-			case len(b.income) > 0 && b.income[0].ReportedCurrency != nil:
-				currency = b.income[0].ReportedCurrency
-			case len(b.cashFlow) > 0 && b.cashFlow[0].ReportedCurrency != nil:
-				currency = b.cashFlow[0].ReportedCurrency
-			case len(b.balance) > 0 && b.balance[0].ReportedCurrency != nil:
-				currency = b.balance[0].ReportedCurrency
-			case profile != nil:
-				currency = profile.Currency
-			}
-			company := ChartBuilderCompany{Symbol: sym, Currency: currency}
-			if profile != nil {
-				company.Name = profile.Name
-			}
-			results[i] = result{bundle: b, company: company}
+			b, company, err := fetchSymbol(ctx, svc, sym, sources, statementPeriod, statementLimit)
+			results[i] = result{bundle: b, company: company, err: err}
 		}()
 	}
 	wg.Wait()

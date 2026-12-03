@@ -2,6 +2,7 @@ package marketbrief
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -131,16 +132,17 @@ func checkDue(t *testing.T, iso string, want *Due) {
 }
 
 func TestSchedule(t *testing.T) {
-	// Winter (WET): morning opens at 08:15 UTC.
-	checkDue(t, "2026-03-27T08:14:00Z", nil)
-	checkDue(t, "2026-03-27T08:15:00Z", &Due{"2026-03-27", SlotMorning})
-	// Summer (WEST): morning opens at 07:15 UTC.
-	checkDue(t, "2026-03-30T07:14:00Z", nil)
-	checkDue(t, "2026-03-30T07:15:00Z", &Due{"2026-03-30", SlotMorning})
+	// Winter (WET): morning opens at 08:25 UTC.
+	checkDue(t, "2026-03-27T08:15:00Z", nil)
+	checkDue(t, "2026-03-27T08:25:00Z", &Due{"2026-03-27", SlotMorning})
+	// Summer (WEST): morning opens at 07:25 UTC.
+	checkDue(t, "2026-07-01T07:15:00Z", nil)
+	checkDue(t, "2026-07-01T07:25:00Z", &Due{"2026-07-01", SlotMorning})
 	// Either side of the October change.
 	checkDue(t, "2026-10-23T21:29:00Z", nil)
 	checkDue(t, "2026-10-23T21:30:00Z", &Due{"2026-10-23", SlotEvening})
-	checkDue(t, "2026-10-26T08:15:00Z", &Due{"2026-10-26", SlotMorning})
+	checkDue(t, "2026-10-26T08:15:00Z", nil)
+	checkDue(t, "2026-10-26T08:25:00Z", &Due{"2026-10-26", SlotMorning})
 	// A late boot still catches the morning; noon closes it.
 	checkDue(t, "2026-10-07T10:59:00Z", &Due{"2026-10-07", SlotMorning})
 	checkDue(t, "2026-10-07T11:00:00Z", nil)
@@ -252,7 +254,7 @@ func TestValidatorOfflineSources(t *testing.T) {
 	out, err := validateSection(section(withFiller(
 		draftItem{Kind: KindHighlight, Text: "Brent near $104.50.", SourceURL: ptr("https://evil.example/x")},
 		draftItem{Kind: KindHighlight, Text: "Exports fell 0,8%.", SourceURL: ptr("https://example.com/34")},
-	)), SlotMorning, LanguageEn, nil, map[string]bool{"https://example.com/34": true})
+	)), SlotMorning, LanguageEn, nil, newSourceIndex(nil, []FactHeadline{{URL: ptr("https://example.com/34")}}))
 	if err != nil || out.Dropped != 1 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://example.com/34" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -282,7 +284,7 @@ func testFacts() Facts {
 		[]yahoochart.Quote{{Symbol: "^GDAXI", Price: 25032.36, PreviousClose: 25226.6, MarketTime: testNow}},
 		[]newsprovider.Item{news("German exports fell 0.8% in August", 2), news("Old story", 30)},
 		[]earnings.ItemResponse{{Date: ptr("2026-10-08"), EpsEstimate: ptr(2.26), Hour: ptr("bmo"), Symbol: ptr("PEP")}},
-		testNow)
+		nil, testNow)
 }
 
 func TestBuildsFacts(t *testing.T) {
@@ -307,7 +309,7 @@ func TestGroundedNumbers(t *testing.T) {
 			t.Errorf("missing %v in %v", want, grounded)
 		}
 	}
-	rev := buildFacts(SlotMorning, "2026-10-08", nil, nil, []earnings.ItemResponse{{RevenueEstimate: ptr(40_500_000_000.0), Symbol: ptr("PEP")}}, testNow).GroundedNumbers()
+	rev := buildFacts(SlotMorning, "2026-10-08", nil, nil, []earnings.ItemResponse{{RevenueEstimate: ptr(40_500_000_000.0), Symbol: ptr("PEP")}}, nil, testNow).GroundedNumbers()
 	if !reflect.DeepEqual(rev, []float64{40_500_000_000, 40.5, 40500}) {
 		t.Fatal(rev)
 	}
@@ -356,7 +358,7 @@ func TestPromptMessages(t *testing.T) {
 		t.Fatalf("%+v", web)
 	}
 	user := web[1].ContentString()
-	if !strings.Contains(user, `"tradingDate":"2026-10-08"`) || !strings.HasPrefix(user, "Use web search") {
+	if !strings.Contains(user, `"tradingDate":"2026-10-08"`) || !strings.HasPrefix(user, "Use web search for today's market news. Set sourceUrl to the exact URL of a search result you used, or a headline url from FACTS; never write any other URL.") {
 		t.Fatal(user)
 	}
 	off := offline[1].ContentString()
@@ -417,12 +419,33 @@ func (s stubCalendar) Fetch(context.Context, earnings.Query) ([]earnings.ItemRes
 	return s.items, nil
 }
 
-// scriptedClient replies in order and records every message list.
+// fakeClock is a clock that moves only when told to.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// scriptedClient replies in order and records every message list. With a
+// clock, each call moves it on by took.
 type scriptedClient struct {
 	mu      sync.Mutex
-	replies []any // string content or error
+	replies []any // string content, a whole ai.Message, or error
 	calls   [][]ai.Message
 	formats []string
+	clock   *fakeClock
+	took    time.Duration
 }
 
 func (s *scriptedClient) Chat(_ context.Context, messages []ai.Message, _ []ai.Tool, responseFormat string) (ai.Message, error) {
@@ -430,6 +453,9 @@ func (s *scriptedClient) Chat(_ context.Context, messages []ai.Message, _ []ai.T
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, messages)
 	s.formats = append(s.formats, responseFormat)
+	if s.clock != nil {
+		s.clock.advance(s.took)
+	}
 	if len(s.replies) == 0 {
 		return ai.Message{}, errors.New("bad gateway")
 	}
@@ -437,6 +463,9 @@ func (s *scriptedClient) Chat(_ context.Context, messages []ai.Message, _ []ai.T
 	s.replies = s.replies[1:]
 	if err, ok := r.(error); ok {
 		return ai.Message{}, err
+	}
+	if m, ok := r.(ai.Message); ok {
+		return m, nil
 	}
 	return ai.Text("assistant", r.(string)), nil
 }
@@ -537,7 +566,8 @@ func TestCurrentQuotesOnly(t *testing.T) {
 		{Symbol: "^N225", Price: 1, PreviousClose: 1, MarketTime: at(t, "2026-04-02T06:30:00Z")},
 	}
 	var kept []string
-	for _, q := range currentQuotes(quotes, goodFriday) {
+	keptQuotes, _ := currentQuotes(quotes, goodFriday)
+	for _, q := range keptQuotes {
 		kept = append(kept, q.Symbol)
 	}
 	if !reflect.DeepEqual(kept, []string{"^STOXX50E", "NQ=F", "^N225"}) {
@@ -644,5 +674,186 @@ func TestGeneratorClaudeWebFirstThenOnline(t *testing.T) {
 	g.ClaudeWebClient, g.ClaudeWebModel = claude, "claude-haiku-5-5+web_search"
 	if brief, err := g.Generate(context.Background(), testDue); err != nil || brief.Model != "claude-haiku-5-5+web_search" || len(web.calls) != 0 {
 		t.Fatalf("%+v %v", brief, err)
+	}
+}
+
+func TestSystemPromptSessionsRule(t *testing.T) {
+	for _, want := range []string{
+		"9. FACTS.sessions lists markets that are closed or on a shortened session today:",
+		"NQ=F and ES=F are futures",
+		"Never state trading hours",
+		"today's closed or shortened markets (sessions)",
+		"25 minutes after the European open",
+		"changePercent in FACTS is measured from 00:00 UTC, so never call it a 24-hour or daily move",
+	} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(systemPrompt, "15 minutes after the European open") {
+		t.Error("stale slot wording")
+	}
+}
+
+const claudeWebLabel = "claude-haiku-5-5+web_search"
+
+// draftDroppingOneEnglishItem is a valid draft whose English section also
+// carries one item with a number no fact grounds.
+func draftDroppingOneEnglishItem() string {
+	items := make([]string, 5)
+	for i := range items {
+		items[i] = fmt.Sprintf(`{"kind":"highlight","text":"Line %d of the brief.","tickers":[],"sourceUrl":null}`, i+1)
+	}
+	list := strings.Join(items, ",")
+	invented := `{"kind":"highlight","text":"Brent trades near $104.50.","tickers":[],"sourceUrl":null}`
+	return `{"en":{"greeting":"Good morning,","items":[` + invented + `,` + list + `]},"pt-PT":{"greeting":"Bom dia,","items":[` + list + `]}}`
+}
+
+// provenanceOf fails the test unless the brief has an edition with
+// provenance.
+func provenanceOf(t *testing.T, brief GeneratedBrief) *EditionProvenance {
+	t.Helper()
+	if brief.Edition == nil {
+		t.Fatal("no edition")
+	}
+	if brief.Edition.Provenance == nil {
+		t.Fatal("edition has no provenance")
+	}
+	return brief.Edition.Provenance
+}
+
+func TestProvenanceRecordsFallback(t *testing.T) {
+	clock := &fakeClock{now: testNow}
+	// The provider's text rides along on the error; it must never be stored.
+	rateLimited := fmt.Errorf("upstream said sk-ant-secret quota detail: %w", &ai.UpstreamError{Status: 429})
+	claude := &scriptedClient{replies: []any{rateLimited}, clock: clock, took: 1200 * time.Millisecond}
+	fallback := &scriptedClient{replies: []any{draftDroppingOneEnglishItem()}, clock: clock, took: 800 * time.Millisecond}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, nil, fallback)
+	g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+	g.Now = clock.Now
+	brief, err := g.Generate(context.Background(), testDue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := provenanceOf(t, brief)
+	want := []ProvenanceAttempt{
+		{Model: claudeWebLabel, Outcome: AttemptFailed, Error: "429_rate_limited", DurationMs: 1200},
+		{Model: fallbackModelLabel, Outcome: AttemptOK, DurationMs: 800},
+	}
+	if !reflect.DeepEqual(prov.Attempts, want) {
+		t.Fatalf("attempts %+v", prov.Attempts)
+	}
+	if prov.WebSearches != nil {
+		t.Fatalf("web searches %d", *prov.WebSearches)
+	}
+	if !reflect.DeepEqual(prov.DroppedItems, map[string]int{"en": 1}) {
+		t.Fatalf("dropped %v", prov.DroppedItems)
+	}
+	if prov.DurationMs != 2000 {
+		t.Fatalf("duration %d", prov.DurationMs)
+	}
+	raw, err := json.Marshal(brief.Edition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "upstream said") {
+		t.Fatalf("raw error text stored: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"provenance":{"attempts":[{"model":"`+claudeWebLabel+`","outcome":"failed","error":"429_rate_limited","durationMs":1200}`) {
+		t.Fatalf("wire shape: %s", raw)
+	}
+}
+
+func TestProvenanceWebSearchCount(t *testing.T) {
+	reply := ai.Text("assistant", draftJSON(5))
+	reply.Usage = &ai.Usage{InputTokens: 9000, OutputTokens: 700, WebSearches: ptr(4)}
+	claude := &scriptedClient{replies: []any{reply}}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, &scriptedClient{}, &scriptedClient{})
+	g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+	brief, err := g.Generate(context.Background(), testDue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := provenanceOf(t, brief)
+	if prov.WebSearches == nil || *prov.WebSearches != 4 {
+		t.Fatalf("web searches %v", prov.WebSearches)
+	}
+	if !reflect.DeepEqual(prov.Attempts, []ProvenanceAttempt{{Model: claudeWebLabel, Outcome: AttemptOK}}) {
+		t.Fatalf("attempts %+v", prov.Attempts)
+	}
+	if prov.DroppedItems != nil {
+		t.Fatalf("dropped %v", prov.DroppedItems)
+	}
+}
+
+// draftWithEnglishExtras is a valid draft whose English section also
+// carries the given extra items, first.
+func draftWithEnglishExtras(extras ...string) string {
+	items := make([]string, 5)
+	for i := range items {
+		items[i] = fmt.Sprintf(`{"kind":"highlight","text":"Line %d of the brief.","tickers":[],"sourceUrl":null}`, i+1)
+	}
+	list := strings.Join(items, ",")
+	en := strings.Join(append(extras, list), ",")
+	return `{"en":{"greeting":"Good morning,","items":[` + en + `]},"pt-PT":{"greeting":"Bom dia,","items":[` + list + `]}}`
+}
+
+// DroppedItems counts only the items removed for a figure the model was
+// not given; an over-long item is rejected too, but not counted there.
+func TestProvenanceCountsOnlyUngroundedItems(t *testing.T) {
+	overLong := `{"kind":"highlight","text":"` + strings.Repeat("a", 401) + `","tickers":[],"sourceUrl":null}`
+	ungrounded := `{"kind":"highlight","text":"Brent trades near $104.50.","tickers":[],"sourceUrl":null}`
+	for name, tc := range map[string]struct {
+		draft string
+		want  map[string]int
+	}{
+		"over-long and ungrounded": {draftWithEnglishExtras(overLong, ungrounded), map[string]int{"en": 1}},
+		"over-long only":           {draftWithEnglishExtras(overLong), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			claude := &scriptedClient{replies: []any{tc.draft}}
+			g := newGenerator([]yahoochart.Quote{daxQuote}, &scriptedClient{}, &scriptedClient{})
+			g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+			brief, err := g.Generate(context.Background(), testDue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := provenanceOf(t, brief).DroppedItems; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("dropped %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A draft the generator rejects is classed by why, in marketbrief's own
+// terms; anything unrecognized is plain "error".
+func TestProvenanceClassifiesDraftFailures(t *testing.T) {
+	claude := &scriptedClient{replies: []any{"no json here"}}
+	web := &scriptedClient{replies: []any{draftJSON(2)}}
+	fallback := &scriptedClient{replies: []any{draftJSON(5)}}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, web, fallback)
+	g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+	brief, err := g.Generate(context.Background(), testDue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ProvenanceAttempt{
+		{Model: claudeWebLabel, Outcome: AttemptFailed, Error: "unparseable_draft"},
+		{Model: DefaultModel, Outcome: AttemptFailed, Error: "too_few_items"},
+		{Model: fallbackModelLabel, Outcome: AttemptOK},
+	}
+	if prov := provenanceOf(t, brief); !reflect.DeepEqual(prov.Attempts, want) {
+		t.Fatalf("attempts %+v", prov.Attempts)
+	}
+	for err, want := range map[error]string{
+		errUnparseableDraft:                      "unparseable_draft",
+		&tooFewItemsError{Language: "en"}:        "too_few_items",
+		fmt.Errorf("x: %w", &tooFewItemsError{}): "too_few_items",
+		errors.New("payment required"):           "error",
+		&ai.UpstreamError{Status: 402}:           "provider_unavailable",
+	} {
+		if got := attemptErrorClass(err); got != want {
+			t.Errorf("attemptErrorClass(%v) = %q, want %q", err, got, want)
+		}
 	}
 }

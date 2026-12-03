@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"norviq-api/internal/features/earnings"
+	"norviq-api/internal/features/market"
 	"norviq-api/internal/features/tax"
 	"norviq-api/internal/server"
 
@@ -52,6 +53,11 @@ type Sources struct {
 	MarketBrief func(ctx context.Context, language string) (any, error)
 	// Earnings is the earnings calendar.
 	Earnings func(ctx context.Context, q earnings.Query) ([]earnings.ItemResponse, error)
+
+	// ChartData fills build_chart: market.BuildChartPartial behind the
+	// market-fundamentals premium gate. It returns the symbols left out
+	// alongside any error. Nil reports build_chart as unavailable.
+	ChartData func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error)
 
 	// ExtendedReads are the read tools restricted to in-app sessions, by tool
 	// name. A missing entry reports that tool as unavailable.

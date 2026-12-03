@@ -1,6 +1,7 @@
 package marketbrief
 
 import (
+	"fmt"
 	"math"
 	"net/url"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"norviq-api/internal/features/marketbrief/export"
+	"norviq-api/internal/platform/ai"
 )
 
 // BuildDoc turns a stored brief and its language-neutral edition into the
@@ -71,7 +73,11 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 		dek = drawable(g)
 	}
 
-	narrative := narrativeStories(r.Items, open)
+	want := KindStory
+	if open {
+		want = KindHighlight
+	}
+	narrative := rankedItems(r.Items, want)
 	doc := export.Doc{
 		Lang:        lang,
 		EditionName: editionName,
@@ -82,16 +88,23 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 		Revision:    revision,
 		Published:   published,
 		DataAsOf:    dataAsOf,
-		Cards:       docCards(r, e, lang),
+		Cards:       docCards(r, e, lang, str),
 		Sources:     docSources(r.Items),
 		Provenance:  drawable(provenance(str, published, id, revision)),
 		URL:         docURL(baseURL, date, slot, lang),
 		Degraded:    r.Degraded,
 	}
 	if e != nil {
+		doc.SourceList = docSourceList(e, r.Items, lang)
 		doc.Chart = docChart(e, open, lang, str)
 		doc.CrossAsset = docCrossAsset(e, lang, str)
+		doc.MarketNotes = docMarketNotes(e, str)
+		doc.Sessions = docSessions(e, str)
 		doc.Missing = docMissing(e, str)
+		doc.Written = docWritten(e.Provenance, lang, str)
+	}
+	if open {
+		doc.Earnings = rankedItems(r.Items, KindEarnings)
 	}
 	if len(narrative) > 0 {
 		lead := narrative[0]
@@ -103,8 +116,75 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 
 type docStrings struct {
 	theOpen, theClose, rates, commodities, asia, intradayChart, quote string
+	currencies, volatility, crypto                                    string
+	spread, bitcoinNote                                               string
 	marketData, published, lisbon                                     string
+	closed, shortened, closesAt                                       string // closesAt has a %s for the time
+	holidayName                                                       bool   // closed lines name the holiday (English only)
+	markets                                                           map[string]string
 	names                                                             map[string]string
+
+	// A card's ranges line and its session tag.
+	day, week52, volume string
+	tagClosed, tagShort string
+	written             writtenStrings
+}
+
+// writtenStrings word how an edition was written (docWritten). Each has a
+// %s for the model or the class, or a %d for the count; a count of one
+// takes the singular.
+type writtenStrings struct {
+	writtenBy           string // model, then the whole edition's seconds
+	searches, search    string
+	dropped, droppedOne string
+	earlier             string // model, class label
+	backupModel         string
+	classes             map[string]string
+	otherClass          string
+}
+
+var writtenEN = writtenStrings{
+	writtenBy: "Written by %s · generated in %d s",
+	searches:  "%d web searches", search: "%d web search",
+	dropped: "%d sentences removed by the number check", droppedOne: "%d sentence removed by the number check",
+	earlier:     "Earlier attempt %s: %s",
+	backupModel: "backup model",
+	classes: map[string]string{
+		"429_rate_limited":     "rate limited",
+		"provider_unavailable": "provider unavailable",
+		"timeout":              "timed out",
+		"200_no_usable_output": "unusable reply",
+		"unparseable_draft":    "unusable reply",
+		"too_few_items":        "unusable reply",
+	},
+	otherClass: "error",
+}
+
+var writtenPT = writtenStrings{
+	writtenBy: "Escrito por %s · gerado em %d s",
+	searches:  "%d pesquisas na web", search: "%d pesquisa na web",
+	dropped: "%d frases removidas pela verificação de números", droppedOne: "%d frase removida pela verificação de números",
+	earlier:     "Tentativa anterior %s: %s",
+	backupModel: "modelo de reserva",
+	classes: map[string]string{
+		"429_rate_limited":     "limite de pedidos",
+		"provider_unavailable": "fornecedor indisponível",
+		"timeout":              "tempo esgotado",
+		"200_no_usable_output": "resposta inutilizável",
+		"unparseable_draft":    "resposta inutilizável",
+		"too_few_items":        "resposta inutilizável",
+	},
+	otherClass: "erro",
+}
+
+var docMarketsEN = map[string]string{
+	"nyse": "US stocks", "sifma": "US bonds", "xetra": "Xetra",
+	"euronext_paris": "Euronext Paris", "jpx": "Tokyo", "hkex": "Hong Kong",
+}
+
+var docMarketsPT = map[string]string{
+	"nyse": "Ações dos EUA", "sifma": "Obrigações dos EUA", "xetra": "Xetra",
+	"euronext_paris": "Euronext Paris", "jpx": "Tóquio", "hkex": "Hong Kong",
 }
 
 var docNamesEN = map[string]string{
@@ -131,6 +211,11 @@ var docNamesPT = func() map[string]string {
 	m["ES=F"] = "Futuros do S&P 500"
 	m["BZ=F"] = "Petróleo Brent"
 	m["^TNX"] = "Yield do Tesouro dos EUA a 10 anos"
+	m["^FVX"] = "Yield do Tesouro dos EUA a 5 anos"
+	m["DX-Y.NYB"] = "Índice do dólar"
+	m["CL=F"] = "Crude WTI"
+	m["GC=F"] = "Ouro"
+	m["HG=F"] = "Cobre"
 	return m
 }()
 
@@ -139,17 +224,29 @@ func docStringsFor(lang string) docStrings {
 		return docStrings{
 			theOpen: "A Abertura", theClose: "O Fecho",
 			rates: "Taxas de juro", commodities: "Matérias-primas", asia: "Ásia",
+			currencies: "Câmbio", volatility: "Volatilidade", crypto: "Cripto",
+			spread: "Spread 5s10s dos EUA", bitcoinNote: "A variação da Bitcoin é desde as 00:00 UTC.",
 			intradayChart: "gráfico intradiário", quote: "cotação",
 			marketData: "Dados de mercado", published: "Publicado", lisbon: "Lisboa",
-			names: docNamesPT,
+			closed: "encerrado (feriado)", shortened: "sessão reduzida", closesAt: "fecha às %s",
+			markets: docMarketsPT, names: docNamesPT,
+			day: "Dia", week52: "52 sem.", volume: "Vol.",
+			tagClosed: "Encerrado", tagShort: "Sessão reduzida",
+			written: writtenPT,
 		}
 	}
 	return docStrings{
 		theOpen: "The Open", theClose: "The Close",
 		rates: "Rates", commodities: "Commodities", asia: "Asia",
+		currencies: "Currencies", volatility: "Volatility", crypto: "Crypto",
+		spread: "US 5s10s spread", bitcoinNote: "Bitcoin's move is from 00:00 UTC.",
 		intradayChart: "intraday chart", quote: "quote",
 		marketData: "Market data", published: "Published", lisbon: "Lisbon",
-		names: docNamesEN,
+		closed: "closed", holidayName: true, shortened: "shortened session", closesAt: "closes %s",
+		markets: docMarketsEN, names: docNamesEN,
+		day: "Day", week52: "52w", volume: "Vol",
+		tagClosed: "Closed", tagShort: "Shortened session",
+		written: writtenEN,
 	}
 }
 
@@ -295,11 +392,14 @@ func formatSignedPercent(v float64, lang string) string {
 
 // formatBps is a yield's move: "−13.9 bp" / "−13,9 p.b.".
 func formatBps(v float64, lang string) string {
-	unit := " bp"
+	return formatSigned(v, 1, lang) + bpsUnit(lang)
+}
+
+func bpsUnit(lang string) string {
 	if lang == LanguagePtPT {
-		unit = " p.b."
+		return " p.b."
 	}
-	return formatSigned(v, 1, lang) + unit
+	return " bp"
 }
 
 // shortSymbol is the ticker for the card meta line ("NDX").
@@ -308,7 +408,7 @@ func shortSymbol(symbol string) string {
 }
 
 // docCards lists the lead group first, then the rest in stored order.
-func docCards(r Response, e *Edition, lang string) []export.Card {
+func docCards(r Response, e *Edition, lang string, str docStrings) []export.Card {
 	groups := append([]QuoteGroup(nil), r.Groups...)
 	order := []string{"us_close", "eu_close"}
 	if r.Slot != nil && *r.Slot == SlotMorning {
@@ -357,6 +457,8 @@ func docCards(r Response, e *Edition, lang string) []export.Card {
 				ChangePct: formatSignedPercent(in.ChangePct, lang),
 				Dir:       dirOf(in.ChangePct, 2),
 				PrevClose: in.PreviousClose,
+				Ranges:    drawable(cardRanges(&in, lang, str)),
+				Session:   drawable(cardSession(in.Session, str)),
 			}
 			if s, ok := series[in.Symbol]; ok && len(s.Points) >= 2 {
 				for _, p := range s.Points {
@@ -367,6 +469,93 @@ func docCards(r Response, e *Edition, lang string) []export.Card {
 		}
 	}
 	return cards
+}
+
+// cardRanges is "Day 8,093.24–8,144.54 · 52w 7,120.10–8,755.03 · Vol 8,281"
+// at the instrument's precision, each part only when its numbers are there:
+// "" when none is.
+func cardRanges(in *EditionInstrument, lang string, str docStrings) string {
+	var parts []string
+	pair := func(label string, lo, hi *float64) {
+		if lo != nil && hi != nil {
+			parts = append(parts, label+" "+formatPrecise(*lo, in.Precision, lang)+"–"+formatPrecise(*hi, in.Precision, lang))
+		}
+	}
+	pair(str.day, in.DayLow, in.DayHigh)
+	pair(str.week52, in.YearLow, in.YearHigh)
+	if in.Volume != nil {
+		parts = append(parts, str.volume+" "+formatNumber(float64(*in.Volume), 0, lang))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// cardSession tags a row whose own market is closed or shortened today.
+func cardSession(session *string, str docStrings) string {
+	switch derefString(session) {
+	case SessionClosed:
+		return str.tagClosed
+	case SessionEarlyClose:
+		return str.tagShort
+	}
+	return ""
+}
+
+// docWritten says how the narrative was written: the writer (the last
+// attempt that succeeded) and, as a separate clause, the edition's whole
+// generation time, never credited to the writer alone; then its web
+// searches when the provider counted them, the sentences the number check
+// removed from this language, then each attempt that failed before it. nil
+// without a provenance or a writer.
+func docWritten(p *EditionProvenance, lang string, str docStrings) []string {
+	if p == nil {
+		return nil
+	}
+	w := str.written
+	writer := -1
+	for i, a := range p.Attempts {
+		if a.Outcome == AttemptOK {
+			writer = i
+		}
+	}
+	if writer < 0 {
+		return nil
+	}
+	model := func(label string) string {
+		if label == fallbackModelLabel {
+			return w.backupModel
+		}
+		// The web-search switches are how the model was called, not its
+		// name: Claude's "+web_search" and OpenRouter's ":online".
+		return strings.TrimSuffix(strings.TrimSuffix(label, "+"+ai.WebSearchToolName), ":online")
+	}
+	count := func(n int, many, one string) string {
+		if n == 1 {
+			return fmt.Sprintf(one, n)
+		}
+		return fmt.Sprintf(many, n)
+	}
+	seconds := max((p.DurationMs+500)/1000, 1)
+	out := []string{fmt.Sprintf(w.writtenBy, model(p.Attempts[writer].Model), seconds)}
+	if p.WebSearches != nil {
+		out = append(out, count(*p.WebSearches, w.searches, w.search))
+	}
+	if n := p.DroppedItems[lang]; n > 0 {
+		out = append(out, count(n, w.dropped, w.droppedOne))
+	}
+	for _, a := range p.Attempts[:writer] {
+		if a.Outcome != AttemptFailed {
+			continue
+		}
+		label, ok := w.classes[a.Error]
+		if !ok {
+			label = w.otherClass
+		}
+		out = append(out, fmt.Sprintf(w.earlier, model(a.Model), label))
+	}
+	for i := range out {
+		out[i] = drawable(out[i])
+	}
+	return out
 }
 
 func firstNonEmpty(a, b string) string {
@@ -387,7 +576,7 @@ func nonEmpty(parts ...string) []string {
 }
 
 // docChart is every series as percent from the previous close. The Open
-// charts only the futures: at 08:15 Lisbon Europe has traded for minutes, a
+// charts only the futures: at 08:25 Lisbon Europe has traded for minutes, a
 // sliver beside a night of futures.
 func docChart(e *Edition, open bool, lang string, str docStrings) *export.ChartData {
 	bySymbol := map[string]EditionInstrument{}
@@ -433,15 +622,20 @@ func docChart(e *Edition, open bool, lang string, str docStrings) *export.ChartD
 	return &export.ChartData{Series: out, T0: t0, T1: t1, TZ: tz}
 }
 
-// docCrossAsset is rates (in basis points, never the relative change),
-// commodities and Asia: the instruments that belong to no brief group.
+// docCrossAsset is rates (in basis points, never the relative change) and
+// the 5s10s curve, currencies, commodities, volatility, crypto and Asia: the
+// instruments that belong to no brief group. A section appears only when it
+// has a row.
 func docCrossAsset(e *Edition, lang string, str docStrings) []export.Row {
 	sections := []struct {
 		class, title string
 		rows         []export.Row
 	}{
 		{AssetRate, str.rates, nil},
+		{AssetFX, str.currencies, nil},
 		{AssetCommodity, str.commodities, nil},
+		{AssetVolatility, str.volatility, nil},
+		{AssetCrypto, str.crypto, nil},
 		{AssetIndex, str.asia, nil},
 	}
 	for k := range e.Instruments {
@@ -464,15 +658,21 @@ func docCrossAsset(e *Edition, lang string, str docStrings) []export.Row {
 				row.Level = formatPrecise(in.Last, in.Precision, lang) + "%"
 				row.Dir = DirectionFlat
 			default:
-				row.Level = formatPrecise(in.Last, in.Precision, lang)
-				if in.Unit == UnitUSDBbl {
-					row.Level = "$" + formatNumber(in.Last, 2, lang)
-				}
+				row.Level = crossLevel(in, lang)
 				row.Change = formatSignedPercent(in.ChangePct, lang)
 				row.Dir = dirOf(in.ChangePct, 2)
 			}
 			sections[i].rows = append(sections[i].rows, row)
 		}
+	}
+	if c := e.Curve; c != nil {
+		// The slope closes the rates section; its move is the 10-year's
+		// change minus the 5-year's, already in basis points.
+		sections[0].rows = append(sections[0].rows, export.Row{
+			Section: str.rates, Name: drawable(str.spread),
+			Level:  formatPrecise(c.Bps, 1, lang) + bpsUnit(lang),
+			Change: formatBps(c.ChangeBps, lang), Dir: dirOf(c.ChangeBps, 1),
+		})
 	}
 	rows := []export.Row{}
 	for _, s := range sections {
@@ -481,12 +681,54 @@ func docCrossAsset(e *Edition, lang string, str docStrings) []export.Row {
 	return rows
 }
 
-// docMissing names what did not arrive, instead of inventing it.
+// crossLevel is a non-rate row's level by unit: dollars for barrels, ounces,
+// pounds and bitcoin, and the instrument's own precision for currencies. The
+// "$" leads in both languages, as Brent's always has.
+func crossLevel(in *EditionInstrument, lang string) string {
+	switch in.Unit {
+	case UnitUSDBbl:
+		return "$" + formatNumber(in.Last, 2, lang)
+	case UnitUSDOz, UnitUSDLb, UnitUSD:
+		return "$" + formatNumber(in.Last, in.Precision, lang)
+	case UnitFX:
+		return formatNumber(in.Last, in.Precision, lang)
+	}
+	return formatPrecise(in.Last, in.Precision, lang)
+}
+
+// docMarketNotes are the lines the "Market data" block adds for what the
+// edition holds: bitcoin trades round the clock, so its move is from 00:00
+// UTC rather than from a session close.
+func docMarketNotes(e *Edition, str docStrings) []string {
+	for k := range e.Instruments {
+		if e.Instruments[k].AssetClass == AssetCrypto {
+			return []string{str.bitcoinNote}
+		}
+	}
+	return nil
+}
+
+// docSessions gives each market closed or on a shortened session today one
+// line of its own, in the edition's order. nil on a regular day.
+func docSessions(e *Edition, str docStrings) []string {
+	var out []string
+	for _, s := range e.MarketSessions {
+		out = append(out, drawable(sessionLine(s, str)))
+	}
+	return out
+}
+
+// docMissing names what did not arrive, instead of inventing it. The items
+// missing because their market is closed are left out: that market's
+// docSessions line already says why.
 func docMissing(e *Edition, str docStrings) []string {
 	var out []string
 	for _, m := range e.Quality.Missing {
+		if e.Quality.MissingReasons[m] == ReasonHoliday {
+			continue
+		}
 		kind, symbol, _ := strings.Cut(m, ":")
-		name := str.name(symbol, symbol)
+		name := docMissingName(symbol, str)
 		if kind == "series" {
 			out = append(out, drawable(name+" — "+str.intradayChart))
 		} else {
@@ -496,13 +738,69 @@ func docMissing(e *Edition, str docStrings) []string {
 	return out
 }
 
-// narrativeStories are the evening's stories or the morning's highlights,
-// ranked from 1; earnings never appear among them.
-func narrativeStories(items []Item, open bool) []export.Story {
-	want := KindStory
-	if open {
-		want = KindHighlight
+// docMissingName is a missing symbol's display name: the doc name maps, then
+// the catalog's own name, and the raw symbol only for one neither knows.
+func docMissingName(symbol string, str docStrings) string {
+	if n, ok := str.names[symbol]; ok {
+		return n
 	}
+	if in, ok := catalogInstrument(symbol); ok {
+		return in.Name
+	}
+	return symbol
+}
+
+// sessionLine words one market session. The holiday's English name is
+// printed only in English, after a colon ("US stocks — closed: Thanksgiving
+// Day"), since a name may carry its own parentheses: no translated name
+// exists to print.
+func sessionLine(s MarketSession, str docStrings) string {
+	label, ok := str.markets[s.Market]
+	if !ok {
+		label = s.Market
+	}
+	if s.Status == SessionEarlyClose {
+		line := label + " — " + str.shortened
+		if t := sessionCloseClock(s); t != "" {
+			line += " (" + fmt.Sprintf(str.closesAt, t) + ")"
+		}
+		return line
+	}
+	if str.holidayName && s.Name != "" {
+		return label + " — " + str.closed + ": " + s.Name
+	}
+	return label + " — " + str.closed
+}
+
+// sessionCloseClock is the verified close as "15:04 ET" in the market's own
+// zone ("" when there is none). New York is written ET, whatever the season;
+// any other zone keeps its own abbreviation.
+func sessionCloseClock(s MarketSession) string {
+	if s.CloseAt == nil {
+		return ""
+	}
+	at, err := time.Parse(time.RFC3339, *s.CloseAt)
+	if err != nil {
+		return ""
+	}
+	cal, ok := sessionCalendars[s.Market]
+	if !ok {
+		return ""
+	}
+	loc, err := time.LoadLocation(cal.zone)
+	if err != nil {
+		return ""
+	}
+	if cal.zone == "America/New_York" {
+		return at.In(loc).Format("15:04") + " ET"
+	}
+	return at.In(loc).Format("15:04 MST")
+}
+
+// rankedItems are the items of one kind, ranked from 1: the evening's
+// stories or the morning's highlights for the narrative, and the morning's
+// earnings for their own section, never among the highlights.
+func rankedItems(items []Item, want string) []export.Story {
 	var out []export.Story
 	for _, it := range items {
 		if it.Kind != want {
@@ -554,4 +852,65 @@ func docSources(items []Item) []string {
 		}
 	}
 	return out
+}
+
+const sourceTitleRunes = 140
+
+// docSourceList is the edition's sources this language's items cite, in
+// edition order, drawable and capped; nil when there are none, so the host
+// line stays as it was.
+func docSourceList(e *Edition, items []Item, lang string) []export.DocSource {
+	cited := map[string]bool{}
+	for _, it := range items {
+		if it.SourceURL == nil {
+			continue
+		}
+		if key, ok := canonicalSourceURL(*it.SourceURL); ok {
+			cited[key] = true
+		}
+	}
+	var mine []EditionSource
+	for _, s := range e.Sources {
+		if key, ok := canonicalSourceURL(s.URL); ok && cited[key] {
+			mine = append(mine, s)
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	loc := lisbon
+	if l, err := time.LoadLocation(e.Timezone); err == nil && e.Timezone != "" {
+		loc = l
+	}
+	out := make([]export.DocSource, 0, len(mine))
+	for _, s := range mine {
+		title := drawable(s.Title)
+		if r := []rune(title); len(r) > sourceTitleRunes {
+			title = strings.TrimSpace(string(r[:sourceTitleRunes-1])) + "\u2026"
+		}
+		d := export.DocSource{Title: title, Publisher: drawable(s.Publisher), Model: s.Via == SourceViaModel}
+		switch s.Via {
+		case SourceViaHeadline:
+			d.Date = sourceDate(s.PublishedAt, false, loc, lang)
+		case SourceViaWebSearch:
+			d.Date = sourceDate(s.PageAge, true, loc, lang)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// sourceDate is the long date of a timestamp in the edition timezone, or ""
+// when it is unreadable. A page age is opaque ("3 days ago"): only one that
+// starts with yyyy-mm-dd counts.
+func sourceDate(raw string, opaque bool, loc *time.Location, lang string) string {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return formatLongDate(t.In(loc).Format("2006-01-02"), lang)
+	}
+	if opaque && len(raw) >= 10 {
+		if _, err := time.Parse("2006-01-02", raw[:10]); err == nil {
+			return formatLongDate(raw[:10], lang)
+		}
+	}
+	return ""
 }

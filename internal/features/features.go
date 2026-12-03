@@ -4,10 +4,12 @@ package features
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -453,6 +455,71 @@ func wireQuickAssistantSources(d *server.Deps, src *assistant.Sources) {
 		src.Earnings = calendar.Fetch
 	}
 	src.ExtendedReads = extendedAssistantReads(d)
+
+	if svc, err := market.SharedService(d); err != nil {
+		d.Logger.Error("assistant_source_unavailable", "source", "chart_data", "error", err)
+	} else {
+		gate := entitlements.NamedGate{Service: entitlements.NewFromEnv(d.DB)}
+		src.ChartData = withChartFailureLog(d.Logger, newChartDataSource(gate, func(ctx context.Context, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+			return market.BuildChartPartial(ctx, svc, q)
+		}))
+	}
+}
+
+// chartDataFunc is assistant.Sources.ChartData.
+type chartDataFunc = func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error)
+
+// chartFailureWorthLogging is true for a ChartData failure the model only
+// sees as a fixed string: a provider error or a gate lookup error. A
+// validation error, missing symbols, an upgrade denial and a canceled turn
+// are expected and reach the model or the client as they are.
+func chartFailureWorthLogging(ctx context.Context, err error, missing []market.MissingSymbol) bool {
+	if err == nil || len(missing) > 0 || ctx.Err() != nil {
+		return false
+	}
+	var upgrade *entitlements.UpgradeRequiredError
+	return !errors.Is(err, market.ErrChartQueryInvalid) && !errors.As(err, &upgrade)
+}
+
+// secretQueryParam matches a credential in a URL query. marketdata already
+// strips the query from transport errors; this catches any URL that still
+// reaches a log through another path.
+var secretQueryParam = regexp.MustCompile(`(?i)\b(apikey|api_key|token|access_token|key)=[^&\s"']*`)
+
+func redactSecrets(s string) string {
+	return secretQueryParam.ReplaceAllString(s, "${1}=REDACTED")
+}
+
+// withChartFailureLog logs the failures chartFailureWorthLogging picks, with
+// any key in the text redacted, and passes every result through unchanged.
+func withChartFailureLog(log *slog.Logger, data chartDataFunc) chartDataFunc {
+	return func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+		resp, missing, err := data(ctx, userID, q)
+		if chartFailureWorthLogging(ctx, err, missing) {
+			log.Warn("assistant_chart_build_failed", "error", redactSecrets(err.Error()))
+		}
+		return resp, missing, err
+	}
+}
+
+// chartPremiumGate is the premium check build_chart's data passes first.
+type chartPremiumGate interface {
+	RequirePremium(ctx context.Context, feature string, userID uuid.UUID) error
+}
+
+// newChartDataSource is assistant.Sources.ChartData: the market-fundamentals
+// premium gate, the same one the chart-builder route uses, then build. A
+// denial returns the gate's error and never builds.
+func newChartDataSource(
+	gate chartPremiumGate,
+	build func(ctx context.Context, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error),
+) func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+	return func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error) {
+		if err := gate.RequirePremium(ctx, market.PremiumMarketFundamentals, userID); err != nil {
+			return market.ChartBuilderResponse{}, nil, err
+		}
+		return build(ctx, q)
+	}
 }
 
 // extendedAssistantReads builds the readers behind the extended tools. A feature

@@ -28,6 +28,7 @@ type AiMessage struct {
 	CreatedAt        *time.Time
 	Origin           *string
 	SourceLabel      *string
+	ChartEncrypted   []byte
 }
 
 type AiPendingAction struct {

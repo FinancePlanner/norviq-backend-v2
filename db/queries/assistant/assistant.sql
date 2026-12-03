@@ -41,8 +41,8 @@ ORDER BY created_at DESC
 LIMIT $3;
 
 -- name: InsertMessage :exec
-INSERT INTO ai_messages (id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+INSERT INTO ai_messages (id, conversation_id, user_id, role, content_encrypted, created_at, origin, source_label, chart_encrypted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: BindMessagingLinks :exec
 UPDATE messaging_links SET conversation_id = $2 WHERE user_id = $1;

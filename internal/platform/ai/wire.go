@@ -33,6 +33,48 @@ type Message struct {
 	Images []Image `json:"-"`
 	// Documents (PDFs) ride the same way, for one request only.
 	Documents []Document `json:"-"`
+	// Usage is what the reply cost, set by the adapter that made the call.
+	// It never marshals and is nil on a message built any other way.
+	Usage *Usage `json:"-"`
+	// Sources are the pages a server-side search returned, de-duplicated by
+	// URL in first-seen order. It never marshals. Only an adapter that ran a
+	// search tool sets it (non-nil, and empty when the searches found
+	// nothing); it is nil on a message built any other way.
+	Sources []WebSource `json:"-"`
+}
+
+// WebSource is one page a server-side search returned.
+type WebSource struct {
+	URL     string // as returned, unmodified
+	Title   string
+	PageAge string // opaque provider text, "" when absent
+}
+
+// Usage is a reply's token count and, from an adapter that ran a search
+// tool, the web searches the model ran (billed, or returned with results,
+// whichever is higher). WebSearches stays nil when no search tool was in
+// the request or the provider reports no count.
+type Usage struct {
+	InputTokens  int
+	OutputTokens int
+	WebSearches  *int
+}
+
+// plus is the cost of two requests that made one reply. Either may be nil;
+// WebSearches stays nil unless one of them reported a count.
+func (u *Usage) plus(other *Usage) *Usage {
+	if u == nil {
+		return other
+	}
+	if other == nil {
+		return u
+	}
+	sum := Usage{InputTokens: u.InputTokens + other.InputTokens, OutputTokens: u.OutputTokens + other.OutputTokens}
+	if u.WebSearches != nil || other.WebSearches != nil {
+		n := intOr(u.WebSearches, 0) + intOr(other.WebSearches, 0)
+		sum.WebSearches = &n
+	}
+	return &sum
 }
 
 // Document is one attached file (a PDF): raw bytes, the media type the
@@ -130,8 +172,11 @@ type Parameter struct {
 	Description *string  `json:"description,omitempty"`
 	EnumValues  []string `json:"enum,omitempty"`
 	// Items is the element schema of an array parameter.
-	Items any    `json:"items,omitempty"`
-	Type  string `json:"type"`
+	Items any `json:"items,omitempty"`
+	// MaxItems caps an array parameter. Providers treat it as a hint; the
+	// tool still validates the length itself.
+	MaxItems *int   `json:"maxItems,omitempty"`
+	Type     string `json:"type"`
 }
 
 // JSONSchema is OpenAIJSONSchema. A tool without parameters encodes as

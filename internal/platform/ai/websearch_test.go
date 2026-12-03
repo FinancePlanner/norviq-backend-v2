@@ -1,9 +1,11 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -222,5 +224,113 @@ func TestWebSearchClientWithTrialOnLeadsWithClaude(t *testing.T) {
 	alone := WebSearchClient(cfg, nil, "", WebSearchRequest{})
 	if _, ok := alone.(*AnthropicClient); !ok {
 		t.Fatalf("trial on, no fallback: want the bare Anthropic client, got %#v", alone)
+	}
+}
+
+// The reply carries the billed search count the provider reported (3 here,
+// though only one search came back with results), next to the tokens.
+func TestAnthropicReplyCarriesUsage(t *testing.T) {
+	content := `[` + searchUse + `,` + searchResult + `,{"type":"text","text":"{\"sharesOutstanding\": 1}"}]`
+	stub := newStub(t, stubReply{200, webSearchReply(content, "", 3)})
+	msg, err := webClient(stub.srv.URL).Chat(context.Background(), []Message{Text("user", "AAPL")}, nil, ResponseFormatJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Usage == nil {
+		t.Fatal("reply has no usage")
+	}
+	if msg.Usage.WebSearches == nil {
+		t.Fatalf("no search count: %+v", *msg.Usage)
+	}
+	eq(t, *msg.Usage.WebSearches, 3)
+	eq(t, msg.Usage.InputTokens, 1200)
+	eq(t, msg.Usage.OutputTokens, 300)
+
+	// A reply without server_tool_use still ran the search Chat insists
+	// on, so the count is never below the searches that came back.
+	unbilled := newStub(t, stubReply{200, anthropicReply(content, "")})
+	msg, err = webClient(unbilled.srv.URL).Chat(context.Background(), []Message{Text("user", "AAPL")}, nil, ResponseFormatJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Usage == nil || msg.Usage.WebSearches == nil || *msg.Usage.WebSearches != 1 {
+		t.Fatalf("usage without server_tool_use: %+v", msg.Usage)
+	}
+
+	// Without the search tool in the request there is no count to report.
+	plain := newStub(t, stubReply{200, anthropicReply(`[{"type":"text","text":"Hello"}]`, "")})
+	client := webClient(plain.srv.URL)
+	client.Options.WebSearch = nil
+	msg, err = client.Chat(context.Background(), []Message{Text("user", "Hi")}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Usage == nil || msg.Usage.WebSearches != nil || msg.Usage.InputTokens != 1200 {
+		t.Fatalf("usage %+v", msg.Usage)
+	}
+}
+
+const (
+	resultA = `{"type":"web_search_result","url":"https://example.com/a","title":"A","encrypted_content":"secret-a","page_age":"2026-12-01"}`
+	resultB = `{"type":"web_search_result","url":"https://example.com/b","title":"B","encrypted_content":"secret-b"}`
+)
+
+func resultBlock(id string, results ...string) string {
+	return `{"type":"web_search_tool_result","tool_use_id":"` + id + `","content":[` + strings.Join(results, ",") + `]}`
+}
+
+func TestAnthropicWebSources(t *testing.T) {
+	blockErr := `{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":` +
+		`{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}`
+	content := `[` + searchUse + `,` + resultBlock("srvtoolu_1", resultA, resultB) + `,` + blockErr + `,` +
+		resultBlock("srvtoolu_3", resultA) + `,{"type":"text","text":"{\"ok\": true}"}]`
+	stub := newStub(t, stubReply{200, webSearchReply(content, "", 3)})
+	var logs bytes.Buffer
+	client := webClient(stub.srv.URL)
+	client.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	msg, err := client.Chat(context.Background(), []Message{Text("user", "AAPL")}, nil, ResponseFormatJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []WebSource{{URL: "https://example.com/a", Title: "A", PageAge: "2026-12-01"}, {URL: "https://example.com/b", Title: "B"}}
+	eq(t, len(msg.Sources), 2)
+	for i := range want {
+		eq(t, msg.Sources[i], want[i])
+	}
+	eq(t, SuccessfulWebSearches(rawBlocks(searchUse, resultBlock("1", resultA, resultB), blockErr, resultBlock("3", resultA))), 2)
+	if strings.Contains(logs.String(), "encrypted_content") || strings.Contains(logs.String(), "secret-") {
+		t.Fatalf("encrypted content leaked into logs: %s", logs.String())
+	}
+}
+
+func TestAnthropicSourcesSurvivePauseAndResume(t *testing.T) {
+	paused := `[` + searchUse + `,` + resultBlock("srvtoolu_1", resultA) + `]`
+	cut := `[` + resultBlock("srvtoolu_2", resultB) + `,{"type":"text","text":"{\"half\": "}]`
+	rest := `[{"type":"text","text":"1}"}]`
+	stub := newStub(t,
+		stubReply{200, webSearchReply(paused, "pause_turn", 1)},
+		stubReply{200, webSearchReply(cut, "max_tokens", 1)},
+		stubReply{200, webSearchReply(rest, "", 0)},
+	)
+	msg, err := webClient(stub.srv.URL).Chat(context.Background(), []Message{Text("user", "AAPL")}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, len(stub.requests()), 3)
+	eq(t, len(msg.Sources), 2)
+	eq(t, msg.Sources[0].URL, "https://example.com/a")
+	eq(t, msg.Sources[1].URL, "https://example.com/b")
+}
+
+func TestAnthropicNoSearchToolLeavesSourcesNil(t *testing.T) {
+	stub := newStub(t, stubReply{200, anthropicReply(`[{"type":"text","text":"Hello"}]`, "")})
+	client := webClient(stub.srv.URL)
+	client.Options.WebSearch = nil
+	msg, err := client.Chat(context.Background(), []Message{Text("user", "Hi")}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Sources != nil {
+		t.Fatalf("want nil Sources, got %#v", msg.Sources)
 	}
 }

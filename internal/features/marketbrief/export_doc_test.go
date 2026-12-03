@@ -1,10 +1,16 @@
 package marketbrief
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"norviq-api/internal/features/marketbrief/export"
 )
 
 func strPtr(s string) *string   { return &s }
@@ -331,5 +337,787 @@ func TestDrawableMapsHyphenVariants(t *testing.T) {
 		if got := drawable(c.in); got != c.want {
 			t.Errorf("drawable(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// docLines is BuildDoc's session and missing lines for e.
+func docLines(e *Edition, lang string) (sessions, missing []string) {
+	e.ID = "MI-2026-11-26-C"
+	d := BuildDoc(docBrief(lang), e, "https://www.norviq.org")
+	return d.Sessions, d.Missing
+}
+
+func sameLines(got, want []string) bool {
+	return (len(got) == 0 && len(want) == 0) || reflect.DeepEqual(got, want)
+}
+
+func TestDocSessionsAndMissing(t *testing.T) {
+	mixed := func() *Edition {
+		return &Edition{
+			Quality: EditionQuality{
+				Missing: []string{"quote:^NDX", "series:^NDX", "quote:^FCHI"},
+				MissingReasons: map[string]string{
+					"quote:^NDX": ReasonHoliday, "series:^NDX": ReasonHoliday,
+					"quote:^FCHI": ReasonUnavailable,
+				},
+			},
+			MarketSessions: []MarketSession{{Market: "nyse", Status: SessionClosed, Name: "Thanksgiving Day"}},
+		}
+	}
+	cases := []struct {
+		name          string
+		e             *Edition
+		lang          string
+		sessions, mis []string
+	}{
+		{"en folded", mixed(), LanguageEn, []string{"US stocks — closed: Thanksgiving Day"}, []string{"CAC 40 — quote"}},
+		{"pt folded", mixed(), LanguagePtPT, []string{"Ações dos EUA — encerrado (feriado)"}, []string{"CAC 40 — cotação"}},
+		{"morning, nothing missing", &Edition{MarketSessions: []MarketSession{
+			{Market: "nyse", Status: SessionClosed, Name: "Thanksgiving Day"},
+			{Market: "sifma", Status: SessionClosed, Name: "Thanksgiving Day"},
+		}}, LanguageEn, []string{"US stocks — closed: Thanksgiving Day", "US bonds — closed: Thanksgiving Day"}, nil},
+		{"name with parentheses", &Edition{MarketSessions: []MarketSession{
+			{Market: "xetra", Status: SessionClosed, Name: "Christmas Eve (settlement day)"},
+		}}, LanguageEn, []string{"Xetra — closed: Christmas Eve (settlement day)"}, nil},
+		{"name with parentheses pt", &Edition{MarketSessions: []MarketSession{
+			{Market: "xetra", Status: SessionClosed, Name: "Christmas Eve (settlement day)"},
+		}}, LanguagePtPT, []string{"Xetra — encerrado (feriado)"}, nil},
+		{"early close with time", &Edition{MarketSessions: []MarketSession{
+			{Market: "nyse", Status: SessionEarlyClose, Name: "Day after Thanksgiving", CloseAt: strPtr("2026-11-27T18:00:00Z")},
+		}}, LanguageEn, []string{"US stocks — shortened session (closes 13:00 ET)"}, nil},
+		{"early close pt with time", &Edition{MarketSessions: []MarketSession{
+			{Market: "nyse", Status: SessionEarlyClose, Name: "x", CloseAt: strPtr("2026-11-27T18:00:00Z")},
+		}}, LanguagePtPT, []string{"Ações dos EUA — sessão reduzida (fecha às 13:00 ET)"}, nil},
+		{"early close without time", &Edition{MarketSessions: []MarketSession{
+			{Market: "hkex", Status: SessionEarlyClose, Name: "Lunar New Year's Eve"},
+		}}, LanguagePtPT, []string{"Hong Kong — sessão reduzida"}, nil},
+		{"regular day", &Edition{Quality: EditionQuality{Missing: []string{"quote:^HSI"}}}, LanguageEn, nil, []string{"Hang Seng — quote"}},
+	}
+	for _, c := range cases {
+		sessions, missing := docLines(c.e, c.lang)
+		if !sameLines(sessions, c.sessions) {
+			t.Errorf("%s: sessions %q, want %q", c.name, sessions, c.sessions)
+		}
+		if !sameLines(missing, c.mis) {
+			t.Errorf("%s: missing %q, want %q", c.name, missing, c.mis)
+		}
+		if c.lang == LanguagePtPT {
+			for _, g := range append(sessions, missing...) {
+				if strings.Contains(g, "Thanksgiving") || strings.Contains(g, "Christmas") {
+					t.Errorf("%s: English holiday name leaked: %q", c.name, g)
+				}
+			}
+		}
+	}
+}
+
+// On the 11-27 Close every US row and the chart are there: the half day is
+// a market session, not something missing from the edition.
+func TestDocHalfDayCloseSessionsAreNotMissing(t *testing.T) {
+	for lang, want := range map[string]struct{ sessions, missing []string }{
+		LanguageEn: {
+			[]string{"US stocks — shortened session (closes 13:00 ET)", "US bonds — shortened session (closes 14:00 ET)"},
+			[]string{"Dow Jones — intraday chart", "Hang Seng — quote"},
+		},
+		LanguagePtPT: {
+			[]string{"Ações dos EUA — sessão reduzida (fecha às 13:00 ET)", "Obrigações dos EUA — sessão reduzida (fecha às 14:00 ET)"},
+			[]string{"Dow Jones — gráfico intradiário", "Hang Seng — cotação"},
+		},
+	} {
+		e := docEdition()
+		e.MarketSessions = sessionsFor(SlotEvening, "2026-11-27")
+		d := BuildDoc(docBrief(lang), e, "https://www.norviq.org")
+		if !reflect.DeepEqual(d.Sessions, want.sessions) {
+			t.Errorf("%s: sessions %q, want %q", lang, d.Sessions, want.sessions)
+		}
+		if !reflect.DeepEqual(d.Missing, want.missing) {
+			t.Errorf("%s: missing %q, want %q", lang, d.Missing, want.missing)
+		}
+	}
+}
+
+func i64Ptr(v int64) *int64 { return &v }
+func intPtr(v int) *int     { return &v }
+
+// docCard is the card named name, failing the test when there is none.
+func docCard(t *testing.T, d export.Doc, name string) export.Card {
+	t.Helper()
+	for i := range d.Cards {
+		if d.Cards[i].Name == name {
+			return d.Cards[i]
+		}
+	}
+	t.Fatalf("no %q card in %+v", name, d.Cards)
+	return export.Card{}
+}
+
+func TestDocCardRanges(t *testing.T) {
+	ranged := func(volume *int64) *Edition {
+		e := docEdition()
+		dax := &e.Instruments[0]
+		dax.DayLow, dax.DayHigh = f64Ptr(8093.24), f64Ptr(8144.54)
+		dax.YearLow, dax.YearHigh = f64Ptr(7120.1), f64Ptr(8755.03)
+		dax.Volume = volume
+		return e
+	}
+	for _, tc := range []struct {
+		name, lang string
+		e          *Edition
+		want       string
+	}{
+		{"en", LanguageEn, ranged(i64Ptr(8281)), "Day 8,093.24–8,144.54 · 52w 7,120.10–8,755.03 · Vol 8,281"},
+		{"pt-PT", LanguagePtPT, ranged(i64Ptr(8281)), "Dia 8.093,24–8.144,54 · 52 sem. 7.120,10–8.755,03 · Vol. 8.281"},
+		{"en large volume", LanguageEn, ranged(i64Ptr(1234567)), "Day 8,093.24–8,144.54 · 52w 7,120.10–8,755.03 · Vol 1,234,567"},
+		{"pt-PT large volume", LanguagePtPT, ranged(i64Ptr(1234567)), "Dia 8.093,24–8.144,54 · 52 sem. 7.120,10–8.755,03 · Vol. 1.234.567"},
+		{"no volume", LanguageEn, ranged(nil), "Day 8,093.24–8,144.54 · 52w 7,120.10–8,755.03"},
+		{"year only", LanguageEn, func() *Edition {
+			e := ranged(nil)
+			e.Instruments[0].DayLow, e.Instruments[0].DayHigh = nil, nil
+			return e
+		}(), "52w 7,120.10–8,755.03"},
+		{"volume only", LanguagePtPT, func() *Edition {
+			e := docEdition()
+			e.Instruments[0].Volume = i64Ptr(8281)
+			return e
+		}(), "Vol. 8.281"},
+		{"nothing", LanguageEn, docEdition(), ""},
+		{"legacy", LanguageEn, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BuildDoc(docBrief(tc.lang), tc.e, "https://www.norviq.org")
+			if got := docCard(t, d, "DAX").Ranges; got != tc.want {
+				t.Errorf("DAX ranges %q, want %q", got, tc.want)
+			}
+			for _, c := range d.Cards {
+				if c.Name != "DAX" && c.Ranges != "" {
+					t.Errorf("%s has ranges %q it was never given", c.Name, c.Ranges)
+				}
+			}
+		})
+	}
+}
+
+func TestDocCardSession(t *testing.T) {
+	for _, tc := range []struct {
+		lang, session, want string
+	}{
+		{LanguageEn, SessionClosed, "Closed"},
+		{LanguageEn, SessionEarlyClose, "Shortened session"},
+		{LanguagePtPT, SessionClosed, "Encerrado"},
+		{LanguagePtPT, SessionEarlyClose, "Sessão reduzida"},
+	} {
+		e := docEdition()
+		e.Instruments[1].Session = strPtr(tc.session) // ^NDX
+		d := BuildDoc(docBrief(tc.lang), e, "https://www.norviq.org")
+		if got := docCard(t, d, "Nasdaq 100").Session; got != tc.want {
+			t.Errorf("%s %s: session %q, want %q", tc.lang, tc.session, got, tc.want)
+		}
+		if got := docCard(t, d, "S&P 500").Session; got != "" {
+			t.Errorf("%s: a regular row is tagged %q", tc.lang, got)
+		}
+	}
+}
+
+func TestDocEarnings(t *testing.T) {
+	items := []Item{
+		{Kind: KindHighlight, Text: "Asia rose.", Tickers: []string{}},
+		{Kind: KindEarnings, Text: "Walmart reports before the bell.", Tickers: []string{"WMT"}, SourceURL: strPtr("https://www.reuters.com/e")},
+		{Kind: KindHighlight, Text: "Oil steady.", Tickers: []string{}},
+		{Kind: KindEarnings, Text: "Deere reports later.", Tickers: []string{"DE"}},
+	}
+	r := docBrief("en")
+	r.Slot = strPtr(SlotMorning)
+	r.Items = items
+	e := docEdition()
+	e.ID = "MI-2026-11-20-O"
+	d := BuildDoc(r, e, "https://x")
+	want := []export.Story{
+		{Rank: 1, Text: "Walmart reports before the bell.", Tickers: []string{"WMT"}, SourceHost: "reuters.com"},
+		{Rank: 2, Text: "Deere reports later.", Tickers: []string{"DE"}},
+	}
+	if !reflect.DeepEqual(d.Earnings, want) {
+		t.Fatalf("earnings %+v, want %+v", d.Earnings, want)
+	}
+	if d.Lead == nil || d.Lead.Text != "Asia rose." || len(d.Stories) != 1 || d.Stories[0].Text != "Oil steady." || d.Stories[0].Rank != 2 {
+		t.Fatalf("highlights changed: %+v %+v", d.Lead, d.Stories)
+	}
+
+	evening := docBrief("en")
+	evening.Items = append(evening.Items, Item{Kind: KindEarnings, Text: "Stray.", Tickers: []string{"X"}})
+	if d := BuildDoc(evening, docEdition(), "https://x"); len(d.Earnings) != 0 {
+		t.Fatalf("evening earnings %+v", d.Earnings)
+	}
+}
+
+// fallbackProvenance is Task 2's fallback edition: both web attempts
+// failed before the chain wrote the brief.
+func fallbackProvenance() *EditionProvenance {
+	return &EditionProvenance{
+		Attempts: []ProvenanceAttempt{
+			{Model: "claude-haiku-5-5+web_search", Outcome: AttemptFailed, Error: "200_no_usable_output", DurationMs: 30120},
+			{Model: DefaultModel, Outcome: AttemptFailed, Error: "provider_unavailable", DurationMs: 1210},
+			{Model: "fallback-chain", Outcome: AttemptOK, DurationMs: 9050},
+		},
+		DroppedItems: map[string]int{LanguageEn: 1, LanguagePtPT: 2},
+		DurationMs:   41400,
+	}
+}
+
+func TestDocWrittenLines(t *testing.T) {
+	claude := &EditionProvenance{
+		Attempts:    []ProvenanceAttempt{{Model: "claude-haiku-5-5+web_search", Outcome: AttemptOK, DurationMs: 12100}},
+		WebSearches: intPtr(3),
+		DurationMs:  12600,
+	}
+	one := &EditionProvenance{
+		Attempts:     []ProvenanceAttempt{{Model: "claude-haiku-5-5+web_search", Outcome: AttemptOK}},
+		WebSearches:  intPtr(1),
+		DroppedItems: map[string]int{LanguageEn: 1, LanguagePtPT: 1},
+		DurationMs:   900,
+	}
+	classes := &EditionProvenance{
+		Attempts: []ProvenanceAttempt{
+			{Model: "m1", Outcome: AttemptFailed, Error: "429_rate_limited"},
+			{Model: "m2", Outcome: AttemptFailed, Error: "timeout"},
+			{Model: "m3", Outcome: AttemptFailed, Error: "unparseable_draft"},
+			{Model: "m4", Outcome: AttemptFailed, Error: "too_few_items"},
+			{Model: "m5", Outcome: AttemptFailed, Error: "cancelled"}, //nolint:misspell // ai.ErrorClass's label
+			{Model: "m6", Outcome: AttemptFailed, Error: "error"},
+			{Model: "m7", Outcome: AttemptFailed, Error: "500_server"},
+			{Model: "fallback-chain", Outcome: AttemptOK},
+		},
+		DurationMs: 61499,
+	}
+	for _, tc := range []struct {
+		name, lang string
+		p          *EditionProvenance
+		want       []string
+	}{
+		{"fallback en", LanguageEn, fallbackProvenance(), []string{
+			"Written by backup model · generated in 41 s",
+			"1 sentence removed by the number check",
+			"Earlier attempt claude-haiku-5-5: unusable reply",
+			"Earlier attempt anthropic/claude-haiku-4.5: provider unavailable",
+		}},
+		{"fallback pt-PT", LanguagePtPT, fallbackProvenance(), []string{
+			"Escrito por modelo de reserva · gerado em 41 s",
+			"2 frases removidas pela verificação de números",
+			"Tentativa anterior claude-haiku-5-5: resposta inutilizável",
+			"Tentativa anterior anthropic/claude-haiku-4.5: fornecedor indisponível",
+		}},
+		{"claude en", LanguageEn, claude, []string{"Written by claude-haiku-5-5 · generated in 13 s", "3 web searches"}},
+		{"claude pt-PT", LanguagePtPT, claude, []string{"Escrito por claude-haiku-5-5 · gerado em 13 s", "3 pesquisas na web"}},
+		{"singular en", LanguageEn, one, []string{"Written by claude-haiku-5-5 · generated in 1 s", "1 web search", "1 sentence removed by the number check"}},
+		{"singular pt-PT", LanguagePtPT, one, []string{"Escrito por claude-haiku-5-5 · gerado em 1 s", "1 pesquisa na web", "1 frase removida pela verificação de números"}},
+		{"classes en", LanguageEn, classes, []string{
+			"Written by backup model · generated in 61 s",
+			"Earlier attempt m1: rate limited",
+			"Earlier attempt m2: timed out",
+			"Earlier attempt m3: unusable reply",
+			"Earlier attempt m4: unusable reply",
+			"Earlier attempt m5: error",
+			"Earlier attempt m6: error",
+			"Earlier attempt m7: error",
+		}},
+		{"classes pt-PT", LanguagePtPT, classes, []string{
+			"Escrito por modelo de reserva · gerado em 61 s",
+			"Tentativa anterior m1: limite de pedidos",
+			"Tentativa anterior m2: tempo esgotado",
+			"Tentativa anterior m3: resposta inutilizável",
+			"Tentativa anterior m4: resposta inutilizável",
+			"Tentativa anterior m5: erro",
+			"Tentativa anterior m6: erro",
+			"Tentativa anterior m7: erro",
+		}},
+		{"none", LanguageEn, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := docEdition()
+			e.Provenance = tc.p
+			d := BuildDoc(docBrief(tc.lang), e, "https://www.norviq.org")
+			if !reflect.DeepEqual(d.Written, tc.want) {
+				t.Fatalf("written %q, want %q", d.Written, tc.want)
+			}
+			for _, l := range d.Written {
+				if strings.Contains(l, "+web_search") || strings.Contains(l, "fallback-chain") {
+					t.Errorf("raw model label in %q", l)
+				}
+			}
+		})
+	}
+	if d := BuildDoc(docBrief(LanguageEn), nil, "https://x"); d.Written != nil {
+		t.Fatalf("legacy written %q", d.Written)
+	}
+}
+
+// snapshotMorning is The Open on the day after Thanksgiving, with every S3
+// field it can carry: ranges and volume, the US half-day sessions, two
+// earnings items and Task 2's fallback provenance. No row is tagged: a
+// row's tag follows its own market, and futures and the DAX trade a full
+// day.
+func snapshotMorning(lang string) (Response, *Edition) {
+	grp := func(s string) *string { return &s }
+	r := Response{
+		Enabled:     true,
+		TradingDate: strPtr("2026-11-27"),
+		Slot:        strPtr(SlotMorning),
+		Language:    lang,
+		Greeting:    strPtr("Good morning. US futures are steady ahead of a shortened session."),
+		GeneratedAt: strPtr("2026-11-27T08:15:00Z"),
+		Groups: []QuoteGroup{
+			{ID: "us_futures", Rows: []QuoteRow{
+				{Symbol: "NQ=F", Name: "Nasdaq 100", Level: "25,180", ChangePercent: "0.60%", Direction: "up"},
+				{Symbol: "ES=F", Name: "S&P 500", Level: "6,942", ChangePercent: "0.40%", Direction: "up"},
+			}},
+			{ID: "eu_open", Rows: []QuoteRow{
+				{Symbol: "^GDAXI", Name: "DAX", Level: "24,655", ChangePercent: "0.60%", Direction: "down"},
+			}},
+		},
+		Items: []Item{
+			{Kind: KindHighlight, Text: "US futures are steady before a half-day session that closes at 13:00 New York time.", Tickers: []string{}, SourceURL: strPtr("https://www.reuters.com/a")},
+			{Kind: KindHighlight, Text: "European shares open lower, with the DAX down 0.60%.", Tickers: []string{}},
+			{Kind: KindEarnings, Text: "Walmart reports before the bell, with holiday guidance in focus.", Tickers: []string{"WMT"}, SourceURL: strPtr("https://www.cnbc.com/e")},
+			{Kind: KindHighlight, Text: "Oil holds near $89 a barrel.", Tickers: []string{}},
+			{Kind: KindEarnings, Text: "Deere reports later in the morning.", Tickers: []string{"DE"}},
+		},
+	}
+	if lang == LanguagePtPT {
+		r.Greeting = strPtr("Bom dia. Os futuros dos EUA estão estáveis antes de uma sessão reduzida.")
+		r.Items[0].Text = "Os futuros dos EUA estão estáveis antes de uma sessão reduzida que fecha às 13:00 de Nova Iorque."
+		r.Items[1].Text = "As ações europeias abrem em queda, com o DAX a recuar 0,60%."
+		r.Items[2].Text = "A Walmart apresenta resultados antes da abertura, com as previsões para as festas em foco."
+		r.Items[3].Text = "O petróleo mantém-se perto dos 89 dólares por barril."
+		r.Items[4].Text = "A Deere apresenta resultados mais tarde, durante a manhã."
+	}
+	t0 := float64(1796252400) // 2026-11-26 23:00 UTC
+	pts := func(prev, end float64) [][2]float64 {
+		out := make([][2]float64, 30)
+		for i := range out {
+			f := float64(i) / 29
+			out[i] = [2]float64{t0 + f*9*3600, prev + (end-prev)*f}
+		}
+		return out
+	}
+	e := &Edition{
+		SchemaVersion: 2, ID: "MI-2026-11-27-O", Kind: "open", Revision: 1, Status: "published",
+		PublishedAt: "2026-11-27T08:15:00Z", MarketDataAsOf: strPtr("2026-11-27T08:10:00Z"), Timezone: "Europe/Lisbon",
+		Instruments: []EditionInstrument{
+			{
+				Symbol: "NQ=F", Name: "Nasdaq 100 futures", AssetClass: AssetFuture, Region: "US", Group: grp("us_futures"), Unit: "points", Precision: 2,
+				Last: 25180.5, PreviousClose: 25030.25, Change: 150.25, ChangePct: 0.6,
+				DayLow: f64Ptr(24950.1), DayHigh: f64Ptr(25210), YearLow: f64Ptr(19100.25), YearHigh: f64Ptr(26800.75), Volume: i64Ptr(412345),
+			},
+			{
+				Symbol: "ES=F", Name: "S&P 500 futures", AssetClass: AssetFuture, Region: "US", Group: grp("us_futures"), Unit: "points", Precision: 2,
+				Last: 6941.75, PreviousClose: 6914.25, Change: 27.5, ChangePct: 0.4,
+				DayLow: f64Ptr(6890), DayHigh: f64Ptr(6950.2), YearLow: f64Ptr(5600.1), YearHigh: f64Ptr(7210), Volume: i64Ptr(1283004),
+			},
+			{
+				Symbol: "^GDAXI", Name: "DAX", AssetClass: "index", Region: "DE", Group: grp("eu_open"), Unit: "points", Precision: 2,
+				Last: 24655.3, PreviousClose: 24803.2, Change: -147.9, ChangePct: -0.6,
+				DayLow: f64Ptr(24610.4), DayHigh: f64Ptr(24790), YearLow: f64Ptr(18820.6), YearHigh: f64Ptr(25507.79),
+			},
+			{Symbol: "BZ=F", Name: "Brent crude", AssetClass: "commodity", Unit: "usd_bbl", Precision: 2, Last: 89.12, PreviousClose: 89.44, Change: -0.32, ChangePct: -0.36},
+		},
+		Series: []EditionSeries{
+			{Symbol: "NQ=F", Interval: "5m", Timezone: "America/New_York", Points: pts(25030.25, 25180.5)},
+			{Symbol: "ES=F", Interval: "5m", Timezone: "America/New_York", Points: pts(6914.25, 6941.75)},
+		},
+		MarketSessions: sessionsFor(SlotMorning, "2026-11-27"),
+		Provenance:     fallbackProvenance(),
+	}
+	return r, e
+}
+
+// The S3 fields reach the PDF through BuildDoc, and the image formats draw
+// exactly what they drew without them. MARKET_BRIEF_EXPORT_OUT=<dir> writes
+// the renders for a look.
+func TestExportSnapshotMetadataRenders(t *testing.T) {
+	out := os.Getenv("MARKET_BRIEF_EXPORT_OUT")
+	for _, lang := range []string{LanguageEn, LanguagePtPT} {
+		t.Run(lang, func(t *testing.T) {
+			r, e := snapshotMorning(lang)
+			d := BuildDoc(r, e, "https://www.norviq.org")
+			if len(d.Earnings) != 2 || len(d.Written) != 4 || len(d.Sessions) == 0 {
+				t.Fatalf("premise: earnings %d, written %q, sessions %q", len(d.Earnings), d.Written, d.Sessions)
+			}
+			ranged, tagged := 0, 0
+			for _, c := range d.Cards {
+				if c.Ranges != "" {
+					ranged++
+				}
+				if c.Session != "" {
+					tagged++
+				}
+			}
+			if ranged != 3 || tagged != 0 {
+				t.Fatalf("premise: %d ranged and %d tagged cards in %+v", ranged, tagged, d.Cards)
+			}
+			bare := d
+			bare.Earnings, bare.Written = nil, nil
+			bare.Cards = append([]export.Card(nil), d.Cards...)
+			for i := range bare.Cards {
+				bare.Cards[i].Ranges, bare.Cards[i].Session = "", ""
+			}
+			for _, f := range []export.Format{export.FormatPDF, export.FormatOG, export.FormatSocial, export.FormatStory} {
+				b, _, err := export.Render(f, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				again, _, err := export.Render(f, d)
+				if err != nil || !bytes.Equal(b, again) {
+					t.Errorf("%s: two renders differ (err %v)", f, err)
+				}
+				plain, _, err := export.Render(f, bare)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if same := bytes.Equal(b, plain); same == (f == export.FormatPDF) {
+					t.Errorf("%s: renders the S3 fields the same as without them: %v", f, same)
+				}
+				if out == "" {
+					continue
+				}
+				if err := os.MkdirAll(out, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				name := "snapshot-open-" + string(f) + "-" + lang + ".png"
+				if f == export.FormatPDF {
+					name = "snapshot-open-report-" + lang + ".pdf"
+				}
+				if err := os.WriteFile(filepath.Join(out, name), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// crossAssetEdition is docEdition with one instrument per cross-asset class
+// and the 5s10s curve, as a full Close stores them.
+func crossAssetEdition() *Edition {
+	e := docEdition()
+	row := func(sym, name, class, unit string, prec int, last, chg float64) EditionInstrument {
+		return EditionInstrument{Symbol: sym, Name: name, AssetClass: class, Unit: unit, Precision: prec, Last: last, PreviousClose: last, ChangePct: chg}
+	}
+	e.Instruments = append(e.Instruments,
+		EditionInstrument{Symbol: "^FVX", Name: "US 5-year Treasury yield", AssetClass: AssetRate, Region: "US", Unit: UnitPercent, Precision: 3, Last: 4.722, PreviousClose: 4.8, Change: -0.078, ChangePct: -1.6, ChangeBps: f64Ptr(-7.8)},
+		row("DX-Y.NYB", "US dollar index", AssetFX, UnitPoints, 2, 99.41, 0.25),
+		row("EURUSD=X", "EUR/USD", AssetFX, UnitFX, 4, 1.0975, -0.31),
+		row("USDJPY=X", "USD/JPY", AssetFX, UnitFX, 3, 159.259, 0.44),
+		row("CL=F", "WTI crude", AssetCommodity, UnitUSDBbl, 2, 84.1, -0.6),
+		row("GC=F", "Gold", AssetCommodity, UnitUSDOz, 2, 3593.4, 1.2),
+		row("HG=F", "Copper", AssetCommodity, UnitUSDLb, 4, 5.4335, 0.9),
+		row("^VIX", "VIX", AssetVolatility, UnitPoints, 2, 21.37, 6.5),
+		row("BTC-USD", "Bitcoin", AssetCrypto, UnitUSD, 0, 60657, -2.1),
+		row("^N225", "Nikkei 225", AssetIndex, UnitPoints, 2, 48625.88, -2.4),
+		row("^HSI", "Hang Seng", AssetIndex, UnitPoints, 2, 25835.57, -1.38),
+		row("^KS11", "KOSPI", AssetIndex, UnitPoints, 2, 2711.5, 0.5),
+		row("000300.SS", "CSI 300", AssetIndex, UnitPoints, 2, 3601.25, -0.2),
+		row("^TWII", "Taiwan Weighted", AssetIndex, UnitPoints, 2, 22100.4, 0.1),
+	)
+	e.Curve = &EditionCurve{Name: "5s10s", Bps: 18.8, ChangeBps: -6.1, AsOf: "2026-11-20T21:00:00Z"}
+	return e
+}
+
+func TestDocCrossAssetSections(t *testing.T) {
+	type want struct{ section, name, level, change string }
+	cases := map[string][]want{
+		LanguageEn: {
+			{"Rates", "US 10-year Treasury yield", "4.910%", "−13.9 bp"},
+			{"Rates", "US 5-year Treasury yield", "4.722%", "−7.8 bp"},
+			{"Rates", "US 5s10s spread", "18.8 bp", "−6.1 bp"},
+			{"Currencies", "US dollar index", "99.41", "+0.25%"},
+			{"Currencies", "EUR/USD", "1.0975", "−0.31%"},
+			{"Currencies", "USD/JPY", "159.259", "+0.44%"},
+			{"Commodities", "Brent crude", "$89.87", "+0.48%"},
+			{"Commodities", "WTI crude", "$84.10", "−0.60%"},
+			{"Commodities", "Gold", "$3,593.40", "+1.20%"},
+			{"Commodities", "Copper", "$5.4335", "+0.90%"},
+			{"Volatility", "VIX", "21.37", "+6.50%"},
+			{"Crypto", "Bitcoin", "$60,657", "−2.10%"},
+			{"Asia", "Nikkei 225", "48,625.88", "−2.40%"},
+			{"Asia", "Hang Seng", "25,835.57", "−1.38%"},
+			{"Asia", "KOSPI", "2,711.50", "+0.50%"},
+			{"Asia", "CSI 300", "3,601.25", "−0.20%"},
+			{"Asia", "Taiwan Weighted", "22,100.40", "+0.10%"},
+		},
+		LanguagePtPT: {
+			{"Taxas de juro", "Yield do Tesouro dos EUA a 10 anos", "4,910%", "−13,9 p.b."},
+			{"Taxas de juro", "Yield do Tesouro dos EUA a 5 anos", "4,722%", "−7,8 p.b."},
+			{"Taxas de juro", "Spread 5s10s dos EUA", "18,8 p.b.", "−6,1 p.b."},
+			{"Câmbio", "Índice do dólar", "99,41", "+0,25%"},
+			{"Câmbio", "EUR/USD", "1,0975", "−0,31%"},
+			{"Câmbio", "USD/JPY", "159,259", "+0,44%"},
+			{"Matérias-primas", "Petróleo Brent", "$89,87", "+0,48%"},
+			{"Matérias-primas", "Crude WTI", "$84,10", "−0,60%"},
+			{"Matérias-primas", "Ouro", "$3.593,40", "+1,20%"},
+			{"Matérias-primas", "Cobre", "$5,4335", "+0,90%"},
+			{"Volatilidade", "VIX", "21,37", "+6,50%"},
+			{"Cripto", "Bitcoin", "$60.657", "−2,10%"},
+			{"Ásia", "Nikkei 225", "48.625,88", "−2,40%"},
+			{"Ásia", "Hang Seng", "25.835,57", "−1,38%"},
+			{"Ásia", "KOSPI", "2.711,50", "+0,50%"},
+			{"Ásia", "CSI 300", "3.601,25", "−0,20%"},
+			{"Ásia", "Taiwan Weighted", "22.100,40", "+0,10%"},
+		},
+	}
+	for lang, rows := range cases {
+		t.Run(lang, func(t *testing.T) {
+			d := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
+			if len(d.CrossAsset) != len(rows) {
+				t.Fatalf("%d rows, want %d: %+v", len(d.CrossAsset), len(rows), d.CrossAsset)
+			}
+			for i, w := range rows {
+				got := d.CrossAsset[i]
+				if got.Section != w.section || got.Name != w.name || got.Level != w.level || got.Change != w.change {
+					t.Errorf("row %d = %+v, want %+v", i, got, w)
+				}
+			}
+			if dir := d.CrossAsset[2].Dir; dir != DirectionDown {
+				t.Errorf("curve direction %q, want down", dir)
+			}
+		})
+	}
+
+	// An edition with none of the new rows draws what it drew before.
+	old := BuildDoc(docBrief(LanguageEn), docEdition(), "https://www.norviq.org")
+	if want := []export.Row{
+		{Section: "Rates", Name: "US 10-year Treasury yield", Level: "4.910%", Change: "−13.9 bp", Dir: DirectionDown},
+		{Section: "Commodities", Name: "Brent crude", Level: "$89.87", Change: "+0.48%", Dir: DirectionUp},
+	}; !reflect.DeepEqual(old.CrossAsset, want) {
+		t.Errorf("old edition rows: %+v", old.CrossAsset)
+	}
+	// No curve, no spread row.
+	e := crossAssetEdition()
+	e.Curve = nil
+	if d := BuildDoc(docBrief(LanguageEn), e, ""); len(d.CrossAsset) != 16 || d.CrossAsset[2].Section != "Currencies" {
+		t.Errorf("without a curve: %+v", d.CrossAsset)
+	}
+}
+
+func TestDocBitcoinNote(t *testing.T) {
+	notes := map[string]string{
+		LanguageEn:   "Bitcoin's move is from 00:00 UTC.",
+		LanguagePtPT: "A variação da Bitcoin é desde as 00:00 UTC.",
+	}
+	for lang, note := range notes {
+		d := BuildDoc(docBrief(lang), crossAssetEdition(), "")
+		if !reflect.DeepEqual(d.MarketNotes, []string{note}) {
+			t.Errorf("%s notes = %q, want %q", lang, d.MarketNotes, note)
+		}
+		if d := BuildDoc(docBrief(lang), docEdition(), ""); len(d.MarketNotes) != 0 {
+			t.Errorf("%s: a brief with no crypto row has notes %q", lang, d.MarketNotes)
+		}
+	}
+}
+
+// A full Close and a full Open, with every cross-asset row, render the same
+// twice and carry the six sections. MARKET_BRIEF_EXPORT_OUT=<dir> writes the
+// PDFs for a look.
+func TestExportFullCrossAssetRenders(t *testing.T) {
+	out := os.Getenv("MARKET_BRIEF_EXPORT_OUT")
+	for _, lang := range []string{LanguageEn, LanguagePtPT} {
+		closeDoc := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
+		r, e := snapshotMorning(lang)
+		for _, in := range crossAssetEdition().Instruments {
+			if in.Group == nil && in.Symbol != "^TNX" && in.Symbol != "BZ=F" {
+				e.Instruments = append(e.Instruments, in)
+			}
+		}
+		e.Curve = crossAssetEdition().Curve
+		openDoc := BuildDoc(r, e, "https://www.norviq.org")
+		for name, d := range map[string]export.Doc{"close": closeDoc, "open": openDoc} {
+			t.Run(name+"-"+lang, func(t *testing.T) {
+				sections := map[string]bool{}
+				for _, row := range d.CrossAsset {
+					sections[row.Section] = true
+				}
+				if len(sections) != 6 {
+					t.Fatalf("%d sections in %+v", len(sections), d.CrossAsset)
+				}
+				b, _, err := export.Render(export.FormatPDF, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if again, _, err := export.Render(export.FormatPDF, d); err != nil || !bytes.Equal(b, again) {
+					t.Errorf("two renders differ (err %v)", err)
+				}
+				if out == "" {
+					return
+				}
+				if err := os.MkdirAll(out, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(out, "s4-"+name+"-report-"+lang+".pdf"), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+// A missing context symbol is named, never printed as its raw ticker.
+func TestDocMissingNamesEveryCatalogSymbol(t *testing.T) {
+	e := &Edition{Quality: EditionQuality{Missing: []string{
+		"quote:^FVX", "quote:EURUSD=X", "quote:000300.SS", "quote:BTC-USD", "quote:DX-Y.NYB", "series:^VIX",
+	}}}
+	want := map[string][]string{
+		LanguageEn: {
+			"US 5-year Treasury yield — quote", "EUR/USD — quote", "CSI 300 — quote", "Bitcoin — quote",
+			"US dollar index — quote", "VIX — intraday chart",
+		},
+		LanguagePtPT: {
+			"Yield do Tesouro dos EUA a 5 anos — cotação", "EUR/USD — cotação", "CSI 300 — cotação", "Bitcoin — cotação",
+			"Índice do dólar — cotação", "VIX — gráfico intradiário",
+		},
+	}
+	for lang, lines := range want {
+		_, missing := docLines(e, lang)
+		if !sameLines(missing, lines) {
+			t.Errorf("%s: missing %q, want %q", lang, missing, lines)
+		}
+	}
+	for _, in := range catalogInstruments(SlotEvening) {
+		if docMissingName(in.Symbol, docStringsFor(LanguageEn)) == in.Symbol {
+			t.Errorf("%s has no name", in.Symbol)
+		}
+	}
+}
+
+func sourceEdition() *Edition {
+	e := docEdition()
+	e.Sources = []EditionSource{
+		{URL: "https://reuters.com/a", Title: "Stocks rally", Publisher: "reuters.com", PageAge: "2026-12-01T10:00:00Z", Via: SourceViaWebSearch},
+		{URL: "https://ft.com/b", Title: "Oil slips", Publisher: "ft.com", PageAge: "3 days ago", Via: SourceViaWebSearch},
+		{URL: "https://reuters.com/c", Title: "Fed minutes", Publisher: "Reuters", PublishedAt: "2026-12-02T07:10:00Z", Via: SourceViaHeadline},
+		{URL: "https://example.com/d", Publisher: "example.com", Via: SourceViaModel},
+	}
+	return e
+}
+
+// The dates follow the export's own long-date formatter, in the edition
+// timezone: "1 December 2026", not the brief's "1 Dec 2026".
+func TestDocSourceList(t *testing.T) {
+	want := map[string][]string{
+		LanguageEn: {
+			"1. Stocks rally \u2014 reuters.com \u00b7 1 December 2026",
+			"2. Oil slips \u2014 ft.com",
+			"3. Fed minutes \u2014 Reuters \u00b7 2 December 2026",
+			"4. example.com (unverified)",
+		},
+		LanguagePtPT: {
+			"1. Stocks rally \u2014 reuters.com \u00b7 1 de dezembro de 2026",
+			"2. Oil slips \u2014 ft.com",
+			"3. Fed minutes \u2014 Reuters \u00b7 2 de dezembro de 2026",
+			"4. example.com (n\u00e3o verificada)",
+		},
+	}
+	for lang, lines := range want {
+		b := docBrief(lang)
+		b.Items = []Item{
+			{Kind: KindStory, Text: "a", SourceURL: strPtr("https://reuters.com/a")},
+			{Kind: KindStory, Text: "b", SourceURL: strPtr("https://ft.com/b")},
+			{Kind: KindStory, Text: "c", SourceURL: strPtr("https://reuters.com/c")},
+			{Kind: KindStory, Text: "d", SourceURL: strPtr("https://example.com/d")},
+		}
+		d := BuildDoc(b, sourceEdition(), "")
+		if len(d.SourceList) != 4 {
+			t.Fatalf("%s: %d sources, want 4", lang, len(d.SourceList))
+		}
+		for i, s := range d.SourceList {
+			if got := export.SourceLine(lang, i+1, s); got != lines[i] {
+				t.Errorf("%s line %d = %q, want %q", lang, i+1, got, lines[i])
+			}
+		}
+	}
+	// An edition without sources is exactly what it was.
+	plain := BuildDoc(docBrief("en"), docEdition(), "")
+	if plain.SourceList != nil {
+		t.Errorf("SourceList = %+v, want nil", plain.SourceList)
+	}
+	if !reflect.DeepEqual(plain.Sources, docSources(docBrief("en").Items)) {
+		t.Errorf("Sources = %q", plain.Sources)
+	}
+}
+
+// citingBrief is docBrief with one item per URL.
+func citingBrief(lang string, urls ...string) Response {
+	b := docBrief(lang)
+	b.Items = nil
+	for _, u := range urls {
+		b.Items = append(b.Items, Item{Kind: KindStory, Text: "x", SourceURL: strPtr(u)})
+	}
+	return b
+}
+
+// Each language's PDF lists only what its own items cite.
+func TestDocSourceListPerLanguage(t *testing.T) {
+	en, pt := docBrief(LanguageEn), docBrief(LanguagePtPT)
+	en.Items = []Item{{Kind: KindStory, Text: "x", SourceURL: strPtr("https://reuters.com/a")}}
+	pt.Items = []Item{{Kind: KindStory, Text: "y", SourceURL: strPtr("https://ft.com/b")}}
+	e := sourceEdition()
+	if d := BuildDoc(en, e, ""); len(d.SourceList) != 1 || d.SourceList[0].Title != "Stocks rally" {
+		t.Errorf("en: %+v", d.SourceList)
+	}
+	if d := BuildDoc(pt, e, ""); len(d.SourceList) != 1 || d.SourceList[0].Title != "Oil slips" {
+		t.Errorf("pt: %+v", d.SourceList)
+	}
+}
+
+func TestDocSourceListSanitizesTitles(t *testing.T) {
+	title := "A\x00B\nC \U0001F600 " + strings.Repeat("word ", 150)
+	e := docEdition()
+	e.Sources = []EditionSource{{URL: "https://a.com/x", Title: title, Publisher: "a.com", Via: SourceViaWebSearch}}
+	d := BuildDoc(citingBrief("en", "https://a.com/x"), e, "")
+	if len(d.SourceList) != 1 {
+		t.Fatalf("%d sources", len(d.SourceList))
+	}
+	got := d.SourceList[0].Title
+	if n := utf8.RuneCountInString(got); n > 140 || !strings.HasSuffix(got, "\u2026") {
+		t.Errorf("title has %d runes, ends %q", n, got[max(0, len(got)-6):])
+	}
+	if drawable(got) != got || strings.ContainsAny(got, "\x00\n\U0001F600") {
+		t.Errorf("title %q has undrawable runes", got)
+	}
+}
+
+// A full Close with cited sources renders the list, twice the same, and
+// differently from the same edition without them. MARKET_BRIEF_EXPORT_OUT=<dir>
+// writes the PDFs for a look.
+func TestExportSourceListRenders(t *testing.T) {
+	out := os.Getenv("MARKET_BRIEF_EXPORT_OUT")
+	for _, lang := range []string{LanguageEn, LanguagePtPT} {
+		t.Run(lang, func(t *testing.T) {
+			e := crossAssetEdition()
+			e.Sources = sourceEdition().Sources
+			for i := 0; i < 8; i++ {
+				e.Sources = append(e.Sources, EditionSource{
+					URL: "https://example.org/p", Title: strings.Repeat("A long cited headline that wraps ", 3),
+					Publisher: "example.org", PublishedAt: "2026-11-20T09:00:00Z", Via: SourceViaHeadline,
+				})
+			}
+			d := BuildDoc(citingBrief(lang, "https://reuters.com/a", "https://ft.com/b", "https://reuters.com/c", "https://example.com/d", "https://example.org/p"), e, "https://www.norviq.org")
+			b, _, err := export.Render(export.FormatPDF, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, _, err := export.Render(export.FormatPDF, d); err != nil || !bytes.Equal(b, again) {
+				t.Errorf("two renders differ (err %v)", err)
+			}
+			bare := BuildDoc(docBrief(lang), crossAssetEdition(), "https://www.norviq.org")
+			if plain, _, err := export.Render(export.FormatPDF, bare); err != nil || bytes.Equal(b, plain) {
+				t.Errorf("the list changes nothing (err %v)", err)
+			}
+			if out == "" {
+				return
+			}
+			if err := os.MkdirAll(out, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(out, "s5-close-report-"+lang+".pdf"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

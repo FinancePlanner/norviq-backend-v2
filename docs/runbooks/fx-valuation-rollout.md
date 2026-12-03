@@ -24,7 +24,7 @@ marked "Plan B" below.
   while the flag is off, so label and amount stay consistent.
 - The response gains `fx` and `fxMissing` fields (additive).
 
-Plan B, with the flag off (migration `00010` runs on deploy: `users.display_currency`,
+Plan B, with the flag off (migration `00012` runs on deploy: `users.display_currency`,
 `portfolio_value_snapshots.fx_converted`):
 
 - `/v1/dashboard` gains `currency: null` and `displayCurrencySource: null`; `fx` and
@@ -148,7 +148,7 @@ WHERE a.portfolio_id IS NULL;
 
 -- (9) R-c: users whose latest budget currency differs from their display currency. Their
 --     planning prefill budget amounts are converted at the flip. Run it after the flag-off
---     deploy: it reads users.display_currency, which migration 00010 adds.
+--     deploy: it reads users.display_currency, which migration 00012 adds.
 --     The display currency is resolved as the API does: the stored choice, else the default
 --     actual portfolio's base currency, each only when supported, else EUR. The locale step
 --     needs a request, so users who would resolve by locale are counted as EUR.

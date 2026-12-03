@@ -2,6 +2,7 @@ package marketbrief
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -24,6 +25,15 @@ type GeneratedBrief struct {
 	// Edition is the language-neutral market data behind Responses; nil
 	// from generators that predate it (test fakes).
 	Edition *Edition
+
+	// dropped counts, per language, the items removed because a figure was
+	// not in the data the model was given, and usage is the writing reply's
+	// (nil when its client reports none). Both feed Edition.Provenance;
+	// sources feeds Edition.Sources.
+	dropped map[string]int
+	usage   *ai.Usage
+	// sources is what the kept items cite.
+	sources []EditionSource
 }
 
 // Model labels (MarketBriefGenerator).
@@ -63,8 +73,10 @@ type LLMGenerator struct {
 	WebModel  string
 	// Fallback is app.openAIChatClient, read lazily.
 	Fallback func() ai.ChatClient
-	Now      func() time.Time
-	Logger   *slog.Logger
+	// Now is the clock: the edition's time, and every duration in its
+	// provenance.
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 // Generate implements Generator.
@@ -74,14 +86,41 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	for _, in := range catalogInstruments(due.Slot) {
 		symbols = append(symbols, in.Symbol)
 	}
-	quotes := currentQuotes(g.Quotes.Quotes(ctx, symbols, at), due)
-	facts := buildFacts(due.Slot, due.TradingDate, quotes, g.headlines(ctx), g.calendar(ctx, due.TradingDate), at)
-	series := g.series(ctx, due, at)
-	withEdition := func(b GeneratedBrief, err error) (GeneratedBrief, error) {
+	fetched := g.Quotes.Quotes(ctx, symbols, at)
+	logger := g.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	logger.Info("market_brief_quotes_fetched", "slot", due.Slot, "requested", len(symbols), "received", len(fetched))
+	quotes, dropped := currentQuotes(fetched, due)
+	sessions := sessionsFor(due.Slot, due.TradingDate)
+	for _, market := range calendarExpiring(due.TradingDate) {
+		logger.Warn("market_brief_calendar_expiring", "market", market, "date", due.TradingDate)
+	}
+	facts := buildFacts(due.Slot, due.TradingDate, quotes, g.headlines(ctx), g.calendar(ctx, due.TradingDate), sessions, at)
+	series := g.series(ctx, due, at, quotes)
+	attempts := []ProvenanceAttempt{}
+	// try runs one attempt, records it, and on success builds the edition.
+	try := func(client ai.ChatClient, webSearch, strict bool, model string, degraded bool) (GeneratedBrief, error) {
+		began := g.Now()
+		b, err := g.attempt(ctx, client, webSearch, strict, model, degraded, due, facts, quotes, at)
+		record := ProvenanceAttempt{Model: model, Outcome: AttemptOK, DurationMs: millisSince(began, g.Now())}
+		if err != nil {
+			record.Outcome, record.Error = AttemptFailed, attemptErrorClass(err)
+		}
+		attempts = append(attempts, record)
 		if err != nil {
 			return b, err
 		}
-		e := buildEdition(due, quotes, series, b.Model, b.Responses[0].Degraded, at)
+		prov := &EditionProvenance{Attempts: attempts, DurationMs: millisSince(at, g.Now())}
+		if b.usage != nil {
+			prov.WebSearches = b.usage.WebSearches
+		}
+		if len(b.dropped) > 0 {
+			prov.DroppedItems = b.dropped
+		}
+		e := buildEdition(due, quotes, dropped, series, sessions, b.Model, b.Responses[0].Degraded, prov, at)
+		e.Sources = b.sources
 		b.Edition = &e
 		return b, nil
 	}
@@ -89,39 +128,98 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 	for _, web := range []struct {
 		client ai.ChatClient
 		model  string
-	}{{g.ClaudeWebClient, g.ClaudeWebModel}, {g.WebClient, g.WebModel}} {
+		// strict: the rung reports its search results, so a citation must be
+		// one of them. The OpenRouter rung reports none and is not checked.
+		strict bool
+	}{{g.ClaudeWebClient, g.ClaudeWebModel, true}, {g.WebClient, g.WebModel, false}} {
 		if web.client == nil {
 			continue
 		}
-		brief, err := withEdition(g.attempt(ctx, web.client, true, web.model, false, nil, due, facts, quotes, at))
+		brief, err := try(web.client, true, web.strict, web.model, false)
 		if err == nil {
 			return brief, nil
 		}
-		g.Logger.Warn("market_brief_web_attempt_failed", "slot", due.Slot, "model", web.model, "error", err.Error())
+		logger.Warn("market_brief_web_attempt_failed", "slot", due.Slot, "model", web.model, "error", err.Error())
 	}
-	allowed := map[string]bool{}
-	for _, h := range facts.Headlines {
-		if h.URL != nil {
-			allowed[*h.URL] = true
-		}
-	}
-	return withEdition(g.attempt(ctx, g.Fallback(), false, fallbackModelLabel, true, allowed, due, facts, quotes, at))
+	return try(g.Fallback(), false, true, fallbackModelLabel, true)
 }
 
-// series fetches the intraday bars charted for the slot. Bars from another
-// Lisbon day than the brief's are dropped: a holiday's stale session must
-// not be charted as today's.
-func (g *LLMGenerator) series(ctx context.Context, due Due, at time.Time) map[string]*yahoochart.Intraday {
+// millisSince is end - start in whole milliseconds, never negative.
+func millisSince(start, end time.Time) int64 {
+	return max(end.Sub(start).Milliseconds(), 0)
+}
+
+// series fetches the intraday bars charted for the slot: the symbol's own
+// session, up to now, ended on the scorecard's quote so the last point is
+// the number the scorecard shows. A future's series ends at the quote's
+// time. A cash index's ends at the earlier of the quote and the session
+// close: US closes are stamped after 16:00 ET, and after the close the
+// quote's price is the closing level. A symbol without a quote has no
+// baseline to chart against; one whose bars stop more than maxSeriesGap
+// short of that end (a holiday session, a stalled feed) is not charted.
+// Each skipped symbol is logged with why.
+func (g *LLMGenerator) series(ctx context.Context, due Due, at time.Time, quotes []yahoochart.Quote) map[string]*yahoochart.Intraday {
 	out := map[string]*yahoochart.Intraday{}
 	if g.Intraday == nil {
 		return out
 	}
+	logger := g.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	drop := func(symbol, reason string, args ...any) {
+		logger.Info("market_brief_series_dropped", append([]any{"symbol", symbol, "reason", reason}, args...)...)
+	}
+	bySymbol := map[string]yahoochart.Quote{}
+	for _, q := range quotes {
+		bySymbol[q.Symbol] = q
+	}
 	for _, symbol := range seriesSymbols(due.Slot) {
-		d := g.Intraday.Intraday(ctx, symbol, yahoochart.IntradayInterval, at)
-		if d == nil || LocalDate(d.Last().Time) != due.TradingDate {
+		q, ok := bySymbol[symbol]
+		if !ok {
+			drop(symbol, "no_quote")
 			continue
 		}
-		out[symbol] = d
+		start, hasWindow := seriesWindowStart(symbol, at)
+		if !hasWindow {
+			drop(symbol, "no_window")
+			continue
+		}
+		d := g.Intraday.Intraday(ctx, symbol, yahoochart.IntradayInterval, start, at)
+		var inWindow []yahoochart.Point
+		if d != nil {
+			for _, p := range d.Points {
+				if !p.Time.Before(start) {
+					inWindow = append(inWindow, p)
+				}
+			}
+		}
+		if len(inWindow) == 0 {
+			drop(symbol, "no_bars")
+			continue
+		}
+		anchor := q.MarketTime
+		if end, ok := seriesSessionEnd(symbol, d.SessionEnd, inWindow[0].Time, at); ok && end.Before(anchor) {
+			anchor = end
+		}
+		var kept []yahoochart.Point
+		for _, p := range inWindow {
+			if p.Time.Before(anchor) {
+				kept = append(kept, p)
+			}
+		}
+		if len(kept) == 0 {
+			drop(symbol, "no_bars")
+			continue
+		}
+		if gap := anchor.Sub(kept[len(kept)-1].Time); gap > maxSeriesGap {
+			drop(symbol, "gap", "gap", gap)
+			continue
+		}
+		kept = append(kept, yahoochart.Point{Time: anchor, Value: q.Price})
+		cut := *d
+		cut.Points = kept
+		out[symbol] = &cut
 	}
 	return out
 }
@@ -130,7 +228,7 @@ func (g *LLMGenerator) series(ctx context.Context, due Due, at time.Time) map[st
 // must be from the trading day, and European rows from after the open (on
 // Good Friday the DAX's last print is Thursday's close, inside the 18 h
 // window). Context symbols keep the provider's 18 h rule.
-func currentQuotes(quotes []yahoochart.Quote, due Due) []yahoochart.Quote {
+func currentQuotes(quotes []yahoochart.Quote, due Due) (kept []yahoochart.Quote, dropped map[string]string) {
 	rowSymbols, openSymbols := map[string]bool{}, map[string]bool{}
 	for _, g := range catalogGroups(due.Slot) {
 		for _, in := range g.instruments {
@@ -140,24 +238,26 @@ func currentQuotes(quotes []yahoochart.Quote, due Due) []yahoochart.Quote {
 			}
 		}
 	}
-	out := []yahoochart.Quote{}
+	kept, dropped = []yahoochart.Quote{}, map[string]string{}
 	for _, q := range quotes {
 		if rowSymbols[q.Symbol] {
 			if LocalDate(q.MarketTime) != due.TradingDate {
+				dropped[q.Symbol] = ReasonPreviousSession
 				continue
 			}
 			if openSymbols[q.Symbol] && LocalMinutes(q.MarketTime) < europeanOpen {
+				dropped[q.Symbol] = ReasonPreOpen
 				continue
 			}
 		}
-		out = append(out, q)
+		kept = append(kept, q)
 	}
-	return out
+	return kept, dropped
 }
 
 func (g *LLMGenerator) attempt(
-	ctx context.Context, client ai.ChatClient, webSearch bool, model string, degraded bool,
-	allowedSources map[string]bool, due Due, facts Facts, quotes []yahoochart.Quote, at time.Time,
+	ctx context.Context, client ai.ChatClient, webSearch, strict bool, model string, degraded bool,
+	due Due, facts Facts, quotes []yahoochart.Quote, at time.Time,
 ) (GeneratedBrief, error) {
 	messages, err := promptMessages(facts, webSearch)
 	if err != nil {
@@ -167,6 +267,20 @@ func (g *LLMGenerator) attempt(
 	if err != nil {
 		return GeneratedBrief{}, err
 	}
+	// The rung decides how strict the check is, never the reply's shape.
+	// The no-search fallback may cite only headlines; a strict rung is held
+	// to the pages it reports (none reported fails closed); the unchecked
+	// web rung keeps the any-https rule.
+	var index *sourceIndex
+	switch {
+	case !webSearch:
+		index = newSourceIndex(nil, facts.Headlines)
+	case strict:
+		if reply.Sources == nil {
+			g.Logger.Warn("market_brief_sources_missing", "model", model)
+		}
+		index = newSourceIndex(reply.Sources, facts.Headlines)
+	}
 	d, err := parseDraft(reply.ContentString())
 	if err != nil {
 		return GeneratedBrief{}, err
@@ -174,13 +288,17 @@ func (g *LLMGenerator) attempt(
 	generatedAt := formatISOSeconds(at)
 	grounded := facts.GroundedNumbers()
 	responses := make([]Response, 0, len(languages))
+	dropped := map[string]int{}
 	for _, language := range languages {
-		out, err := validateSection(d.section(language), due.Slot, language, grounded, allowedSources)
+		out, err := validateSection(d.section(language), due.Slot, language, grounded, index)
 		if err != nil {
 			return GeneratedBrief{}, err
 		}
-		if out.Dropped > 0 {
-			g.Logger.Info("market_brief_items_dropped", "language", language, "dropped", out.Dropped)
+		if out.Dropped > 0 || out.Unlisted > 0 {
+			g.Logger.Info("market_brief_items_dropped", "language", language, "dropped", out.Dropped, "ungrounded", out.Ungrounded, "unlisted_source", out.Unlisted)
+		}
+		if out.Ungrounded > 0 {
+			dropped[language] = out.Ungrounded
 		}
 		tradingDate, slot, ga := due.TradingDate, due.Slot, generatedAt
 		responses = append(responses, Response{
@@ -195,7 +313,7 @@ func (g *LLMGenerator) attempt(
 			Degraded:    degraded,
 		})
 	}
-	return GeneratedBrief{Responses: responses, Model: model}, nil
+	return GeneratedBrief{Responses: responses, Model: model, dropped: dropped, usage: reply.Usage, sources: editionSources(responses, index)}, nil
 }
 
 func (g *LLMGenerator) headlines(ctx context.Context) []newsprovider.Item {
@@ -221,4 +339,17 @@ func (g *LLMGenerator) calendar(ctx context.Context, date string) []earnings.Ite
 		return nil
 	}
 	return items
+}
+
+// attemptErrorClass is why an attempt failed, as a class and never as the
+// error's text.
+func attemptErrorClass(err error) string {
+	var tooFew *tooFewItemsError
+	switch {
+	case errors.Is(err, errUnparseableDraft):
+		return "unparseable_draft"
+	case errors.As(err, &tooFew):
+		return "too_few_items"
+	}
+	return ai.ErrorClass(err)
 }

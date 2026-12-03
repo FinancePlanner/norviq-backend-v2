@@ -7844,6 +7844,63 @@ paths:
                 $ref: '#/components/schemas/PortfolioPerformanceResponse'
         '401':
           description: Unauthorized
+  /v1/portfolio/sector-exposure:
+    get:
+      operationId: portfolioSectorExposure
+      tags: [Portfolio]
+      summary: Holdings grouped by sector, with cash
+      description: >-
+        One position per symbol at its live price, grouped by the sector
+        inferred from the user's research notes (else a sector-ETF prefix).
+        With no portfolio identifier this covers all of the user's portfolios:
+        while FX valuation is enabled every amount is in the display currency
+        (`baseCurrency`) and a holding with no FX rate or no price is left out;
+        while it is disabled amounts are summed in `USD`. A single portfolio
+        stays in that portfolio's base currency.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: portfolioId
+          in: query
+          required: false
+          description: Optional portfolio list identifier (`portfolioListId` is accepted as an alias). If omitted, covers all portfolio lists.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SectorExposureResponse'
+        '401':
+          description: Unauthorized
+  /v1/planning/prefill:
+    get:
+      operationId: planningPrefill
+      tags: [Planning]
+      summary: Planning inputs from the user's portfolios and latest budget
+      description: >-
+        While FX valuation is enabled `currency` is the display currency:
+        `portfolioValue` is the total across the user's actual portfolios
+        (holdings and cash) in it, and the budget amounts are converted into
+        it at the same day's rates (a budget currency with no rate leaves the
+        budget out: amounts absent and `hasBudget` false). While it is
+        disabled `currency` is the latest budget's currency (else `EUR`), the
+        budget amounts are as recorded, and `portfolioValue` is summed as the
+        all-portfolios summary sums it (in `USD`).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanningPrefill'
+        '401':
+          description: Unauthorized
   /v1/portfolio/lists:
     get:
       operationId: listPortfolioLists
@@ -16769,7 +16826,7 @@ components:
           format: double
     WhyMovedResponse:
       type: object
-      required: [asOf, movers, context]
+      required: [asOf, movers, context, currency]
       properties:
         asOf:
           type: string
@@ -18361,18 +18418,32 @@ components:
     DashboardResponse:
       type: object
       properties:
-        generatedAt:
-          type: string
-        portfolio:
-          $ref: '#/components/schemas/DashboardPortfolioSummary'
-        topHoldings:
+        totalValue:
+          type: number
+          format: double
+          description: >-
+            Market value of the user's holdings (cash not included). While FX
+            valuation is enabled it covers the actual, non-archived portfolios
+            in the display currency and equals the net-worth `investments`
+            component.
+        dailyChange:
+          type: number
+          format: double
+        dailyChangePercent:
+          type: number
+          format: double
+        topPerformers:
           type: array
           items:
-            $ref: '#/components/schemas/DashboardHolding'
-        recentNews:
+            $ref: '#/components/schemas/DashboardPerformer'
+        bottomPerformers:
           type: array
           items:
-            $ref: '#/components/schemas/DashboardNewsItem'
+            $ref: '#/components/schemas/DashboardPerformer'
+        sectorAllocation:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardAllocation'
         currency:
           type: string
           nullable: true
@@ -18403,59 +18474,123 @@ components:
             default actual portfolio's base currency, the request's
             Accept-Language region, or the default (EUR). Always present: null
             while FX valuation is disabled.
-      required: [generatedAt, portfolio, topHoldings, recentNews]
-    DashboardPortfolioSummary:
-      type: object
-      properties:
-        totalPositions:
-          type: integer
-          format: int32
-        totalCostBasis:
-          type: number
-          format: double
-        totalMarketValue:
-          type: number
-          format: double
-        totalUnrealizedPnl:
-          type: number
-          format: double
-        watchlistCount:
-          type: integer
-          format: int32
-        researchCount:
-          type: integer
-          format: int32
-        targetsCount:
-          type: integer
-          format: int32
-      required: [totalPositions, totalCostBasis, totalMarketValue, totalUnrealizedPnl, watchlistCount, researchCount, targetsCount]
-    DashboardHolding:
+      required: [totalValue, dailyChange, dailyChangePercent, topPerformers, bottomPerformers, sectorAllocation, currency, displayCurrencySource]
+    DashboardPerformer:
       type: object
       properties:
         symbol:
           type: string
-        marketValue:
+        change:
+          type: number
+          format: double
+        changePercent:
+          type: number
+          format: double
+      required: [symbol, change, changePercent]
+    DashboardAllocation:
+      type: object
+      properties:
+        sector:
+          type: string
+        value:
+          type: number
+          format: double
+        percent:
+          type: number
+          format: double
+      required: [sector, value, percent]
+    SectorExposureResponse:
+      type: object
+      properties:
+        baseCurrency:
+          type: string
+          description: >-
+            The currency every amount is in: for a single portfolio its base
+            currency; across all portfolios the display currency while FX
+            valuation is enabled, and `USD` while it is disabled.
+        totalValue:
+          type: number
+          format: double
+          description: Holdings plus cash.
+        investedValue:
+          type: number
+          format: double
+        cashBalance:
+          type: number
+          format: double
+        benchmarkName:
+          type: string
+        benchmarkAsOf:
+          type: string
+          format: date
+        sectors:
+          type: array
+          items:
+            $ref: '#/components/schemas/SectorExposureItem'
+      required: [baseCurrency, totalValue, investedValue, cashBalance, benchmarkName, benchmarkAsOf, sectors]
+    SectorExposureItem:
+      type: object
+      properties:
+        sector:
+          type: string
+        value:
           type: number
           format: double
         weightPercent:
           type: number
           format: double
-      required: [symbol, marketValue, weightPercent]
-    DashboardNewsItem:
+        benchmarkWeightPercent:
+          type: number
+          format: double
+        overweightPercent:
+          type: number
+          format: double
+        holdings:
+          type: array
+          items:
+            $ref: '#/components/schemas/SectorExposureHolding'
+      required: [sector, value, weightPercent, holdings]
+    SectorExposureHolding:
       type: object
       properties:
-        id:
-          type: string
-          format: uuid
         symbol:
           type: string
-        headline:
+        value:
+          type: number
+          format: double
+        weightPercent:
+          type: number
+          format: double
+      required: [symbol, value, weightPercent]
+    PlanningPrefill:
+      type: object
+      properties:
+        currency:
           type: string
-        source:
-          type: string
-        publishedAt:
-          type: string
-      required: [id, symbol, headline, publishedAt]
+          description: >-
+            The currency `portfolioValue` and the budget amounts are reported
+            in: the display currency while FX valuation is enabled.
+        portfolioValue:
+          type: number
+          format: double
+        monthlyCostOfLife:
+          type: number
+          format: double
+        monthlyByPillar:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        monthlyHousing:
+          type: number
+          format: double
+        suggestedRetirementAge:
+          type: integer
+        hasBudget:
+          type: boolean
+        hasPortfolio:
+          type: boolean
+      required: [currency, portfolioValue, monthlyByPillar, hasBudget, hasPortfolio]
 
     DashboardInsightsResponse:
       type: object

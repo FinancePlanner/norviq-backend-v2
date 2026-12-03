@@ -98,6 +98,11 @@ type turnHarness struct {
 
 func newTurnHarness(t *testing.T, env map[string]string, mutate ...func(*server.Deps)) *turnHarness {
 	t.Helper()
+	return newTurnHarnessWith(t, env, stubSources, mutate...)
+}
+
+func newTurnHarnessWith(t *testing.T, env map[string]string, sources SourcesFunc, mutate ...func(*server.Deps)) *turnHarness {
+	t.Helper()
 	th := &turnHarness{client: &scripted{}}
 	mutate = append(mutate, func(d *server.Deps) {
 		p, err := ai.New(ai.Options{Env: ai.MapEnv(env), Logger: silent, DB: d.DB, HTTP: &http.Client{}})
@@ -107,8 +112,8 @@ func newTurnHarness(t *testing.T, env map[string]string, mutate ...func(*server.
 		p.Default, p.Router = th.client, nil
 		aiplatform.SetPlatform(d, p)
 	})
-	th.App = testutil.NewApp(t, []server.Feature{Feature{Sources: stubSources, memo: stubMemo{}, Env: func(k string) string { return env[k] }}}, mutate...)
-	h, err := newHandlers(th.Deps, nil, stubSources)
+	th.App = testutil.NewApp(t, []server.Feature{Feature{Sources: sources, memo: stubMemo{}, Env: func(k string) string { return env[k] }}}, mutate...)
+	h, err := newHandlers(th.Deps, nil, sources)
 	if err != nil {
 		t.Fatal(err)
 	}

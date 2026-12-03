@@ -41,6 +41,8 @@ type messageResponse struct {
 	CreatedAt      string  `json:"createdAt"`
 	Origin         *string `json:"origin,omitempty"`
 	SourceLabel    *string `json:"sourceLabel,omitempty"`
+	// Chart is the chart the reply was sent with.
+	Chart *AssistantChart `json:"chart,omitempty"`
 }
 
 type conversationResponse struct {
@@ -104,6 +106,8 @@ type turnResponse struct {
 	PendingAction  *pendingActionResponse `json:"pendingAction,omitempty"`
 	Memo           *MemoCard              `json:"memo,omitempty"`
 	WatchProposal  *WatchProposal         `json:"watchProposal,omitempty"`
+	// Chart is the same value as Message.Chart.
+	Chart *AssistantChart `json:"chart,omitempty"`
 }
 
 type confirmedActionResponse struct {

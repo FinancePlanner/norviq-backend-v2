@@ -1,0 +1,152 @@
+{
+  "kind": "message",
+  "conversationId": "3B0A6C1E-5C7B-4F0E-8B1D-6E2F4A9C7D10",
+  "message": {
+    "id": "A4D2E8B6-1F3C-4E5A-9B7D-0C8E6F2A1B34",
+    "conversationId": "3B0A6C1E-5C7B-4F0E-8B1D-6E2F4A9C7D10",
+    "role": "assistant",
+    "content": "Apple's revenue was $391.0B in FY2024, against $245.1B for Microsoft. Apple's gross margin rose to 46.2%.",
+    "createdAt": "2026-12-02T09:30:00Z",
+    "origin": "reply",
+    "chart": {
+      "version": 1,
+      "id": "7c1f5f0e-2d0b-4a56-9a0e-5f3b1c8d2e47",
+      "title": "Apple vs Microsoft",
+      "subtitle": "Annual reports",
+      "periodLabel": "FY2022 – FY2024",
+      "source": "FMP",
+      "footnote": "VOO: data unavailable on our plan",
+      "panels": [
+        {
+          "title": "Revenue",
+          "kind": "bar",
+          "format": "currency",
+          "currency": "USD",
+          "periods": [
+            "FY2022",
+            "FY2023",
+            "FY2024"
+          ],
+          "series": [
+            {
+              "symbol": "AAPL",
+              "label": "Revenue",
+              "latest": 391035000000,
+              "values": [
+                394328000000,
+                383285000000,
+                391035000000
+              ]
+            },
+            {
+              "symbol": "MSFT",
+              "label": "Revenue",
+              "latest": 245122000000,
+              "values": [
+                198270000000,
+                null,
+                245122000000
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Apple gross margin",
+          "kind": "line",
+          "format": "percent",
+          "headline": {
+            "value": 0.4621,
+            "caption": "Gross Profit Margin · FY2024"
+          },
+          "periods": [
+            "FY2022",
+            "FY2023",
+            "FY2024"
+          ],
+          "series": [
+            {
+              "symbol": "AAPL",
+              "label": "Gross Profit Margin",
+              "latest": 0.4621,
+              "values": [
+                0.4331,
+                0.4413,
+                0.4621
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "chart": {
+    "version": 1,
+    "id": "7c1f5f0e-2d0b-4a56-9a0e-5f3b1c8d2e47",
+    "title": "Apple vs Microsoft",
+    "subtitle": "Annual reports",
+    "periodLabel": "FY2022 – FY2024",
+    "source": "FMP",
+    "footnote": "VOO: data unavailable on our plan",
+    "panels": [
+      {
+        "title": "Revenue",
+        "kind": "bar",
+        "format": "currency",
+        "currency": "USD",
+        "periods": [
+          "FY2022",
+          "FY2023",
+          "FY2024"
+        ],
+        "series": [
+          {
+            "symbol": "AAPL",
+            "label": "Revenue",
+            "latest": 391035000000,
+            "values": [
+              394328000000,
+              383285000000,
+              391035000000
+            ]
+          },
+          {
+            "symbol": "MSFT",
+            "label": "Revenue",
+            "latest": 245122000000,
+            "values": [
+              198270000000,
+              null,
+              245122000000
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Apple gross margin",
+        "kind": "line",
+        "format": "percent",
+        "headline": {
+          "value": 0.4621,
+          "caption": "Gross Profit Margin · FY2024"
+        },
+        "periods": [
+          "FY2022",
+          "FY2023",
+          "FY2024"
+        ],
+        "series": [
+          {
+            "symbol": "AAPL",
+            "label": "Gross Profit Margin",
+            "latest": 0.4621,
+            "values": [
+              0.4331,
+              0.4413,
+              0.4621
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

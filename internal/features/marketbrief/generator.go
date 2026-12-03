@@ -364,11 +364,11 @@ func (g *LLMGenerator) write(ctx context.Context, client ai.ChatClient, webSearc
 	if len(d.Ignored) > 0 {
 		g.Logger.Info("market_brief_draft_keys_ignored", "model", model, "keys", d.Ignored)
 	}
-	earnings := make([]string, 0, len(facts.Earnings))
+	reporting := make([]string, 0, len(facts.Earnings))
 	for _, e := range facts.Earnings {
-		earnings = append(earnings, e.Symbol)
+		reporting = append(reporting, e.Symbol)
 	}
-	v, err := validateDraft(d, slot, facts.GroundedNumbers(), index, earnings)
+	v, err := validateDraft(d, slot, facts.GroundedNumbers(), index, reporting)
 	if err != nil {
 		return written{}, err
 	}

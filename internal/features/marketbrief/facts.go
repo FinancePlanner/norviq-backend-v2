@@ -41,6 +41,20 @@ type FactQuote struct {
 	// ChangeBps is set for yields only: the move in basis points. A yield's
 	// changePercent is relative and must not be narrated as its move.
 	ChangeBps *float64 `json:"changeBps,omitempty"`
+	// DayLow, DayHigh, YearLow and YearHigh are the regular-session and
+	// 52-week ranges, when the provider reports them.
+	DayLow   *float64 `json:"dayLow,omitempty"`
+	DayHigh  *float64 `json:"dayHigh,omitempty"`
+	YearLow  *float64 `json:"yearLow,omitempty"`
+	YearHigh *float64 `json:"yearHigh,omitempty"`
+}
+
+// FactCatalyst is a scheduled event as the model sees it, titled in English.
+type FactCatalyst struct {
+	Title    string `json:"title"`
+	Date     string `json:"date"`
+	Time     string `json:"time,omitempty"`
+	Timezone string `json:"timezone"`
 }
 
 // FactHeadline is MarketBriefFacts.Headline.
@@ -75,6 +89,8 @@ type Facts struct {
 	// Curve is the US 5s10s slope in basis points; absent unless both yields
 	// are fresh.
 	Curve *FactCurve `json:"curve,omitempty"`
+	// Catalysts are the scheduled events still ahead, built by the server.
+	Catalysts []FactCatalyst `json:"catalysts,omitempty"`
 }
 
 // FactCurve is the 5s10s curve as the model sees it.
@@ -112,6 +128,12 @@ func buildFacts(slot, tradingDate string, quotes []yahoochart.Quote, news []news
 			bps := changeBps(q)
 			fq.ChangeBps = &bps
 		}
+		// Same validity rules as the edition: the day range only for the
+		// trading date's session, every range consistent with the price.
+		if quoteInSession(q, tradingDate) {
+			fq.DayLow, fq.DayHigh = consistentRange(q.DayLow, q.DayHigh, q.Price, places)
+		}
+		fq.YearLow, fq.YearHigh = consistentRange(q.YearLow, q.YearHigh, q.Price, places)
 		f.Quotes = append(f.Quotes, fq)
 	}
 	if c := curveFor(quotes, sessions); c != nil {
@@ -144,6 +166,9 @@ func buildFacts(slot, tradingDate string, quotes []yahoochart.Quote, news []news
 			RevenueEstimate: item.RevenueEstimate, RevenueActual: item.RevenueActual,
 		})
 	}
+	for _, c := range catalystsFor(slot, tradingDate, f.Earnings, now) {
+		f.Catalysts = append(f.Catalysts, FactCatalyst{Title: catalystTitle(c.Key, c.Symbol, "en"), Date: c.Date, Time: c.Time, Timezone: c.Timezone})
+	}
 	return f
 }
 
@@ -153,6 +178,11 @@ func (f Facts) GroundedNumbers() []float64 {
 	var out []float64
 	for _, q := range f.Quotes {
 		out = append(out, q.Price, q.PreviousClose)
+		for _, v := range []*float64{q.DayLow, q.DayHigh, q.YearLow, q.YearHigh} {
+			if v != nil {
+				out = append(out, *v)
+			}
+		}
 		// A yield's changePercent is relative: "the 10-year fell 2.77%" is
 		// wrong, so an unsourced line may only carry its basis points.
 		if q.ChangeBps != nil {

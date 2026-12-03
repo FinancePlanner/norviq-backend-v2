@@ -63,6 +63,27 @@ type Item struct {
 	SourceURL *string  `json:"sourceUrl,omitempty"`
 }
 
+// Narrative is the structured, themed brief: a regime line, the Norviq read,
+// conditional watch points and items with a "why it matters" line. Regime,
+// read, watch and whyItMatters are analysis, never sourced facts.
+type Narrative struct {
+	Regime *string         `json:"regime,omitempty"`
+	Read   *string         `json:"read,omitempty"`
+	Watch  []string        `json:"watch,omitempty"`
+	Items  []NarrativeItem `json:"items"`
+}
+
+// NarrativeItem is one themed item of a Narrative.
+type NarrativeItem struct {
+	Kind         string   `json:"kind"`
+	Category     string   `json:"category,omitempty"`
+	Headline     string   `json:"headline"`
+	Summary      string   `json:"summary"`
+	WhyItMatters *string  `json:"whyItMatters,omitempty"`
+	Tickers      []string `json:"tickers"`
+	SourceURL    *string  `json:"sourceUrl,omitempty"`
+}
+
 // Ref is StockPlanShared.MarketBriefRef.
 type Ref struct {
 	Slot        string `json:"slot"`
@@ -81,6 +102,7 @@ type Response struct {
 	GeneratedAt *string      `json:"generatedAt,omitempty"`
 	Degraded    bool         `json:"degraded"`
 	Previous    *Ref         `json:"previous,omitempty"`
+	Narrative   *Narrative   `json:"narrative,omitempty"`
 }
 
 // emptyResponse is MarketBriefResponse.empty(language:enabled:).
@@ -163,6 +185,14 @@ func decodePayload(raw string) (Response, error) {
 	if raw, ok := fields["previous"]; ok && !isNull(raw) {
 		if ref, err := decodeRef(raw); err == nil {
 			r.Previous = &ref
+		}
+	}
+	// A narrative it cannot read is dropped, as `previous` is: the brief
+	// itself still stands.
+	if raw, ok := fields["narrative"]; ok && !isNull(raw) {
+		var n Narrative
+		if err := json.Unmarshal(raw, &n); err == nil {
+			r.Narrative = &n
 		}
 	}
 	return r, nil

@@ -46,28 +46,30 @@ func TestCanonicalSourceURL(t *testing.T) {
 	}
 }
 
-func citing(text, url string) draftItem {
-	return draftItem{Kind: KindHighlight, Text: text, SourceURL: ptr(url)}
+func citing(summary, url string) enDraftItem {
+	it := hl(summary)
+	it.SourceURL = ptr(url)
+	return it
 }
 
 func TestValidateMatchesCanonicalSource(t *testing.T) {
 	idx := newSourceIndex([]ai.WebSource{{URL: "https://www.reuters.com/markets/x/", Title: "X"}}, nil)
-	out, err := validateSection(section(withFiller(citing("S&P futures rose 9.99%", "https://reuters.com/markets/x#a"))), SlotMorning, LanguageEn, nil, idx)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://reuters.com/markets/x#a")), SlotMorning, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://www.reuters.com/markets/x/" {
 		t.Fatalf("listed: %+v %v", out, err)
 	}
-	out, err = validateSection(section(withFiller(citing("S&P futures rose 9.99%", "https://reuters.com/markets/other"))), SlotMorning, LanguageEn, nil, idx)
+	out, err = validateDraft(enWith(citing("S&P futures rose 9.99%", "https://reuters.com/markets/other")), SlotMorning, nil, idx, nil)
 	if err != nil || out.Dropped != 1 || out.Ungrounded != 1 || out.Unlisted != 1 || len(out.Items) != 3 {
 		t.Fatalf("unlisted ungrounded: %+v %v", out, err)
 	}
-	out, err = validateSection(section(withFiller(citing("Futures were quiet.", "https://reuters.com/markets/other"))), SlotMorning, LanguageEn, nil, idx)
+	out, err = validateDraft(enWith(citing("Futures were quiet.", "https://reuters.com/markets/other")), SlotMorning, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || len(out.Items) != 4 || out.Items[0].SourceURL != nil {
 		t.Fatalf("unlisted grounded: %+v %v", out, err)
 	}
 }
 
 func TestValidateNilIndexKeepsAnyHTTPS(t *testing.T) {
-	out, err := validateSection(section(withFiller(citing("S&P futures rose 9.99%", "https://anything.example/p"))), SlotMorning, LanguageEn, nil, nil)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://anything.example/p")), SlotMorning, nil, nil, nil)
 	if err != nil || out.Dropped != 0 || *out.Items[0].SourceURL != "https://anything.example/p" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -75,7 +77,7 @@ func TestValidateNilIndexKeepsAnyHTTPS(t *testing.T) {
 
 func TestValidateHeadlineURLAllowedOnWebRung(t *testing.T) {
 	idx := newSourceIndex([]ai.WebSource{}, []FactHeadline{{Title: "H1", URL: ptr("https://feeds.example/h1")}})
-	out, err := validateSection(section(withFiller(citing("S&P futures rose 9.99%", "https://feeds.example/h1"))), SlotMorning, LanguageEn, nil, idx)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://feeds.example/h1")), SlotMorning, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || *out.Items[0].SourceURL != "https://feeds.example/h1" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -116,15 +118,9 @@ func TestEditionSourcesInItemOrder(t *testing.T) {
 	}
 }
 
-// sourcedDraft writes the same brief in both languages with one cited item.
-func sourcedDraft(text, url string) string {
-	items := make([]string, 0, 4)
-	for i := 1; i <= 3; i++ {
-		items = append(items, fmt.Sprintf(`{"kind":"highlight","text":"Line %d of the brief.","tickers":[],"sourceUrl":null}`, i))
-	}
-	items = append(items, fmt.Sprintf(`{"kind":"highlight","text":%q,"tickers":[],"sourceUrl":%q}`, text, url))
-	list := strings.Join(items, ",")
-	return `{"en":{"greeting":"Good morning,","items":[` + list + `]},"pt-PT":{"greeting":"Bom dia,","items":[` + list + `]}}`
+// sourcedDraft is a four-item English draft whose last item is cited.
+func sourcedDraft(summary, url string) string {
+	return enDraftOf(append(lineItems(3), enItemJSON("Futures", summary, url))...)
 }
 
 func TestEditionSourcesFromBackupRung(t *testing.T) {
@@ -143,17 +139,12 @@ func TestEditionSourcesFromBackupRung(t *testing.T) {
 }
 
 func TestGenerateFailsClosedOnUnlistedSource(t *testing.T) {
-	// Two cited items per language: a listed one and an unlisted ungrounded one.
-	mk := func() string {
-		items := `{"kind":"highlight","text":"Line 1 of the brief.","tickers":[],"sourceUrl":null},` +
-			`{"kind":"highlight","text":"Line 2 of the brief.","tickers":[],"sourceUrl":null},` +
-			`{"kind":"highlight","text":"Line 3 of the brief.","tickers":[],"sourceUrl":null},` +
-			`{"kind":"highlight","text":"Line 4 of the brief.","tickers":[],"sourceUrl":"https://listed.example/a#x"},` +
-			`{"kind":"highlight","text":"S&P futures rose 9.99%","tickers":[],"sourceUrl":"https://made-up.example/z"}`
-		return `{"en":{"greeting":"Hi,","items":[` + items + `]},"pt-PT":{"greeting":"Ola,","items":[` + items + `]}}`
-	}
+	// Two cited items: a listed one and an unlisted ungrounded one.
+	draft := enDraftOf(append(lineItems(4)[:3],
+		enItemJSON("Line 4", "Line 4 of the brief.", "https://listed.example/a#x"),
+		enItemJSON("Futures", "S&P futures rose 9.99%", "https://made-up.example/z"))...)
 	claude := &scriptedClient{replies: []any{ai.Message{
-		Role: "assistant", Content: ptr(mk()), Sources: []ai.WebSource{{URL: "https://listed.example/a", Title: "A"}},
+		Role: "assistant", Content: ptr(draft), Sources: []ai.WebSource{{URL: "https://listed.example/a", Title: "A"}},
 	}}}
 	g := newGenerator([]yahoochart.Quote{daxQuote}, nil, &scriptedClient{})
 	g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
@@ -164,7 +155,7 @@ func TestGenerateFailsClosedOnUnlistedSource(t *testing.T) {
 	if len(brief.Responses[0].Items) != 4 {
 		t.Fatalf("items %d", len(brief.Responses[0].Items))
 	}
-	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1, "pt-PT": 1}) {
+	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1}) {
 		t.Fatalf("dropped %v", brief.Edition.Provenance.DroppedItems)
 	}
 	for _, r := range brief.Responses {
@@ -197,7 +188,7 @@ func TestIndexStoresCleanHTTPSURLs(t *testing.T) {
 	if s, ok := idx.lookup("https://x.com/a"); !ok || s.URL != "https://www.x.com/a" {
 		t.Errorf("padded web url: %+v %v", s, ok)
 	}
-	out, err := validateSection(section(withFiller(citing("S&P futures rose 9.99%", "https://h.example/p"))), SlotMorning, LanguageEn, nil, idx)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://h.example/p")), SlotMorning, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || httpsURL(out.Items[0].SourceURL) == nil {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -233,12 +224,9 @@ func (s newsStub) Fetch(context.Context, []string) ([]newsprovider.Item, error) 
 func (s newsStub) FetchGeneral(context.Context) ([]newsprovider.Item, error) { return s.items, nil }
 
 func TestFallbackRungFailsClosedOnUnlistedSource(t *testing.T) {
-	items := `{"kind":"highlight","text":"Line 1 of the brief.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line 2 of the brief.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line 3 of the brief.","tickers":[],"sourceUrl":null},` +
-		`{"kind":"highlight","text":"Line 4 of the brief.","tickers":[],"sourceUrl":"https://www.feeds.example/h1#frag"},` +
-		`{"kind":"highlight","text":"S&P futures rose 9.99%","tickers":[],"sourceUrl":"https://made-up.example/z"}`
-	draft := `{"en":{"greeting":"Hi,","items":[` + items + `]},"pt-PT":{"greeting":"Ola,","items":[` + items + `]}}`
+	draft := enDraftOf(append(lineItems(3),
+		enItemJSON("Line 4", "Line 4 of the brief.", "https://www.feeds.example/h1#frag"),
+		enItemJSON("Futures", "S&P futures rose 9.99%", "https://made-up.example/z"))...)
 	fallback := &scriptedClient{replies: []any{draft}}
 	g := newGenerator([]yahoochart.Quote{daxQuote}, nil, fallback)
 	g.ClaudeWebClient, g.ClaudeWebModel = &scriptedClient{replies: []any{fmt.Errorf("boom")}}, claudeWebLabel
@@ -254,7 +242,7 @@ func TestFallbackRungFailsClosedOnUnlistedSource(t *testing.T) {
 			t.Fatalf("%s items %+v", r.Language, r.Items)
 		}
 	}
-	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1, "pt-PT": 1}) {
+	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1}) {
 		t.Fatalf("dropped %v", brief.Edition.Provenance.DroppedItems)
 	}
 	want := []EditionSource{{URL: "https://feeds.example/h1", Title: "Feed headline", Publisher: "Feeds", PublishedAt: formatISOSeconds(testNow.Add(-time.Hour)), Via: SourceViaHeadline}}
@@ -275,7 +263,7 @@ func TestClaudeRungWithoutSourcesFailsClosed(t *testing.T) {
 	if brief.Model != claudeWebLabel || len(brief.Responses[0].Items) != 3 {
 		t.Fatalf("model %q items %d", brief.Model, len(brief.Responses[0].Items))
 	}
-	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1, "pt-PT": 1}) || brief.Edition.Sources != nil {
+	if !reflect.DeepEqual(brief.Edition.Provenance.DroppedItems, map[string]int{"en": 1}) || brief.Edition.Sources != nil {
 		t.Fatalf("%v %v", brief.Edition.Provenance.DroppedItems, brief.Edition.Sources)
 	}
 }

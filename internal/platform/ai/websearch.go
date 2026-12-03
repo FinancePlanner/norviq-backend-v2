@@ -23,16 +23,15 @@ type WebSearchRequest struct {
 // (ANTHROPIC_API_KEY plus ANTHROPIC_FIRST=true) and ANTHROPIC_WEB_SEARCH is
 // not false. The shared trial tier is copied, never changed.
 func ClaudeWebSearchClient(cfg ProviderConfig, r WebSearchRequest) *AnthropicClient {
-	t := cfg.AnthropicTier
-	if t == nil || !t.IsUsable() || !cfg.AnthropicWebSearch {
+	if !cfg.AnthropicWebSearch {
 		return nil
 	}
-	opts := t.Anthropic
-	opts.WebSearch = &WebSearchOptions{MaxUses: r.MaxUses}
-	return &AnthropicClient{
-		APIKey: t.APIKey, Model: t.Model, BaseURL: t.BaseURL, MaxTokens: r.MaxTokens,
-		Options: opts, Timeout: r.Timeout, HTTP: r.HTTP, Logger: r.Logger,
+	c := ClaudeClient(cfg, ClientRequest{MaxTokens: r.MaxTokens, Timeout: r.Timeout, HTTP: r.HTTP, Logger: r.Logger})
+	if c == nil {
+		return nil
 	}
+	c.Options.WebSearch = &WebSearchOptions{MaxUses: r.MaxUses}
+	return c
 }
 
 // ClaudeWebSearchLabel is the model label for an answer the Claude

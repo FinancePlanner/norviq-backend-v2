@@ -75,6 +75,10 @@ type Edition struct {
 	// Sources are the sources the kept items cite, de-duplicated by
 	// canonical URL, in item order (en items first, then pt-PT).
 	Sources []EditionSource `json:"sources,omitempty"`
+	// Catalysts are the scheduled events the next session may react to,
+	// built by the server; absent when there are none. Earnings rows are
+	// only the companies the kept earnings items name (pickedEarnings).
+	Catalysts []EditionCatalyst `json:"catalysts,omitempty"`
 }
 
 // EditionCurve is the US 10-year minus 5-year yield, in basis points.
@@ -143,19 +147,33 @@ type EditionProvenance struct {
 	// a figure was not in the data the model was given; only languages with
 	// at least one are listed.
 	DroppedItems map[string]int `json:"droppedItems,omitempty"`
-	DurationMs   int64          `json:"durationMs"`
+	// UntranslatedItems counts the items dropped from both languages
+	// because their pt-PT headline or summary was over its limit or its
+	// numbers differed from the English.
+	UntranslatedItems int `json:"untranslatedItems,omitempty"`
+	// OmittedAnalysis counts the analysis fields (regime, read, watch
+	// entries, whyItMatters) left out, by the English checks or by the
+	// translation's.
+	OmittedAnalysis int   `json:"omittedAnalysis,omitempty"`
+	DurationMs      int64 `json:"durationMs"`
 }
 
 // ProvenanceAttempt is one writer's try.
 type ProvenanceAttempt struct {
-	// Model is the attempt's label: ClaudeWebModel, WebModel or
-	// "fallback-chain".
+	// Model is the attempt's label. A write attempt carries ClaudeWebModel,
+	// WebModel or "fallback-chain", as Quality.Model does for the winner. A
+	// translate attempt carries its translator's label (e.g.
+	// "claude-haiku-5-5", or the OpenRouter model without ":online", or
+	// "fallback-chain"), which need not appear in Quality.Model.
 	Model string `json:"model"`
 	// Outcome is "ok" or "failed".
 	Outcome string `json:"outcome"`
 	// Error is a failure's class, never its message (see attemptErrorClass).
 	Error      string `json:"error,omitempty"`
 	DurationMs int64  `json:"durationMs"`
+	// Stage names the pass an attempt belongs to: "translate" for the pt-PT
+	// translation. Omitted means the write pass.
+	Stage string `json:"stage,omitempty"`
 }
 
 // EditionInstrument is one quote with its raw numbers and provenance.
@@ -426,7 +444,7 @@ func curveFor(quotes []yahoochart.Quote, sessions []MarketSession) *EditionCurve
 
 // buildEdition assembles the edition from the quotes the brief was written
 // from (dropped says why a quote was left out) and the intraday series that arrived. Revision is set when saving.
-func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string, series map[string]*yahoochart.Intraday, sessions []MarketSession, model string, degraded bool, prov *EditionProvenance, at time.Time) Edition {
+func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string, series map[string]*yahoochart.Intraday, sessions []MarketSession, model string, degraded bool, prov *EditionProvenance, catalysts []EditionCatalyst, at time.Time) Edition {
 	groupOf := map[string]string{}
 	for _, g := range catalogGroups(due.Slot) {
 		for _, in := range g.instruments {
@@ -467,6 +485,7 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		Quality:       EditionQuality{Degraded: degraded, Model: model, Missing: []string{}},
 		Provenance:    prov,
 		Curve:         curveFor(quotes, sessions),
+		Catalysts:     catalysts,
 	}
 	if len(sessions) > 0 {
 		e.MarketSessions = sessions
@@ -508,7 +527,7 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		// The day fields belong to the quote's session: shown only when that
 		// is the edition's trading date. The 52-week range is not
 		// session-bound.
-		if LocalDate(q.MarketTime) == due.TradingDate {
+		if quoteInSession(q, due.TradingDate) {
 			row.DayLow, row.DayHigh = consistentRange(q.DayLow, q.DayHigh, q.Price, meta.precision)
 			if meta.assetClass == AssetFuture || meta.assetClass == AssetCommodity {
 				row.Volume = q.Volume
@@ -541,6 +560,12 @@ func buildEdition(due Due, quotes []yahoochart.Quote, dropped map[string]string,
 		})
 	}
 	return e
+}
+
+// quoteInSession reports whether q was last traded on the trading date, the
+// condition under which its day fields are shown or quoted.
+func quoteInSession(q yahoochart.Quote, tradingDate string) bool {
+	return LocalDate(q.MarketTime) == tradingDate
 }
 
 // consistentRange rounds a low/high pair to precision, or returns nils unless

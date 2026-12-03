@@ -155,8 +155,8 @@ func hostOf(key string) string {
 func editionSources(responses []Response, index *sourceIndex) []EditionSource {
 	var out []EditionSource
 	seen := map[string]bool{}
-	for _, r := range responses {
-		for _, it := range r.Items {
+	for i := range responses {
+		for _, it := range responses[i].Items {
 			if it.SourceURL == nil {
 				continue
 			}

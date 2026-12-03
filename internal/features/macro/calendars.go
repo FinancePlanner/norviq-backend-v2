@@ -231,30 +231,56 @@ var (
 	}
 )
 
-// WorldEvents is WorldMacroCalendar.events(from:through:): every known event
-// in [from, through] (yyyy-MM-dd, inclusive), ordered by date then name.
-func WorldEvents(from, through string) []WorldEvent {
+// Release is one dated release with the wall-clock time its issuing body
+// publishes it at.
+type Release struct {
+	Key, Name, Date string
+	// Time is "HH:MM" in Timezone, or "" when the body fixes no time.
+	Time     string
+	Timezone string
+}
+
+// releaseTable is one row per release series. Times were checked against the
+// issuing bodies on 2026-12-03.
+func releaseTable() []struct {
+	key, name string
+	dates     []string
+	time, tz  string
+} {
 	fomcEnds := make([]string, len(FOMCMeetings))
 	for i, m := range FOMCMeetings {
 		fomcEnds[i] = m.EndDate
 	}
-	tables := []struct {
-		name  string
-		dates []string
+	return []struct {
+		key, name string
+		dates     []string
+		time, tz  string
 	}{
-		{"US CPI release", BLSReleaseDates},
-		{"Fed rate decision (FOMC)", fomcEnds},
-		{"ECB rate decision", ecbDecisions},
-		{"Euro-area inflation flash (HICP)", hicpFlash},
-		{"Bank of Japan rate decision", bojDecisions},
-		{"Japan CPI release", japanCPI},
-		{"China CPI release", chinaCPI},
+		// BLS: https://www.bls.gov/schedule/news_release/cpi.htm
+		{"us_cpi", "US CPI release", BLSReleaseDates, "08:30", "America/New_York"},
+		// Fed: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+		{"fomc", "Fed rate decision (FOMC)", fomcEnds, "14:00", "America/New_York"},
+		// ECB: https://www.ecb.europa.eu/press/govcdec/mopo
+		{"ecb", "ECB rate decision", ecbDecisions, "14:15", "Europe/Berlin"},
+		// Eurostat: https://ec.europa.eu/eurostat/web/euro-indicators
+		{"hicp_flash", "Euro-area inflation flash (HICP)", hicpFlash, "11:00", "Europe/Luxembourg"},
+		// BoJ: no fixed announcement time.
+		{"boj", "Bank of Japan rate decision", bojDecisions, "", "Asia/Tokyo"},
+		// Statistics Bureau of Japan: https://www.stat.go.jp/english/data/cpi/
+		{"japan_cpi", "Japan CPI release", japanCPI, "08:30", "Asia/Tokyo"},
+		// NBS: https://www.stats.gov.cn/english/PressRelease/ReleaseCalendar/
+		{"china_cpi", "China CPI release", chinaCPI, "09:30", "Asia/Shanghai"},
 	}
-	out := []WorldEvent{}
-	for _, t := range tables {
+}
+
+// Releases is every known release in [from, through] (yyyy-MM-dd,
+// inclusive), ordered by date then name.
+func Releases(from, through string) []Release {
+	out := []Release{}
+	for _, t := range releaseTable() {
 		for _, d := range t.dates {
 			if d >= from && d <= through {
-				out = append(out, WorldEvent{Date: d, Name: t.name})
+				out = append(out, Release{Key: t.key, Name: t.name, Date: d, Time: t.time, Timezone: t.tz})
 			}
 		}
 	}
@@ -264,6 +290,16 @@ func WorldEvents(from, through string) []WorldEvent {
 		}
 		return out[i].Name < out[j].Name
 	})
+	return out
+}
+
+// WorldEvents is WorldMacroCalendar.events(from:through:): every known event
+// in [from, through] (yyyy-MM-dd, inclusive), ordered by date then name.
+func WorldEvents(from, through string) []WorldEvent {
+	out := []WorldEvent{}
+	for _, r := range Releases(from, through) {
+		out = append(out, WorldEvent{Date: r.Date, Name: r.Name})
+	}
 	return out
 }
 

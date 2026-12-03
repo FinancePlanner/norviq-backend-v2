@@ -159,103 +159,90 @@ func TestSchedule(t *testing.T) {
 
 // MARK: - MarketBriefValidatorTests
 
-func item(text string) draftItem { return draftItem{Kind: KindHighlight, Text: text} }
-
-var filler = []draftItem{item("Tom de cautela na Europa."), item("Investidores atentos à Fed."), item("Petróleo em foco.")}
-
-func section(items []draftItem) draftSection {
-	return draftSection{Greeting: ptr("Bom dia,"), Items: items}
+// hl is a morning highlight under a number-free headline.
+func hl(summary string) enDraftItem {
+	return enDraftItem{Kind: KindHighlight, Headline: "Note", Summary: summary}
 }
 
-func withFiller(items ...draftItem) []draftItem { return append(items, filler...) }
+var enFiller = []enDraftItem{hl("Europe opens cautious."), hl("Investors watch the Fed."), hl("Oil in focus.")}
 
-func TestValidatorGrounding(t *testing.T) {
-	out, err := validateSection(section(withFiller(item("O DAX cai 0,77% para 25.032 pontos."))), SlotMorning, LanguagePtPT, []float64{25032.36, 0.77}, nil)
+// enWith is a draft of the given items, then the filler.
+func enWith(items ...enDraftItem) enDraft {
+	return enDraft{Greeting: ptr("Good morning,"), Items: append(items, enFiller...)}
+}
+
+func TestValidateDraftGrounding(t *testing.T) {
+	grounded := []float64{25032.36, 0.77}
+	out, err := validateDraft(enWith(hl("The DAX falls 0.77% to 25,032 points.")), SlotMorning, grounded, nil, nil)
 	if err != nil || len(out.Items) != 4 || out.Dropped != 0 {
 		t.Fatalf("grounded: %+v %v", out, err)
 	}
-	out, err = validateSection(section(withFiller(item("O Brent negoceia perto de 104,50 dólares."))), SlotMorning, LanguagePtPT, []float64{25032.36, 0.77}, nil)
-	if err != nil || len(out.Items) != 3 || out.Dropped != 1 {
+	out, err = validateDraft(enWith(hl("Brent trades near $104.50.")), SlotMorning, grounded, nil, nil)
+	if err != nil || len(out.Items) != 3 || out.Dropped != 1 || out.Ungrounded != 1 {
 		t.Fatalf("invented: %+v %v", out, err)
 	}
-	sourced := draftItem{Kind: KindHighlight, Text: "Brent near $104.50.", SourceURL: ptr("https://www.reuters.com/markets/oil")}
-	out, err = validateSection(section(withFiller(sourced)), SlotMorning, LanguageEn, nil, nil)
-	if err != nil || out.Dropped != 0 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://www.reuters.com/markets/oil" {
+	sourced := hl("Brent near $104.50.")
+	sourced.SourceURL = ptr("https://www.reuters.com/markets/oil")
+	out, err = validateDraft(enWith(sourced), SlotMorning, nil, nil, nil)
+	if err != nil || out.Dropped != 0 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://www.reuters.com/markets/oil" ||
+		*out.Narrative.Items[0].SourceURL != "https://www.reuters.com/markets/oil" {
 		t.Fatalf("sourced: %+v %v", out, err)
 	}
-	httpSource := draftItem{Kind: KindHighlight, Text: "Brent near $104.50.", SourceURL: ptr("http://example.com/x")}
-	if out, _ := validateSection(section(withFiller(httpSource)), SlotMorning, LanguageEn, nil, nil); out.Dropped != 1 {
+	httpSource := hl("Brent near $104.50.")
+	httpSource.SourceURL = ptr("http://example.com/x")
+	if out, _ := validateDraft(enWith(httpSource), SlotMorning, nil, nil, nil); out.Dropped != 1 {
 		t.Fatalf("http source: %+v", out)
 	}
 }
 
-func TestValidatorShapeRules(t *testing.T) {
-	story := draftItem{Kind: KindStory, Text: "A story."}
-	out, err := validateSection(section(withFiller(story, item("   "), item(strings.Repeat("a", 401)))), SlotMorning, LanguageEn, nil, nil)
-	if err != nil || len(out.Items) != 3 || out.Dropped != 3 {
+func TestValidateDraftTickersCapsGreeting(t *testing.T) {
+	tick := hl("$NVDA and $BRK.B lead.")
+	tick.Tickers = []string{"$nvda", "NVDA", "BRK.B", "TOOLONGX", "1AB"}
+	out, err := validateDraft(enWith(tick), SlotMorning, nil, nil, nil)
+	if err != nil || !reflect.DeepEqual(out.Items[0].Tickers, []string{"NVDA", "BRK.B"}) || !reflect.DeepEqual(out.Narrative.Items[0].Tickers, []string{"NVDA", "BRK.B"}) {
 		t.Fatalf("%+v %v", out, err)
 	}
-	long := draftItem{Kind: KindStory, Text: strings.Repeat("b", 950)}
-	out, err = validateSection(draftSection{Items: []draftItem{long, long, long}}, SlotEvening, LanguageEn, nil, nil)
-	if err != nil || len(out.Items) != 3 {
-		t.Fatalf("evening: %+v %v", out, err)
-	}
-	_, err = validateSection(section(filler[:2]), SlotMorning, LanguageEn, nil, nil)
-	var tooFew *tooFewItemsError
-	if !errors.As(err, &tooFew) || tooFew.Language != "en" || tooFew.Kept != 2 {
-		t.Fatalf("too few: %v", err)
-	}
-}
-
-func TestValidatorTickersCapsGreeting(t *testing.T) {
-	tick := draftItem{Kind: KindHighlight, Text: "$NVDA and $BRK.B lead.", Tickers: []string{"$nvda", "NVDA", "BRK.B", "TOOLONGX", "1AB"}}
-	out, err := validateSection(section(withFiller(tick)), SlotMorning, LanguageEn, nil, nil)
-	if err != nil || !reflect.DeepEqual(out.Items[0].Tickers, []string{"NVDA", "BRK.B"}) {
-		t.Fatalf("%+v %v", out, err)
-	}
-	if !reflect.DeepEqual(out.Items[1].Tickers, []string{}) {
+	if !reflect.DeepEqual(out.Items[1].Tickers, []string{}) || !reflect.DeepEqual(out.Narrative.Items[1].Tickers, []string{}) {
 		t.Fatal("absent tickers must be []")
 	}
-	many := make([]draftItem, 12)
+	many := make([]enDraftItem, 12)
 	for i := range many {
-		many[i] = item("Line.")
+		many[i] = hl("Line.")
 	}
-	if out, _ := validateSection(section(many), SlotMorning, LanguageEn, nil, nil); len(out.Items) != 10 {
+	if out, _ := validateDraft(enDraft{Items: many}, SlotMorning, nil, nil, nil); len(out.Items) != 10 {
 		t.Fatal(len(out.Items))
 	}
 	for i := range many {
-		many[i] = draftItem{Kind: KindStory, Text: "Story."}
+		many[i] = enDraftItem{Kind: KindStory, Headline: "Story", Summary: "Story."}
 	}
-	if out, _ := validateSection(section(many), SlotEvening, LanguageEn, nil, nil); len(out.Items) != 8 {
+	if out, _ := validateDraft(enDraft{Items: many}, SlotEvening, nil, nil, nil); len(out.Items) != 8 {
 		t.Fatal(len(out.Items))
 	}
-	blank := draftSection{Greeting: ptr("  "), Items: filler}
-	if out, _ := validateSection(blank, SlotMorning, LanguageEn, nil, nil); out.Greeting != nil {
+	if out, _ := validateDraft(enDraft{Greeting: ptr("  "), Items: enFiller}, SlotMorning, nil, nil, nil); out.Greeting != nil {
 		t.Fatal("blank greeting")
 	}
 }
 
-func TestValidatorWholeNumbers(t *testing.T) {
-	out, err := validateSection(section(withFiller(item("DAX at 24150."), item("DAX near 25032."), item("Europe fell 2%."), item("A Europa cai 1%."))),
-		SlotMorning, LanguageEn, []float64{25032.36, 0.77}, nil)
+func TestValidateDraftWholeNumbers(t *testing.T) {
+	out, err := validateDraft(enWith(hl("DAX at 24150."), hl("DAX near 25032."), hl("Europe fell 2%."), hl("Europe fell 1%.")),
+		SlotMorning, []float64{25032.36, 0.77}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	texts := map[string]bool{}
-	for _, it := range out.Items {
-		texts[it.Text] = true
+	kept := map[string]bool{}
+	for _, it := range out.Narrative.Items {
+		kept[it.Summary] = true
 	}
-	if !texts["DAX near 25032."] || !texts["A Europa cai 1%."] || texts["DAX at 24150."] || texts["Europe fell 2%."] {
-		t.Fatalf("%v", texts)
+	if !kept["DAX near 25032."] || !kept["Europe fell 1%."] || kept["DAX at 24150."] || kept["Europe fell 2%."] {
+		t.Fatalf("%v", kept)
 	}
 }
 
-func TestValidatorOfflineSources(t *testing.T) {
-	out, err := validateSection(section(withFiller(
-		draftItem{Kind: KindHighlight, Text: "Brent near $104.50.", SourceURL: ptr("https://evil.example/x")},
-		draftItem{Kind: KindHighlight, Text: "Exports fell 0,8%.", SourceURL: ptr("https://example.com/34")},
-	)), SlotMorning, LanguageEn, nil, newSourceIndex(nil, []FactHeadline{{URL: ptr("https://example.com/34")}}))
-	if err != nil || out.Dropped != 1 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://example.com/34" {
+func TestValidateDraftOfflineSources(t *testing.T) {
+	evil, listed := hl("Brent near $104.50."), hl("Exports fell 0.8%.")
+	evil.SourceURL, listed.SourceURL = ptr("https://evil.example/x"), ptr("https://example.com/34")
+	out, err := validateDraft(enWith(evil, listed), SlotMorning, nil, newSourceIndex(nil, []FactHeadline{{URL: ptr("https://example.com/34")}}), nil)
+	if err != nil || out.Dropped != 1 || out.Unlisted != 1 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://example.com/34" {
 		t.Fatalf("%+v %v", out, err)
 	}
 }
@@ -354,7 +341,7 @@ func TestPromptMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	offline, _ := promptMessages(testFacts(), false)
-	if len(web) != 2 || web[0].Role != "system" || web[1].Role != "user" || web[0].ContentString() != systemPrompt || offline[0].ContentString() != systemPrompt {
+	if len(web) != 2 || web[0].Role != "system" || web[1].Role != "user" || web[0].ContentString() != writePrompt || offline[0].ContentString() != writePrompt {
 		t.Fatalf("%+v", web)
 	}
 	user := web[1].ContentString()
@@ -362,37 +349,17 @@ func TestPromptMessages(t *testing.T) {
 		t.Fatal(user)
 	}
 	off := offline[1].ContentString()
-	if !strings.Contains(off, "Web search is unavailable") || !strings.Contains(off, "at most 5 items") || !strings.Contains(off, "under 300 characters") {
+	if !strings.Contains(off, "Web search is unavailable") || !strings.Contains(off, "at most 5 items") || !strings.Contains(off, "under 300 characters") ||
+		strings.Contains(off, "per language") {
 		t.Fatal(off)
 	}
 	// JSONEncoder(.sortedKeys): keys sorted, slashes escaped.
-	if !strings.Contains(user, `SERVER-SELECTED FACTS:`+"\n"+`{"earnings":[{"epsEstimate":2.26,"hour":"bmo","symbol":"PEP"}],"headlines":[{"publishedAt":"2026-10-08T20:53:20Z","source":"Reuters","title":"German exports fell 0.8% in August","url":"https:\/\/example.com\/34"}],"quotes":[{"changePercent":-0.77,"name":"DAX","previousClose":25226.6,"price":25032.36,"symbol":"^GDAXI"}],"slot":"morning","tradingDate":"2026-10-08"}`) {
+	if !strings.Contains(user, `SERVER-SELECTED FACTS:`+"\n"+`{"catalysts":[{"date":"2026-10-08","timezone":"America\/New_York","title":"PEP earnings"}],"earnings":[{"epsEstimate":2.26,"hour":"bmo","symbol":"PEP"}],"headlines":[{"publishedAt":"2026-10-08T20:53:20Z","source":"Reuters","title":"German exports fell 0.8% in August","url":"https:\/\/example.com\/34"}],"quotes":[{"changePercent":-0.77,"name":"DAX","previousClose":25226.6,"price":25032.36,"symbol":"^GDAXI"}],"slot":"morning","tradingDate":"2026-10-08"}`) {
 		t.Fatal(user)
 	}
 	for _, m := range append(web, offline...) {
 		if m.Role == "assistant" {
 			t.Fatal("no assistant prefill")
-		}
-	}
-}
-
-func TestParseDraft(t *testing.T) {
-	content := "Here is the brief:\n```json\n" +
-		`{"en":{"greeting":"Good morning,","items":[{"kind":"highlight","text":"Risk-off.","tickers":[],"sourceUrl":null}]},` + "\n" +
-		` "pt-PT":{"greeting":"Bom dia,","items":[{"kind":"highlight","text":"Risk-off.","tickers":["$PEP"],"sourceUrl":null}]}}` + "\n```"
-	d, err := parseDraft(content)
-	if err != nil || d.section(LanguageEn).Greeting == nil || *d.En.Greeting != "Good morning," || !reflect.DeepEqual(d.section(LanguagePtPT).Items[0].Tickers, []string{"$PEP"}) {
-		t.Fatalf("%+v %v", d, err)
-	}
-	for _, bad := range []string{
-		"I could not find any news today.",
-		`{"en":{"items":[]}}`,                                  // no pt-PT
-		`{"en":{"items":[]},"PT-PT":{"items":[]}}`,             // keys are exact
-		`{"en":{"items":[{"text":"x"}]},"pt-PT":{"items":[]}}`, // kind required
-		"} {",
-	} {
-		if _, err := parseDraft(bad); !errors.Is(err, errUnparseableDraft) {
-			t.Errorf("%q: %v", bad, err)
 		}
 	}
 }
@@ -470,14 +437,31 @@ func (s *scriptedClient) Chat(_ context.Context, messages []ai.Message, _ []ai.T
 	return ai.Text("assistant", r.(string)), nil
 }
 
-func draftJSON(count int) string {
-	items := make([]string, max(count, 1))
-	for i := range items {
-		items[i] = fmt.Sprintf(`{"kind":"highlight","text":"Line %d of the brief.","tickers":[],"sourceUrl":null}`, i+1)
+// enItemJSON is one structured English item; an empty url is null.
+func enItemJSON(headline, summary, url string) string {
+	source := "null"
+	if url != "" {
+		source = fmt.Sprintf("%q", url)
 	}
-	list := strings.Join(items, ",")
-	return `{"en":{"greeting":"Good morning,","items":[` + list + `]},"pt-PT":{"greeting":"Bom dia,","items":[` + list + `]}}`
+	return fmt.Sprintf(`{"kind":"highlight","category":"equities","headline":%q,"summary":%q,"whyItMatters":null,"tickers":[],"sourceUrl":%s}`, headline, summary, source)
 }
+
+// lineItems is n plain items, "Line 1" to "Line n".
+func lineItems(n int) []string {
+	items := make([]string, n)
+	for i := range items {
+		items[i] = enItemJSON(fmt.Sprintf("Line %d", i+1), fmt.Sprintf("Line %d of the brief.", i+1), "")
+	}
+	return items
+}
+
+// enDraftOf is a structured English draft with every analysis field.
+func enDraftOf(items ...string) string {
+	return `{"greeting":"Good morning,","regime":"Calm tape.","read":"A quiet session.","watch":["If the DAX holds, calm persists."],"items":[` +
+		strings.Join(items, ",") + `]}`
+}
+
+func draftJSON(count int) string { return enDraftOf(lineItems(max(count, 1))...) }
 
 var testDue = Due{TradingDate: "2026-10-08", Slot: SlotMorning}
 
@@ -485,7 +469,8 @@ func newGenerator(quotes []yahoochart.Quote, web *scriptedClient, fallback *scri
 	g := &LLMGenerator{
 		Quotes: stubQuotes(quotes), Earnings: stubCalendar{}, WebModel: DefaultModel,
 		Fallback: func() ai.ChatClient { return fallback }, Now: func() time.Time { return testNow },
-		Logger: slog.New(slog.DiscardHandler),
+		Logger:           slog.New(slog.DiscardHandler),
+		TranslateClients: []TranslateRung{{Client: &echoTranslator{}, Model: "test-translate"}},
 	}
 	if web != nil {
 		g.WebClient = web
@@ -511,7 +496,7 @@ func TestGeneratorWebSuccess(t *testing.T) {
 		}
 	}
 	pt := brief.Responses[1]
-	if pt.Groups[0].Rows[0].Level != "25.032" || *pt.Greeting != "Bom dia," || *pt.TradingDate != "2026-10-08" || *pt.Slot != SlotMorning {
+	if pt.Groups[0].Rows[0].Level != "25.032" || *pt.Greeting != "Good morning," || *pt.TradingDate != "2026-10-08" || *pt.Slot != SlotMorning {
 		t.Fatalf("%+v", pt)
 	}
 	if len(fallback.calls) != 0 || !strings.Contains(web.calls[0][1].ContentString(), "Use web search") || web.formats[0] != "json_object" {
@@ -640,6 +625,27 @@ func TestPayloadRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPayloadRoundTripsNarrative(t *testing.T) {
+	r := fixture(SlotMorning, "en")
+	r.Narrative = &Narrative{
+		Regime: ptr("Calm tape."), Read: ptr("A quiet session."), Watch: []string{"If X, Y."},
+		Items: []NarrativeItem{{Kind: KindHighlight, Category: "equities", Headline: "H", Summary: "S", WhyItMatters: ptr("W"), Tickers: []string{"NVDA"}, SourceURL: ptr("https://e.com/a")}},
+	}
+	payload, err := encodePayload(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := decodePayload(payload)
+	if err != nil || !reflect.DeepEqual(back, r) {
+		t.Fatalf("%+v %v", back.Narrative, err)
+	}
+	// A narrative the decoder cannot read is dropped, never fatal.
+	bad := `{"enabled":true,"language":"en","degraded":false,"groups":[],"items":[],"narrative":{"items":7}}`
+	if got, err := decodePayload(bad); err != nil || got.Narrative != nil {
+		t.Fatalf("%+v %v", got.Narrative, err)
+	}
+}
+
 func TestPayloadDecodeIsLossy(t *testing.T) {
 	raw := `{"enabled":true,"language":"en","degraded":false,"groups":[{"id":"g","title":"t","tone":"sideways","rows":[]}],` +
 		`"items":[{"kind":"poem","text":"x","tickers":[]},{"kind":"story","text":"kept","tickers":[]},{"kind":"story","text":"no tickers"}],` +
@@ -679,34 +685,28 @@ func TestGeneratorClaudeWebFirstThenOnline(t *testing.T) {
 
 func TestSystemPromptSessionsRule(t *testing.T) {
 	for _, want := range []string{
-		"9. FACTS.sessions lists markets that are closed or on a shortened session today:",
+		"8. FACTS.sessions lists markets that are closed or on a shortened session today:",
 		"NQ=F and ES=F are futures",
 		"Never state trading hours",
 		"today's closed or shortened markets (sessions)",
 		"25 minutes after the European open",
 		"changePercent in FACTS is measured from 00:00 UTC, so never call it a 24-hour or daily move",
 	} {
-		if !strings.Contains(systemPrompt, want) {
+		if !strings.Contains(writePrompt, want) {
 			t.Errorf("prompt lacks %q", want)
 		}
 	}
-	if strings.Contains(systemPrompt, "15 minutes after the European open") {
+	if strings.Contains(writePrompt, "15 minutes after the European open") {
 		t.Error("stale slot wording")
 	}
 }
 
 const claudeWebLabel = "claude-haiku-5-5+web_search"
 
-// draftDroppingOneEnglishItem is a valid draft whose English section also
-// carries one item with a number no fact grounds.
+// draftDroppingOneEnglishItem is a valid draft that also carries one item
+// with a number no fact grounds.
 func draftDroppingOneEnglishItem() string {
-	items := make([]string, 5)
-	for i := range items {
-		items[i] = fmt.Sprintf(`{"kind":"highlight","text":"Line %d of the brief.","tickers":[],"sourceUrl":null}`, i+1)
-	}
-	list := strings.Join(items, ",")
-	invented := `{"kind":"highlight","text":"Brent trades near $104.50.","tickers":[],"sourceUrl":null}`
-	return `{"en":{"greeting":"Good morning,","items":[` + invented + `,` + list + `]},"pt-PT":{"greeting":"Bom dia,","items":[` + list + `]}}`
+	return draftWithEnglishExtras(enItemJSON("Oil", "Brent trades near $104.50.", ""))
 }
 
 // provenanceOf fails the test unless the brief has an edition with
@@ -739,6 +739,7 @@ func TestProvenanceRecordsFallback(t *testing.T) {
 	want := []ProvenanceAttempt{
 		{Model: claudeWebLabel, Outcome: AttemptFailed, Error: "429_rate_limited", DurationMs: 1200},
 		{Model: fallbackModelLabel, Outcome: AttemptOK, DurationMs: 800},
+		{Stage: StageTranslate, Model: "test-translate", Outcome: AttemptOK},
 	}
 	if !reflect.DeepEqual(prov.Attempts, want) {
 		t.Fatalf("attempts %+v", prov.Attempts)
@@ -778,7 +779,7 @@ func TestProvenanceWebSearchCount(t *testing.T) {
 	if prov.WebSearches == nil || *prov.WebSearches != 4 {
 		t.Fatalf("web searches %v", prov.WebSearches)
 	}
-	if !reflect.DeepEqual(prov.Attempts, []ProvenanceAttempt{{Model: claudeWebLabel, Outcome: AttemptOK}}) {
+	if !reflect.DeepEqual(prov.Attempts, []ProvenanceAttempt{{Model: claudeWebLabel, Outcome: AttemptOK}, {Stage: StageTranslate, Model: "test-translate", Outcome: AttemptOK}}) {
 		t.Fatalf("attempts %+v", prov.Attempts)
 	}
 	if prov.DroppedItems != nil {
@@ -786,23 +787,17 @@ func TestProvenanceWebSearchCount(t *testing.T) {
 	}
 }
 
-// draftWithEnglishExtras is a valid draft whose English section also
-// carries the given extra items, first.
+// draftWithEnglishExtras is a valid five-item draft that also carries the
+// given extra items, first.
 func draftWithEnglishExtras(extras ...string) string {
-	items := make([]string, 5)
-	for i := range items {
-		items[i] = fmt.Sprintf(`{"kind":"highlight","text":"Line %d of the brief.","tickers":[],"sourceUrl":null}`, i+1)
-	}
-	list := strings.Join(items, ",")
-	en := strings.Join(append(extras, list), ",")
-	return `{"en":{"greeting":"Good morning,","items":[` + en + `]},"pt-PT":{"greeting":"Bom dia,","items":[` + list + `]}}`
+	return enDraftOf(append(extras, lineItems(5)...)...)
 }
 
 // DroppedItems counts only the items removed for a figure the model was
 // not given; an over-long item is rejected too, but not counted there.
 func TestProvenanceCountsOnlyUngroundedItems(t *testing.T) {
-	overLong := `{"kind":"highlight","text":"` + strings.Repeat("a", 401) + `","tickers":[],"sourceUrl":null}`
-	ungrounded := `{"kind":"highlight","text":"Brent trades near $104.50.","tickers":[],"sourceUrl":null}`
+	overLong := enItemJSON("Long", strings.Repeat("a", 301), "")
+	ungrounded := enItemJSON("Oil", "Brent trades near $104.50.", "")
 	for name, tc := range map[string]struct {
 		draft string
 		want  map[string]int
@@ -841,6 +836,7 @@ func TestProvenanceClassifiesDraftFailures(t *testing.T) {
 		{Model: claudeWebLabel, Outcome: AttemptFailed, Error: "unparseable_draft"},
 		{Model: DefaultModel, Outcome: AttemptFailed, Error: "too_few_items"},
 		{Model: fallbackModelLabel, Outcome: AttemptOK},
+		{Stage: StageTranslate, Model: "test-translate", Outcome: AttemptOK},
 	}
 	if prov := provenanceOf(t, brief); !reflect.DeepEqual(prov.Attempts, want) {
 		t.Fatalf("attempts %+v", prov.Attempts)

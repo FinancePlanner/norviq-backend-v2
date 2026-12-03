@@ -111,13 +111,12 @@ func marshalPlain(v any) ([]byte, error) {
 // outermost {...} as parseDraft does, because models wrap JSON in fences or
 // a sentence even under json_object.
 func parseJSONObject(content string) (map[string]string, error) {
-	start := strings.Index(content, "{")
-	end := strings.LastIndex(content, "}")
-	if start < 0 || end < 0 || start >= end {
+	raw, ok := outermostObject(content)
+	if !ok {
 		return nil, errUnparseableDraft
 	}
 	var out map[string]string
-	if err := json.Unmarshal([]byte(content[start:end+1]), &out); err != nil || out == nil {
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
 		return nil, errUnparseableDraft
 	}
 	return out, nil
@@ -156,7 +155,13 @@ func translate(ctx context.Context, rungs []TranslateRung, en validatedDraft, sl
 		out, err := applyTranslation(en, slot, reply)
 		finish(err)
 		if err != nil {
-			// Too few items is a property of the draft, not of the rung.
+			// Too few items is a property of the draft, not of the rung, so
+			// no other rung is tried. It is exhausted, and stays a
+			// tooFewItemsError for errors.As.
+			var tooFew *tooFewItemsError
+			if errors.As(err, &tooFew) {
+				err = fmt.Errorf("%w: %w", errTranslationExhausted, err)
+			}
 			return translated{}, attempts, err
 		}
 		return out, attempts, nil

@@ -339,7 +339,7 @@ func TestTranslateTooFewItemsStopsTheChain(t *testing.T) {
 	rungs := []TranslateRung{{Client: r1, Model: "m1"}, {Client: r2, Model: "m2"}}
 	_, attempts, err := translate(context.Background(), rungs, translateFixture(t), SlotMorning, fixedNow)
 	var tooFew *tooFewItemsError
-	if !errors.As(err, &tooFew) || tooFew.Language != LanguagePtPT || errors.Is(err, errTranslationExhausted) {
+	if !errors.As(err, &tooFew) || tooFew.Language != LanguagePtPT || !errors.Is(err, errTranslationExhausted) {
 		t.Fatalf("err %v", err)
 	}
 	if len(r2.calls) != 0 || len(attempts) != 1 || attempts[0].Outcome != AttemptFailed || attempts[0].Error != "too_few_items" {

@@ -60,16 +60,26 @@ func (d draft) section(language string) draftSection {
 	return d.PtPT
 }
 
+// outermostObject is the text from the first "{" to the last "}": models
+// wrap JSON in fences or a sentence even under json_object.
+func outermostObject(content string) ([]byte, bool) {
+	start := strings.Index(content, "{")
+	end := strings.LastIndex(content, "}")
+	if start < 0 || end < 0 || start >= end {
+		return nil, false
+	}
+	return []byte(content[start : end+1]), true
+}
+
 // parseDraft is MarketBriefDraft.parse: models wrap JSON in fences or a
 // sentence even under json_object, so take the outermost object. Plain
 // JSONDecoder semantics: exact keys, so "pt-PT" is read as written.
 func parseDraft(content string) (draft, error) {
-	start := strings.Index(content, "{")
-	end := strings.LastIndex(content, "}")
-	if start < 0 || end < 0 || start >= end {
+	raw, ok := outermostObject(content)
+	if !ok {
 		return draft{}, errUnparseableDraft
 	}
-	d, err := decodeDraft([]byte(content[start : end+1]))
+	d, err := decodeDraft(raw)
 	if err != nil {
 		return draft{}, errUnparseableDraft
 	}
@@ -340,12 +350,11 @@ var enDraftKeys = map[string]bool{"greeting": true, "regime": true, "read": true
 // parseEnDraft takes the outermost object of the reply, as parseDraft does.
 // The top level is strict: an unknown key is an error.
 func parseEnDraft(content string) (enDraft, error) {
-	start := strings.Index(content, "{")
-	end := strings.LastIndex(content, "}")
-	if start < 0 || end < 0 || start >= end {
+	raw, ok := outermostObject(content)
+	if !ok {
 		return enDraft{}, errUnparseableDraft
 	}
-	d, err := decodeEnDraft([]byte(content[start : end+1]))
+	d, err := decodeEnDraft(raw)
 	if err != nil {
 		return enDraft{}, errUnparseableDraft
 	}

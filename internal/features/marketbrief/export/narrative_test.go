@@ -61,13 +61,14 @@ func narrativeDoc(lang string) Doc {
 			Read:   "A queda da tecnologia arrastou os índices, e os juros mais altos pesaram nas avaliações.",
 			Watch:  []string{"Se o rendimento a 10 anos ficar acima de 5%, a pressão sobre a tecnologia mantém-se."},
 			Items: []DocNarrativeItem{
-				{Category: "Ações", Headline: "A Nvidia cai 13,65%", Summary: "A maior queda diária em dois anos.", Why: "pesa nos índices", Kind: "story", Tickers: []string{"NVDA"}},
+				{Category: "Ações", Headline: "A Nvidia cai 13,65%", Summary: "A maior queda diária em dois anos.", Why: "pesa nos índices", Kind: "story", Tickers: []string{"NVDA"}, SourceHost: "reuters.com"},
 				{Headline: "Sem categoria", Summary: "Texto.", Kind: "story"},
 			},
 		}
 		d.Catalysts = []DocCatalyst{
-			{Time: "14:15 CET", Title: "Decisão de taxas do BCE"},
-			{Title: "Resultados de WMT", Note: "Antes da abertura"},
+			{Time: "09:30 Pequim", Title: "IPC da China", Date: "seg., 23 nov."},
+			{Time: "14:15 CET", Title: "Decisão de taxas do BCE", Date: "seg., 23 nov."},
+			{Title: "Resultados de WMT", Note: "Antes da abertura", Date: "seg., 23 nov."},
 		}
 		return d
 	}
@@ -76,14 +77,15 @@ func narrativeDoc(lang string) Doc {
 		Read:   "The tech selloff dragged the indices, and higher yields weighed on valuations.",
 		Watch:  []string{"If the 10-year yield holds above 5%, the pressure on technology persists."},
 		Items: []DocNarrativeItem{
-			{Category: "Equities", Headline: "Nvidia falls 13.65%", Summary: "Its steepest one-day drop in two years.", Why: "it weighs on the indices", Kind: "story", Tickers: []string{"NVDA"}},
+			{Category: "Equities", Headline: "Nvidia falls 13.65%", Summary: "Its steepest one-day drop in two years.", Why: "it weighs on the indices", Kind: "story", Tickers: []string{"NVDA"}, SourceHost: "reuters.com"},
 			{Headline: "No category", Summary: "Text.", Kind: "story"},
 		},
 	}
 	d.Catalysts = []DocCatalyst{
-		{Time: "14:15 CET", Title: "ECB rate decision"},
-		{Title: "WMT earnings", Note: "Before the open"},
-		{Title: "Bank of Japan rate decision", Note: "Time not fixed"},
+		{Time: "09:30 Beijing", Title: "China CPI", Date: "Mon 23 Nov"},
+		{Time: "14:15 CET", Title: "ECB rate decision", Date: "Mon 23 Nov"},
+		{Title: "WMT earnings", Note: "Before the open", Date: "Mon 23 Nov"},
+		{Title: "Bank of Japan rate decision", Note: "Time not fixed", Date: "Mon 23 Nov"},
 	}
 	return d
 }
@@ -95,11 +97,17 @@ func TestReportNarrativeLabels(t *testing.T) {
 	// spaces.
 	for lang, want := range map[string]want{
 		"en": {
-			[]string{"Why it matters: it weighs on the indices", "ECB rate decision", "14:15 CET", "Before the open", "Time not fixed", "Nvidia falls 13.65%"},
+			[]string{
+				"Why it matters: it weighs on the indices", "ECB rate decision", "14:15 CET", "Before the open", "Time not fixed", "Nvidia falls 13.65%",
+				"Source: reuters.com", "Mon 23 Nov", "09:30 Beijing",
+			},
 			[]string{"Analysis · AI-generated", "Norviq read", "What to watch", "Catalysts", "Equities"},
 		},
 		"pt-PT": {
-			[]string{"Porque importa: pesa nos índices", "Decisão de taxas do BCE", "14:15 CET", "Antes da abertura", "A Nvidia cai 13,65%"},
+			[]string{
+				"Porque importa: pesa nos índices", "Decisão de taxas do BCE", "14:15 CET", "Antes da abertura", "A Nvidia cai 13,65%",
+				"Fonte: reuters.com", "seg., 23 nov.", "09:30 Pequim",
+			},
 			[]string{"Análise · gerada por IA", "Leitura Norviq", "A acompanhar", "Agenda", "Ações"},
 		},
 	} {
@@ -199,5 +207,73 @@ func TestReportNarrativeLongRead(t *testing.T) {
 	}
 	if !shownContains(textStrings(textOps(rec.RecordingSurface)), "rd rd") {
 		t.Error("the read was not drawn")
+	}
+}
+
+// The catalysts' date heads the table when every row shares it; rows of
+// different dates each carry their own instead.
+func TestReportCatalystsDate(t *testing.T) {
+	d := narrativeDoc("en")
+	rec, _ := recordReport(d)
+	shown := textStrings(textOps(rec))
+	n := 0
+	for _, s := range shown {
+		n += strings.Count(s, "Mon 23 Nov")
+	}
+	if n != 1 {
+		t.Errorf("the shared date is drawn %d times, want once in the heading", n)
+	}
+	d.Catalysts[1].Date = "Tue 24 Nov"
+	rec, _ = recordReport(d)
+	shown = textStrings(textOps(rec))
+	for _, w := range []string{"Mon 23 Nov · China CPI", "Tue 24 Nov · ECB rate decision", "Mon 23 Nov · WMT earnings"} {
+		if !shownContains(shown, w) {
+			t.Errorf("mixed dates: report does not show %q", w)
+		}
+	}
+}
+
+// "Why it matters" is analysis: the developments heading carries the
+// analysis label even when there is no regime, read or watch to carry it.
+func TestReportNarrativeWhyCarriesAnalysisLabel(t *testing.T) {
+	for lang, label := range map[string]string{"en": "Analysis · AI-generated", "pt-PT": "Análise · gerada por IA"} {
+		t.Run(lang, func(t *testing.T) {
+			d := narrativeDoc(lang)
+			d.Narrative.Regime, d.Narrative.Read, d.Narrative.Watch = "", "", nil
+			rec, _ := recordReport(d)
+			if !shownContains(textStrings(textOps(rec)), label) {
+				t.Errorf("no %q on a narrative whose only analysis is a why", label)
+			}
+			d.Narrative.Items[0].Why = ""
+			rec, _ = recordReport(d)
+			if shownContains(textStrings(textOps(rec)), label) {
+				t.Errorf("%q without any analysis", label)
+			}
+		})
+	}
+}
+
+// A pt-PT regime at its 200-character limit fits without an ellipsis.
+func TestReportRegimeFitsPtLimit(t *testing.T) {
+	d := narrativeDoc("pt-PT")
+	d.Narrative.Regime = "Aversão ao risco generalizada, com a tecnologia a liderar as perdas, os juros a subir em toda a curva, o dólar mais forte e o petróleo a recuar perante receios de procura mais fraca."
+	for len([]rune(d.Narrative.Regime)) < 200 {
+		d.Narrative.Regime = strings.TrimSuffix(d.Narrative.Regime, ".") + " já."
+	}
+	d.Narrative.Regime = string([]rune(d.Narrative.Regime)[:199]) + "."
+	if n := len([]rune(d.Narrative.Regime)); n != 200 {
+		t.Fatalf("premise: regime is %d characters", n)
+	}
+	rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+	DrawReport(rec, d)
+	var regime []string
+	for _, op := range textOps(rec.RecordingSurface) {
+		if op.Size == regimeSize && op.Font == SerifSemiBold {
+			regime = append(regime, op.Text)
+		}
+	}
+	got := strings.Join(regime, " ")
+	if strings.Contains(got, "…") || got != d.Narrative.Regime {
+		t.Fatalf("regime drawn as %q (%d lines)", got, len(regime))
 	}
 }

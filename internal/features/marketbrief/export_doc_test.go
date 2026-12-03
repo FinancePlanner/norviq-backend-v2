@@ -1133,7 +1133,7 @@ func narrativeBrief(lang string) Response {
 		Read:   strPtr("The tech selloff dragged the indices."),
 		Watch:  []string{"Yields above 5%."},
 		Items: []NarrativeItem{
-			{Kind: KindStory, Category: "rates_macro", Headline: "Yields eased", Summary: "The 10-year fell.", WhyItMatters: &why, Tickers: []string{"TNX"}},
+			{Kind: KindStory, Category: "rates_macro", Headline: "Yields eased", Summary: "The 10-year fell.", WhyItMatters: &why, Tickers: []string{"TNX"}, SourceURL: strPtr("https://www.reuters.com/markets/x")},
 			{Kind: KindStory, Category: "bogus", Headline: "Oil rose", Summary: "Brent up.", Tickers: []string{}},
 			{Kind: KindEarnings, Headline: "Walmart", Summary: "Reports early.", Tickers: []string{"WMT"}},
 		},
@@ -1152,7 +1152,7 @@ func TestDocNarrativeMapped(t *testing.T) {
 	want := &export.DocNarrative{
 		Regime: "Risk-off.", Read: "The tech selloff dragged the indices.", Watch: []string{"Yields above 5%."},
 		Items: []export.DocNarrativeItem{
-			{Category: "Rates & macro", Headline: "Yields eased", Summary: "The 10-year fell.", Why: "It weighs on the indices.", Kind: KindStory, Tickers: []string{"TNX"}},
+			{Category: "Rates & macro", Headline: "Yields eased", Summary: "The 10-year fell.", Why: "It weighs on the indices.", Kind: KindStory, Tickers: []string{"TNX"}, SourceHost: "reuters.com"},
 			{Headline: "Oil rose", Summary: "Brent up.", Kind: KindStory, Tickers: []string{}},
 		},
 	}
@@ -1163,9 +1163,9 @@ func TestDocNarrativeMapped(t *testing.T) {
 		t.Fatalf("a narrative brief still has a lead and stories: %+v %+v", d.Lead, d.Stories)
 	}
 	wantCat := []export.DocCatalyst{
-		{Time: "14:15 CET", Title: "ECB rate decision"},
-		{Title: "WMT earnings", Note: "Before the open"},
-		{Title: "Bank of Japan rate decision", Note: "Time not fixed"},
+		{Time: "14:15 CET", Title: "ECB rate decision", Date: "Thu 10 Dec"},
+		{Title: "WMT earnings", Note: "Before the open", Date: "Thu 10 Dec"},
+		{Title: "Bank of Japan rate decision", Note: "Time not fixed", Date: "Thu 10 Dec"},
 	}
 	if !reflect.DeepEqual(d.Catalysts, wantCat) {
 		t.Fatalf("catalysts %+v, want %+v", d.Catalysts, wantCat)
@@ -1175,8 +1175,43 @@ func TestDocNarrativeMapped(t *testing.T) {
 	if pt.Narrative.Items[0].Category != "Taxas e macro" || pt.Narrative.Items[0].Why != "Pesa nos índices." {
 		t.Fatalf("pt-PT item %+v", pt.Narrative.Items[0])
 	}
-	if pt.Catalysts[0] != (export.DocCatalyst{Time: "14:15 CET", Title: "Decisão de taxas do BCE"}) || pt.Catalysts[1].Note != "Antes da abertura" || pt.Catalysts[2].Note != "Hora por confirmar" {
+	if pt.Catalysts[0] != (export.DocCatalyst{Time: "14:15 CET", Title: "Decisão de taxas do BCE", Date: "qui., 10 dez."}) || pt.Catalysts[1].Note != "Antes da abertura" || pt.Catalysts[2].Note != "Hora por confirmar" {
 		t.Fatalf("pt-PT catalysts %+v", pt.Catalysts)
+	}
+}
+
+// The Close lists the next weekday's releases: its catalysts carry that
+// date, localized, and China's release says Beijing, not the CST that reads
+// as US Central.
+func TestDocCatalystsCloseDateAndChinaZone(t *testing.T) {
+	r := narrativeBrief(LanguageEn)
+	next := nextWeekday(*r.TradingDate) // Friday 2026-11-20 -> Monday 2026-11-23
+	e := docEdition()
+	e.Catalysts = []EditionCatalyst{
+		{Key: "china_cpi", Date: next, Time: "09:30", Timezone: "Asia/Shanghai", Source: catalystSourceCalendar},
+		{Key: "ecb", Date: next, Time: "14:15", Timezone: "Europe/Berlin", Source: catalystSourceCalendar},
+	}
+	for lang, want := range map[string][]export.DocCatalyst{
+		LanguageEn: {
+			{Time: "09:30 Beijing", Title: "China CPI", Date: "Mon 23 Nov"},
+			{Time: "14:15 CET", Title: "ECB rate decision", Date: "Mon 23 Nov"},
+		},
+		LanguagePtPT: {
+			{Time: "09:30 Pequim", Title: "IPC da China", Date: "seg., 23 nov."},
+			{Time: "14:15 CET", Title: "Decisão de taxas do BCE", Date: "seg., 23 nov."},
+		},
+	} {
+		d := BuildDoc(narrativeBrief(lang), e, "https://x")
+		if !reflect.DeepEqual(d.Catalysts, want) {
+			t.Errorf("%s: catalysts %+v, want %+v", lang, d.Catalysts, want)
+		}
+	}
+	for date, want := range map[string][2]string{
+		"2026-11-22": {"Sun 22 Nov", "dom., 22 nov."}, "2026-05-02": {"Sat 2 May", "sáb., 2 mai."}, "bad": {"", ""},
+	} {
+		if en, pt := shortDate(date, LanguageEn), shortDate(date, LanguagePtPT); en != want[0] || pt != want[1] {
+			t.Errorf("shortDate(%q) = %q, %q; want %q", date, en, pt, want)
+		}
 	}
 }
 

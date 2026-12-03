@@ -974,7 +974,7 @@ func publishedAt(d Doc) time.Time {
 // analysis label that marks it as written by a model.
 func (r *report) regimeBlock(text string) reportBlock {
 	label := strings.ToUpper(r.str.analysisLabel)
-	lines := Wrap(r.s, SerifSemiBold, regimeSize, r.right-r.left, text, 2)
+	lines := Wrap(r.s, SerifSemiBold, regimeSize, r.right-r.left, text, 3)
 	labelH := labelSize*capHeight + 6
 	return reportBlock{
 		h: labelH + textBox(regimeSize, regimeLead, len(lines)), gap: 12,
@@ -1020,7 +1020,15 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 		if strings.HasSuffix(d.EditionID, "-O") {
 			title = str.developmentsOpen
 		}
-		listed(title, r.heading(title, "", open()))
+		// "Why it matters" is analysis: the heading carries its label.
+		note := ""
+		for i := range n.Items {
+			if n.Items[i].Why != "" {
+				note = str.analysisLabel
+				break
+			}
+		}
+		listed(title, r.heading(title, note, open()))
 		for i := range n.Items {
 			bs = append(bs, r.narrativeItemBlock(&n.Items[i], i == 0))
 		}
@@ -1032,16 +1040,30 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 		}
 	}
 	if len(d.Catalysts) > 0 {
-		bs = append(bs, r.heading(str.catalysts, "", open()))
+		date, shared := sharedCatalystDate(d.Catalysts)
+		bs = append(bs, r.heading(str.catalysts, date, open()))
 		for i := range d.Catalysts {
-			bs = append(bs, r.catalystBlock(&d.Catalysts[i], i == 0))
+			bs = append(bs, r.catalystBlock(&d.Catalysts[i], i == 0, !shared))
 		}
 	}
 	return bs
 }
 
+// sharedCatalystDate is the one date every catalyst carries, for the
+// table's heading; shared is false when the rows' dates differ, and each
+// row then shows its own.
+func sharedCatalystDate(cs []DocCatalyst) (date string, shared bool) {
+	for i, c := range cs {
+		if i > 0 && c.Date != date {
+			return "", false
+		}
+		date = c.Date
+	}
+	return date, true
+}
+
 // narrativeItemBlock is one themed item: a category kicker, a bold headline,
-// the summary, the "Why it matters" line and the tickers.
+// the summary, the "Why it matters" line, and the tickers and source.
 func (r *report) narrativeItemBlock(it *DocNarrativeItem, first bool) reportBlock {
 	width := r.right - r.left
 	kicker := strings.ToUpper(it.Category)
@@ -1052,6 +1074,11 @@ func (r *report) narrativeItemBlock(it *DocNarrativeItem, first bool) reportBloc
 		why = Wrap(r.s, SansRegular, whySize, width, r.str.why+": "+it.Why, 4)
 	}
 	tickers := strings.Join(it.Tickers, " · ")
+	source := ""
+	if it.SourceHost != "" {
+		source = r.str.source + ": " + it.SourceHost
+	}
+	meta := tickers != "" || source != ""
 
 	kickerH := 0.0
 	if kicker != "" {
@@ -1065,7 +1092,7 @@ func (r *report) narrativeItemBlock(it *DocNarrativeItem, first bool) reportBloc
 	if len(why) > 0 {
 		h += 6 + whyH
 	}
-	if tickers != "" {
+	if meta {
 		h += 8 + storyMeta*capHeight + storyMeta*descent
 	}
 	return reportBlock{
@@ -1091,8 +1118,13 @@ func (r *report) narrativeItemBlock(it *DocNarrativeItem, first bool) reportBloc
 				r.drawLines(r.left, y, SansRegular, whySize, whyLead, Light.Muted, why)
 				y += whyH
 			}
+			// The meta line is storyBlock's: tickers, then "Source: host".
+			mb, mx := y+8+storyMeta*capHeight, r.left
 			if tickers != "" {
-				trackedText(s, r.left, y+8+storyMeta*capHeight, SansSemiBold, storyMeta, Light.Text, tickers, AlignLeft)
+				mx += trackedText(s, mx, mb, SansSemiBold, storyMeta, Light.Text, tickers, AlignLeft) + 10
+			}
+			if source != "" {
+				s.Text(mx, mb, SansRegular, storyMeta, Light.Muted, source, AlignLeft)
 			}
 		},
 	}
@@ -1117,15 +1149,19 @@ func (r *report) watchBlock(text string, first bool) reportBlock {
 }
 
 // catalystBlock is one row of the catalysts table: the release time in its
-// own zone, its title, and the note (an earnings session, or "time not
-// fixed") set right.
-func (r *report) catalystBlock(c *DocCatalyst, first bool) reportBlock {
+// own zone, its title (after its date when dated: the rows' dates differ),
+// and the note (an earnings session, or "time not fixed") set right.
+func (r *report) catalystBlock(c *DocCatalyst, first, dated bool) reportBlock {
 	noteW := 0.0
 	if c.Note != "" {
 		noteW = r.s.Measure(SansRegular, crossSize, c.Note) + 12
 	}
 	x := r.left + catalystTimeW
-	title := fitLine(r.s, crossSize, r.right-noteW-x, c.Title)
+	title := c.Title
+	if dated && c.Date != "" {
+		title = c.Date + " · " + title
+	}
+	title = fitLine(r.s, crossSize, r.right-noteW-x, title)
 	return reportBlock{
 		h: crossRowH,
 		draw: func(s Surface, top float64, _ bool) {

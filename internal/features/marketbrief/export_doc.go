@@ -147,24 +147,39 @@ func docNarrative(n *Narrative, lang string) *export.DocNarrative {
 			Why:      drawable(derefString(it.WhyItMatters)),
 			Kind:     it.Kind,
 			Tickers:  tickers,
+			// The same host the legacy stories show.
+			SourceHost: sourceHost(it.SourceURL),
 		})
 	}
 	return out
 }
 
+// zoneNames replace a zone abbreviation that would mislead: China's "CST"
+// is also US Central's.
+var zoneNames = map[string][2]string{"Asia/Shanghai": {"Beijing", "Pequim"}}
+
 // docCatalysts formats the edition's catalysts for the report. A timed
-// release shows its own zone's clock and abbreviation ("14:15 CET"); an
-// earnings row shows its session, and any other untimed release says so.
+// release shows its own zone's clock and abbreviation ("14:15 CET"), or the
+// city for a zone in zoneNames ("09:30 Beijing"); an earnings row shows its
+// session, and any other untimed release says so. Each row carries its
+// short date.
 func docCatalysts(cs []EditionCatalyst, lang string) []export.DocCatalyst {
 	var out []export.DocCatalyst
 	for _, c := range cs {
-		row := export.DocCatalyst{Title: drawable(catalystTitle(c.Key, c.Symbol, lang))}
+		row := export.DocCatalyst{Title: drawable(catalystTitle(c.Key, c.Symbol, lang)), Date: shortDate(c.Date, lang)}
 		switch {
 		case c.Time != "":
 			row.Time = c.Time
 			if loc, err := time.LoadLocation(c.Timezone); err == nil {
 				if when, err := time.ParseInLocation("2006-01-02 15:04", c.Date+" "+c.Time, loc); err == nil {
 					row.Time = when.Format("15:04 MST")
+					if names, ok := zoneNames[c.Timezone]; ok {
+						city := names[0]
+						if lang == LanguagePtPT {
+							city = names[1]
+						}
+						row.Time = when.Format("15:04") + " " + city
+					}
 				}
 			}
 		case c.Session != "":
@@ -394,6 +409,26 @@ var monthsEN = [12]string{
 var monthsPT = [12]string{
 	"janeiro", "fevereiro", "março", "abril", "maio", "junho",
 	"julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+}
+
+var (
+	weekdaysEN    = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+	weekdaysPT    = [7]string{"dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."}
+	shortMonthsPT = [12]string{"jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."}
+)
+
+// shortDate is "Mon 23 Nov" / "seg., 23 nov.", from tables like
+// formatLongDate; "" for an unreadable date.
+func shortDate(iso, lang string) string {
+	t, err := time.Parse("2006-01-02", iso)
+	if err != nil {
+		return ""
+	}
+	day := strconv.Itoa(t.Day())
+	if lang == LanguagePtPT {
+		return weekdaysPT[t.Weekday()] + ", " + day + " " + shortMonthsPT[t.Month()-1]
+	}
+	return weekdaysEN[t.Weekday()] + " " + day + " " + monthsEN[t.Month()-1][:3]
 }
 
 // formatLongDate is "20 November 2026" / "20 de novembro de 2026", from

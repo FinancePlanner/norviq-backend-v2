@@ -70,17 +70,22 @@ type DocNarrative struct {
 }
 
 // DocNarrativeItem is one themed item. Category is the localized kicker, ""
-// when the item has none; Why is "" when the model gave no reason.
+// when the item has none; Why is "" when the model gave no reason;
+// SourceHost is the cited page's host without "www.", "" when there is none.
 type DocNarrativeItem struct {
 	Category, Headline, Summary, Why string
 	Kind                             string
 	Tickers                          []string
+	SourceHost                       string
 }
 
 // DocCatalyst is one row of the catalysts table. Time is "14:15 CET" in the
-// release's own zone, or "" when it fixes none; Note is the earnings session
-// ("Before the open") or the untimed copy, and "" for a timed release.
-type DocCatalyst struct{ Time, Title, Note string }
+// release's own zone ("09:30 Beijing" for China, whose CST would read as US
+// Central), or "" when it fixes none; Note is the earnings session ("Before
+// the open") or the untimed copy, and "" for a timed release. Date is the
+// localized short date ("Mon 23 Nov", "seg., 23 nov."): the table's heading
+// shows it when every row shares one, and each row shows its own otherwise.
+type DocCatalyst struct{ Time, Title, Note, Date string }
 
 // CategoryLabel is the localized kicker for a narrative category key
 // ("equities", "rates_macro", "cross_asset" or "policy"); "" for any other.

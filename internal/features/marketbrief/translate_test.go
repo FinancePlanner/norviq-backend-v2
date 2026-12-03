@@ -328,7 +328,10 @@ func TestTranslateExhausted(t *testing.T) {
 	}
 }
 
-func TestTranslateTooFewItemsStopsTheChain(t *testing.T) {
+// Too few items from one rung is that rung's failure: the next rung is
+// tried. Only when every rung fails is the translation exhausted, and it
+// still unwraps to the last tooFewItemsError.
+func TestTranslateTooFewItemsTriesNextRung(t *testing.T) {
 	// Dropping two of four items leaves two, below minItems.
 	tweak := func(m map[string]string) {
 		m["item.0.summary"] = "PT 1"
@@ -337,13 +340,25 @@ func TestTranslateTooFewItemsStopsTheChain(t *testing.T) {
 	r1 := &scriptedRung{replies: []func(string) (string, error){echoPt(t, tweak)}}
 	r2 := &scriptedRung{replies: []func(string) (string, error){echoPt(t, nil)}}
 	rungs := []TranslateRung{{Client: r1, Model: "m1"}, {Client: r2, Model: "m2"}}
-	_, attempts, err := translate(context.Background(), rungs, translateFixture(t), SlotMorning, fixedNow)
+	got, attempts, err := translate(context.Background(), rungs, translateFixture(t), SlotMorning, fixedNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r2.calls) != 1 || len(got.Items) != 4 || len(attempts) != 2 ||
+		attempts[0].Outcome != AttemptFailed || attempts[0].Error != "too_few_items" || attempts[1].Outcome != AttemptOK {
+		t.Fatalf("attempts %+v, rung 2 calls %d, items %d", attempts, len(r2.calls), len(got.Items))
+	}
+
+	r1 = &scriptedRung{replies: []func(string) (string, error){echoPt(t, tweak)}}
+	r2 = &scriptedRung{replies: []func(string) (string, error){echoPt(t, tweak)}}
+	rungs = []TranslateRung{{Client: r1, Model: "m1"}, {Client: r2, Model: "m2"}}
+	_, attempts, err = translate(context.Background(), rungs, translateFixture(t), SlotMorning, fixedNow)
 	var tooFew *tooFewItemsError
 	if !errors.As(err, &tooFew) || tooFew.Language != LanguagePtPT || !errors.Is(err, errTranslationExhausted) {
 		t.Fatalf("err %v", err)
 	}
-	if len(r2.calls) != 0 || len(attempts) != 1 || attempts[0].Outcome != AttemptFailed || attempts[0].Error != "too_few_items" {
-		t.Fatalf("attempts %+v, rung 2 calls %d", attempts, len(r2.calls))
+	if len(attempts) != 2 || attempts[1].Error != "too_few_items" {
+		t.Fatalf("attempts %+v", attempts)
 	}
 }
 

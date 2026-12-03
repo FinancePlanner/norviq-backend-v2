@@ -193,3 +193,30 @@ func TestGenerateEditionCatalysts(t *testing.T) {
 		t.Fatalf("catalysts %+v", brief.Edition)
 	}
 }
+
+// With both web rungs configured, a Claude draft whose translation is
+// exhausted ends the run: the OpenRouter web rung is never called and the
+// fallback is only asked to translate, never to write.
+func TestGenerateTranslationExhaustedSkipsSecondWebRung(t *testing.T) {
+	claude := &scriptedClient{replies: []any{draftJSON(5)}}
+	web := &scriptedClient{replies: []any{draftJSON(5)}}
+	fallback := &scriptedClient{replies: []any{errors.New("bad gateway"), draftJSON(5)}}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, web, fallback)
+	g.ClaudeWebClient, g.ClaudeWebModel = claude, "claude-haiku-5-5+web_search"
+	g.TranslateClients = []TranslateRung{{Client: &scriptedClient{replies: []any{errors.New("down")}}, Model: "test-translate"}}
+	_, err := g.Generate(context.Background(), testDue)
+	if !errors.Is(err, errTranslationExhausted) {
+		t.Fatalf("err %v", err)
+	}
+	if len(claude.calls) != 1 || len(web.calls) != 0 {
+		t.Fatalf("claude calls %d, OpenRouter web calls %d", len(claude.calls), len(web.calls))
+	}
+	for _, call := range fallback.calls {
+		if call[0].ContentString() != translatePrompt {
+			t.Fatalf("fallback was asked to write: %q", call[0].ContentString()[:60])
+		}
+	}
+	if len(fallback.calls) != 1 {
+		t.Fatalf("fallback calls %d", len(fallback.calls))
+	}
+}

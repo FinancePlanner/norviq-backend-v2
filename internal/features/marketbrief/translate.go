@@ -136,6 +136,9 @@ func translate(ctx context.Context, rungs []TranslateRung, en validatedDraft, sl
 		return translated{}, nil, err
 	}
 	var attempts []ProvenanceAttempt
+	// lastTooFew is the latest rung's tooFewItemsError: a rung that kept too
+	// few items is that rung's failure, and the next rung may keep more.
+	var lastTooFew *tooFewItemsError
 	for _, rung := range rungs {
 		began := now()
 		attempt := ProvenanceAttempt{Model: rung.Model, Stage: StageTranslate}
@@ -156,16 +159,18 @@ func translate(ctx context.Context, rungs []TranslateRung, en validatedDraft, sl
 		out, err := applyTranslation(en, slot, reply)
 		finish(err)
 		if err != nil {
-			// Too few items is a property of the draft, not of the rung, so
-			// no other rung is tried. It is exhausted, and stays a
-			// tooFewItemsError for errors.As.
 			var tooFew *tooFewItemsError
 			if errors.As(err, &tooFew) {
-				err = fmt.Errorf("%w: %w", errTranslationExhausted, err)
+				lastTooFew = tooFew
 			}
-			return translated{}, attempts, err
+			continue
 		}
 		return out, attempts, nil
+	}
+	// Exhausted. When some rung got as far as too few items, the error
+	// stays that tooFewItemsError for errors.As; otherwise it counts rungs.
+	if lastTooFew != nil {
+		return translated{}, attempts, fmt.Errorf("%w: %w", errTranslationExhausted, lastTooFew)
 	}
 	return translated{}, attempts, fmt.Errorf("%w: %d rungs tried", errTranslationExhausted, len(attempts))
 }

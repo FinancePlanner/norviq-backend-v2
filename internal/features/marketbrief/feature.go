@@ -5,6 +5,7 @@ package marketbrief
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"norviq-api/internal/features/market"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
+	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/newsprovider"
 	"norviq-api/internal/platform/push"
 	"norviq-api/internal/platform/swiftjson"
@@ -251,6 +253,24 @@ func (h *handlers) updateNotificationPreferences(c *echo.Context) error {
 	return httpx.OK(c, prefs)
 }
 
+// moversSource is the movers wiring: nil (no block, no missing key) when the
+// kill switch is off, the service cannot be loaded, or it has no FMP key. The
+// service is loaded only when the feature is on. It never returns a typed nil.
+func moversSource(enabled bool, load func() (*marketdata.Service, error), logger *slog.Logger) MoversSource {
+	if !enabled {
+		return nil
+	}
+	svc, err := load()
+	if err != nil {
+		logger.Warn("market_brief_movers_unwired", "error", err.Error())
+		return nil
+	}
+	if svc == nil || svc.FMP == nil {
+		return nil
+	}
+	return svc
+}
+
 // NewLiveGenerator is MarketBriefGenerator.live: Yahoo quotes, the shared
 // news chain, the Finnhub earnings calendar, Claude with Anthropic's web
 // search while the Haiku trial is on, a web-search client on the configured
@@ -288,13 +308,7 @@ func NewLiveGenerator(d *server.Deps, s Settings) (*LLMGenerator, error) {
 		Now:      time.Now,
 		Logger:   d.Logger,
 	}
-	if s.IsMoversEnabled() {
-		if svc, err := market.SharedService(d); err != nil {
-			d.Logger.Warn("market_brief_movers_unwired", "error", err.Error())
-		} else if svc.FMP != nil {
-			g.Movers = svc
-		}
-	}
+	g.Movers = moversSource(s.IsMoversEnabled(), func() (*marketdata.Service, error) { return market.SharedService(d) }, d.Logger)
 	// A nil *AnthropicClient inside ai.ChatClient would be a non-nil
 	// interface, so it is checked before it becomes a rung.
 	if c := ai.ClaudeClient(p.Config, ai.ClientRequest{

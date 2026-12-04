@@ -111,6 +111,7 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 		doc.Narrative = docNarrative(r.Narrative, lang)
 		if e != nil {
 			doc.Catalysts = docCatalysts(e.Catalysts, lang)
+			doc.Movers = docMovers(e, r.Narrative, r.Items, lang)
 		}
 	} else if len(narrative) > 0 {
 		lead := narrative[0]
@@ -194,6 +195,7 @@ func docCatalysts(cs []EditionCatalyst, lang string) []export.DocCatalyst {
 
 type docStrings struct {
 	theOpen, theClose, rates, commodities, asia, intradayChart, quote string
+	movers                                                            string
 	currencies, volatility, crypto                                    string
 	spread, bitcoinNote                                               string
 	marketData, published, lisbon                                     string
@@ -305,6 +307,7 @@ func docStringsFor(lang string) docStrings {
 			currencies: "Câmbio", volatility: "Volatilidade", crypto: "Cripto",
 			spread: "Spread 5s10s dos EUA", bitcoinNote: "A variação da Bitcoin é desde as 00:00 UTC.",
 			intradayChart: "gráfico intradiário", quote: "cotação",
+			movers:     "Maiores variações (grandes empresas)",
 			marketData: "Dados de mercado", published: "Publicado", lisbon: "Lisboa",
 			closed: "encerrado (feriado)", shortened: "sessão reduzida", closesAt: "fecha às %s",
 			markets: docMarketsPT, names: docNamesPT,
@@ -319,6 +322,7 @@ func docStringsFor(lang string) docStrings {
 		currencies: "Currencies", volatility: "Volatility", crypto: "Crypto",
 		spread: "US 5s10s spread", bitcoinNote: "Bitcoin's move is from 00:00 UTC.",
 		intradayChart: "intraday chart", quote: "quote",
+		movers:     "Large-cap movers",
 		marketData: "Market data", published: "Published", lisbon: "Lisbon",
 		closed: "closed", holidayName: true, shortened: "shortened session", closesAt: "closes %s",
 		markets: docMarketsEN, names: docNamesEN,
@@ -825,7 +829,16 @@ func docMissing(e *Edition, str docStrings) []string {
 		if e.Quality.MissingReasons[m] == ReasonHoliday {
 			continue
 		}
-		kind, symbol, _ := strings.Cut(m, ":")
+		kind, symbol, found := strings.Cut(m, ":")
+		if !found {
+			// A bare key names a whole section, not a symbol.
+			if m == MissingMovers {
+				out = append(out, drawable(str.movers))
+			} else {
+				out = append(out, drawable(m))
+			}
+			continue
+		}
 		name := docMissingName(symbol, str)
 		if kind == "series" {
 			out = append(out, drawable(name+" — "+str.intradayChart))
@@ -952,27 +965,57 @@ func docSources(items []Item) []string {
 	return out
 }
 
+// docMovers maps the edition's movers. A mover's catalyst is the headline of
+// the narrative item it indexes (the same index in every language), and its
+// SourceNo that item's source's position in the doc's own SourceList; an
+// index out of range, or an item with no headline, leaves it unconfirmed.
+// Nil when there are no rows.
+func docMovers(e *Edition, n *Narrative, items []Item, lang string) *export.DocMovers {
+	if e.Movers == nil || len(e.Movers.Gainers)+len(e.Movers.Losers) == 0 {
+		return nil
+	}
+	pos := map[string]int{}
+	for i, s := range citedSources(e, items) {
+		if key, ok := canonicalSourceURL(s.URL); ok {
+			if _, dup := pos[key]; !dup {
+				pos[key] = i + 1
+			}
+		}
+	}
+	row := func(m EditionMover) export.DocMover {
+		out := export.DocMover{
+			Symbol: drawable(m.Symbol), Name: drawable(m.Name),
+			Price:  formatNumber(m.Price, 2, lang),
+			Change: formatSignedPercent(m.ChangePct, lang),
+		}
+		if m.CatalystItem != nil && n != nil && *m.CatalystItem >= 0 && *m.CatalystItem < len(n.Items) {
+			it := n.Items[*m.CatalystItem]
+			out.Catalyst = drawable(it.Headline)
+			if out.Catalyst != "" && it.SourceURL != nil {
+				if key, ok := canonicalSourceURL(*it.SourceURL); ok {
+					out.SourceNo = pos[key]
+				}
+			}
+		}
+		return out
+	}
+	out := &export.DocMovers{}
+	for _, m := range e.Movers.Gainers {
+		out.Gainers = append(out.Gainers, row(m))
+	}
+	for _, m := range e.Movers.Losers {
+		out.Losers = append(out.Losers, row(m))
+	}
+	return out
+}
+
 const sourceTitleRunes = 140
 
 // docSourceList is the edition's sources this language's items cite, in
 // edition order, drawable and capped; nil when there are none, so the host
 // line stays as it was.
 func docSourceList(e *Edition, items []Item, lang string) []export.DocSource {
-	cited := map[string]bool{}
-	for _, it := range items {
-		if it.SourceURL == nil {
-			continue
-		}
-		if key, ok := canonicalSourceURL(*it.SourceURL); ok {
-			cited[key] = true
-		}
-	}
-	var mine []EditionSource
-	for _, s := range e.Sources {
-		if key, ok := canonicalSourceURL(s.URL); ok && cited[key] {
-			mine = append(mine, s)
-		}
-	}
+	mine := citedSources(e, items)
 	if len(mine) == 0 {
 		return nil
 	}
@@ -996,6 +1039,26 @@ func docSourceList(e *Edition, items []Item, lang string) []export.DocSource {
 		out = append(out, d)
 	}
 	return out
+}
+
+// citedSources are the edition's sources the items cite, in edition order.
+func citedSources(e *Edition, items []Item) []EditionSource {
+	cited := map[string]bool{}
+	for _, it := range items {
+		if it.SourceURL == nil {
+			continue
+		}
+		if key, ok := canonicalSourceURL(*it.SourceURL); ok {
+			cited[key] = true
+		}
+	}
+	var mine []EditionSource
+	for _, s := range e.Sources {
+		if key, ok := canonicalSourceURL(s.URL); ok && cited[key] {
+			mine = append(mine, s)
+		}
+	}
+	return mine
 }
 
 // sourceDate is the long date of a timestamp in the edition timezone, or ""

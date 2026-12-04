@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1033,6 +1034,7 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 			bs = append(bs, r.narrativeItemBlock(&n.Items[i], i == 0))
 		}
 	}
+	bs = append(bs, r.moversBlocks(open)...)
 	if len(n.Watch) > 0 {
 		bs = append(bs, r.heading(str.watch, str.analysisLabel, open()))
 		for i, w := range n.Watch {
@@ -1176,6 +1178,77 @@ func (r *report) catalystBlock(c *DocCatalyst, first, dated bool) reportBlock {
 			if c.Note != "" {
 				s.Text(r.right, base, SansRegular, crossSize, Light.Muted, c.Note, AlignRight)
 			}
+		},
+	}
+}
+
+// moversBlocks is the movers section: a heading, then Gainers and Losers
+// sub-labels with one row each. An empty side is skipped; nil Movers draws
+// nothing.
+func (r *report) moversBlocks(open func() bool) []reportBlock {
+	m := r.d.Movers
+	if m == nil || len(m.Gainers)+len(m.Losers) == 0 {
+		return nil
+	}
+	bs := []reportBlock{r.heading(r.str.movers, "", open())}
+	for _, side := range []struct {
+		label string
+		rows  []DocMover
+	}{{r.str.gainers, m.Gainers}, {r.str.losers, m.Losers}} {
+		if len(side.rows) == 0 {
+			continue
+		}
+		bs = append(bs, r.moverLabel(side.label))
+		for i := range side.rows {
+			bs = append(bs, r.moverBlock(&side.rows[i], i == 0))
+		}
+	}
+	return bs
+}
+
+func (r *report) moverLabel(label string) reportBlock {
+	h := labelSize*capHeight + 9
+	return reportBlock{
+		h: h, keepNext: true,
+		draw: func(s Surface, top float64, _ bool) {
+			trackedText(s, r.left, top+labelSize*capHeight, SansSemiBold, labelSize, Light.Gold, strings.ToUpper(label), AlignLeft)
+		},
+	}
+}
+
+// Movers table columns: x offsets from the content's left edge, and the
+// right edge of the change column.
+const (
+	moverNameX   = 62.0
+	moverPriceR  = 262.0
+	moverChangeR = 322.0
+	moverCatX    = 340.0
+)
+
+// moverBlock is one row: symbol, name, price, % change and the catalyst's
+// headline with its source number, or the muted "catalyst unconfirmed".
+func (r *report) moverBlock(m *DocMover, first bool) reportBlock {
+	name := fitLine(r.s, crossSize, moverPriceR-moverNameX-48, m.Name)
+	catalyst, ink := r.str.catalystUnconfirmed, Light.Muted
+	if m.Catalyst != "" {
+		catalyst, ink = m.Catalyst, Light.Text
+		if m.SourceNo > 0 {
+			catalyst += " [" + strconv.Itoa(m.SourceNo) + "]"
+		}
+	}
+	catalyst = fitLine(r.s, crossSize, r.right-r.left-moverCatX, catalyst)
+	return reportBlock{
+		h: crossRowH,
+		draw: func(s Surface, top float64, _ bool) {
+			if !first {
+				s.Line(r.left, top, r.right, top, rHair, paperRule, 0)
+			}
+			base := top + crossRowH/2 + crossSize*capHeight/2
+			s.Text(r.left, base, SansSemiBold, crossSize, Light.Text, m.Symbol, AlignLeft)
+			s.Text(r.left+moverNameX, base, SansRegular, crossSize, Light.Text, name, AlignLeft)
+			s.Text(r.left+moverPriceR, base, SansRegular, crossSize, Light.Text, m.Price, AlignRight)
+			s.Text(r.left+moverChangeR, base, SansSemiBold, crossSize, Light.Text, m.Change, AlignRight)
+			s.Text(r.left+moverCatX, base, SansRegular, crossSize, ink, catalyst, AlignLeft)
 		},
 	}
 }

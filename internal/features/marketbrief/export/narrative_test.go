@@ -277,3 +277,49 @@ func TestReportRegimeFitsPtLimit(t *testing.T) {
 		t.Fatalf("regime drawn as %q (%d lines)", got, len(regime))
 	}
 }
+
+func moversFixture() *DocMovers {
+	return &DocMovers{
+		Gainers: []DocMover{
+			{Symbol: "NVDA", Name: "NVIDIA", Price: "182.40", Change: "+4.12%", Catalyst: "Nvidia jumps on demand", SourceNo: 1},
+			{Symbol: "AMD", Name: "AMD", Price: "99.00", Change: "+3.00%", Catalyst: "Chip rally"},
+		},
+		Losers: []DocMover{{Symbol: "INTC", Name: "Intel", Price: "20.50", Change: "−6.20%"}},
+	}
+}
+
+func TestReportMoversSection(t *testing.T) {
+	// Headings are tracked: uppercase, a glyph at a time, without spaces.
+	type want struct{ plain, tracked []string }
+	for lang, want := range map[string]want{
+		"en":    {[]string{"catalyst unconfirmed", "NVDA", "182.40", "+4.12%", "Nvidia jumps on demand [1]"}, []string{"Large-cap movers", "Gainers", "Losers"}},
+		"pt-PT": {[]string{"catalisador por confirmar", "Nvidia jumps on demand [1]"}, []string{"Maiores variações (grandes empresas)", "Em alta", "Em queda"}},
+	} {
+		d := narrativeDoc(lang)
+		d.Movers = moversFixture()
+		rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+		n := DrawReport(rec, d)
+		if want := ReportPages(d); n != want {
+			t.Errorf("%s: drew %d pages, ReportPages says %d", lang, n, want)
+		}
+		shown := textStrings(textOps(rec.RecordingSurface))
+		for _, w := range want.plain {
+			if !shownContains(shown, w) {
+				t.Errorf("%s: PDF lacks %q", lang, w)
+			}
+		}
+		glyphs := strings.Join(shown, "")
+		for _, w := range want.tracked {
+			if !strings.Contains(glyphs, strings.ReplaceAll(strings.ToUpper(w), " ", "")) {
+				t.Errorf("%s: PDF lacks heading %q", lang, w)
+			}
+		}
+	}
+	// Absent movers draw nothing.
+	d := narrativeDoc("en")
+	rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+	DrawReport(rec, d)
+	if strings.Contains(strings.Join(textStrings(textOps(rec.RecordingSurface)), ""), "LARGE-CAPMOVERS") {
+		t.Error("movers heading drawn without movers")
+	}
+}

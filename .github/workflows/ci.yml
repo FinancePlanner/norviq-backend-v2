@@ -66,9 +66,11 @@ jobs:
       - name: Build
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/norviq-api ./cmd/api
 
-  # The market-brief renderers must emit the same bytes on every GOARCH.
-  # arm64 fuses x*y+z into one multiply-add where amd64 does not, and the
-  # pins are production's (linux/amd64) bytes, so they run here on arm64 too.
+  # The market-brief PDF must be the same bytes on every GOARCH. arm64 fuses
+  # x*y+z into one multiply-add where amd64 does not, and the pins are
+  # production's (linux/amd64) bytes, so they run here on arm64 too. PNG
+  # bytes still differ by GOARCH inside golang.org/x/image/vector: never pin
+  # PNG bytes.
   test-arm64:
     name: Test marketbrief (arm64)
     runs-on: ubuntu-24.04-arm

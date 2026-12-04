@@ -1,10 +1,12 @@
 package export
 
 // The chart fixtures below were computed with math.Pow and math.Sin, whose
-// results differ in the last bit between amd64 and arm64. They are frozen
-// as the exact values linux/amd64 produced (the bytes production renders
-// and the pins record), so every fixture feeds both architectures the same
-// inputs.
+// results differ in the last bit between architectures, and on amd64 even
+// between CPUs (math.Exp takes an FMA path when the CPU has AVX and FMA).
+// They are frozen as exact literals, captured with GOARCH=amd64 (the pins
+// are amd64's bytes), so every fixture feeds every machine the same inputs.
+// The formulas are kept for reference only: rerunning them need not
+// reproduce these values.
 
 // fixtureSparkValues is a 40-point Nasdaq 100 session: a soft open, a
 // mid-morning bounce, then the afternoon selloff into a 25,029.33 close.
@@ -12,8 +14,6 @@ package export
 //
 //	pct := -5.62*math.Pow(f, 1.6) - 0.9*math.Sin(f*math.Pi)*(1-f) + 0.25*math.Sin(float64(i)*1.7)*(1-f)
 //	value := 26519.65 * (1 + pct/100) // f = i/39; the last point is the close
-//
-// on linux/amd64.
 var fixtureSparkValues = []float64{
 	26519.65, 26560.755349343806, 26454.393396067673, 26385.662179865707,
 	26442.235040923577, 26428.530098397227, 26311.949799638347, 26285.909408789117,
@@ -44,8 +44,7 @@ var fixtureSparkTimes = []float64{
 
 // openFuturesPoints is the Nasdaq 100 futures series of openDoc, rising
 // steadily overnight from 23:00 to 08:00 UTC. It was generated as
-// {t0 + f*(t1-t0), 0.6*f + 0.08*math.Sin(float64(i)*0.9)} with f = i/53 on
-// linux/amd64.
+// {t0 + f*(t1-t0), 0.6*f + 0.08*math.Sin(float64(i)*0.9)} with f = i/53.
 var openFuturesPoints = [][2]float64{
 	{1795215600, 0},
 	{1.7952162113207548e+09, 0.0739869074871798},
@@ -107,7 +106,7 @@ var openFuturesPoints = [][2]float64{
 // richReportDoc. Each was generated as
 // {fixtureT0 + f*6.5*3600, end*math.Pow(f, 1.4) + wobble*math.Sin(f*7)*(1-f*0.6)}
 // with f = i/39, the last point set to end; end and wobble were -3.70 and
-// 0.35 (S&P 500), -1.93 and 0.28 (Dow Jones). Captured on linux/amd64.
+// 0.35 (S&P 500), -1.93 and 0.28 (Dow Jones).
 var richSPPoints = [][2]float64{
 	{1795185000, 0},
 	{1795185600, 0.039608990509525294},

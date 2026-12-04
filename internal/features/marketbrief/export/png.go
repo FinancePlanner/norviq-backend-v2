@@ -72,7 +72,7 @@ func (p *PNGSurface) Line(x1, y1, x2, y2, width float64, c color.RGBA, dash floa
 	var polys [][][2]float64
 	for d := 0.0; d < length; d += 2 * dash {
 		end := math.Min(d+dash, length)
-		polys = append(polys, segmentQuad(x1+ux*d, y1+uy*d, x1+ux*end, y1+uy*end, width))
+		polys = append(polys, segmentQuad(x1+float64(ux*d), y1+float64(uy*d), x1+float64(ux*end), y1+float64(uy*end), width))
 	}
 	p.fill(polys, c)
 }
@@ -95,7 +95,7 @@ func (p *PNGSurface) Polyline(pts [][2]float64, width float64, c color.RGBA) {
 func (p *PNGSurface) Text(x, baseline float64, f Font, size float64, c color.RGBA, s string, a Align) {
 	face := p.face(f, size)
 	d := &font.Drawer{Dst: p.img, Src: image.NewUniform(c), Face: face}
-	width := float64(d.MeasureString(s)) / 64
+	width := float64(float64(d.MeasureString(s)) / 64)
 	d.Dot = fixed.Point26_6{X: floatToFixed(alignedX(x, width, a)), Y: floatToFixed(baseline)}
 	d.DrawString(s)
 }
@@ -173,7 +173,7 @@ func signedArea(poly [][2]float64) float64 {
 	var a float64
 	for i, v := range poly {
 		n := poly[(i+1)%len(poly)]
-		a += v[0]*n[1] - n[0]*v[1]
+		a += float64(v[0]*n[1]) - float64(n[0]*v[1])
 	}
 	return a / 2
 }
@@ -185,7 +185,7 @@ func segmentQuad(x1, y1, x2, y2, width float64) [][2]float64 {
 	if l == 0 {
 		return nil
 	}
-	nx, ny := -dy/l*width/2, dx/l*width/2
+	nx, ny := float64(-dy/l*width/2), float64(dx/l*width/2)
 	return [][2]float64{{x1 + nx, y1 + ny}, {x2 + nx, y2 + ny}, {x2 - nx, y2 - ny}, {x1 - nx, y1 - ny}}
 }
 
@@ -194,7 +194,7 @@ func disc(cx, cy, r float64) [][2]float64 {
 	pts := make([][2]float64, n)
 	for i := range pts {
 		a := 2 * math.Pi * float64(i) / n
-		pts[i] = [2]float64{cx + r*math.Cos(a), cy + r*math.Sin(a)}
+		pts[i] = [2]float64{cx + float64(r*math.Cos(a)), cy + float64(r*math.Sin(a))}
 	}
 	return pts
 }

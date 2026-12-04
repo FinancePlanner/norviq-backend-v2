@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -15,18 +16,10 @@ import (
 // fixtureT0 is 2026-11-20 14:30 UTC, the 09:30 New York open.
 const fixtureT0 = 1795185000
 
-// fixtureSpark is a 40-point Nasdaq 100 session: a soft open, a mid-morning
-// bounce, then the afternoon selloff into a 25,029.33 close.
+// fixtureSpark is a 40-point Nasdaq 100 session (fixtureSparkValues) and its
+// timestamps, copied so a test may change them.
 func fixtureSpark() (values []float64, times []float64) {
-	const prev, last, n = 26519.65, 25029.33, 40
-	for i := range n {
-		f := float64(i) / (n - 1)
-		pct := -5.62*math.Pow(f, 1.6) - 0.9*math.Sin(f*math.Pi)*(1-f) + 0.25*math.Sin(float64(i)*1.7)*(1-f)
-		values = append(values, prev*(1+pct/100))
-		times = append(times, fixtureT0+f*6.5*3600)
-	}
-	values[n-1] = last
-	return values, times
+	return slices.Clone(fixtureSparkValues), slices.Clone(fixtureSparkTimes)
 }
 
 // fixtureDoc is the 20 November 2026 close, as BuildDoc would produce it.
@@ -367,12 +360,8 @@ func openDoc() Doc {
 	d.URL = "https://www.norviq.org/brief/2026-11-21/morning"
 	d.Published = "08:15"
 	d.Provenance = "Market data: Yahoo Finance · Published 08:15 Lisbon · MI-2026-11-21-O r1"
-	const t0, t1, n = 1795215600, 1795215600 + 9*3600, 54 // 2026-11-20 23:00 UTC to 2026-11-21 08:00 UTC
-	pts := make([][2]float64, n)
-	for i := range pts {
-		f := float64(i) / (n - 1)
-		pts[i] = [2]float64{t0 + f*(t1-t0), 0.6*f + 0.08*math.Sin(float64(i)*0.9)}
-	}
+	const t0, t1 = 1795215600, 1795215600 + 9*3600 // 2026-11-20 23:00 UTC to 2026-11-21 08:00 UTC
+	pts := slices.Clone(openFuturesPoints)
 	daxSpark := []float64{24803.2, 24760.1, 24712.4, 24690.0, 24655.3}
 	d.Cards = []Card{
 		{Name: "DAX", Meta: "GDAXI · DE", Level: "24,655.30", Change: "−147.90", ChangePct: "−0.60%", Dir: "down", Spark: daxSpark, PrevClose: 24803.2},

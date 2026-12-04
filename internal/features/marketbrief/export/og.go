@@ -58,9 +58,9 @@ func DrawOG(s Surface, d Doc) {
 
 	// The edition label and headline sit as one block, a little above the
 	// middle of the space between the header and the link.
-	blockH := ogLabelSize*capHeight + ogHeadGap + size*xAscent + float64(max(len(head)-1, 0))*lead + size*descent
+	blockH := ogLabelSize*capHeight + ogHeadGap + float64(size*xAscent) + float64(float64(max(len(head)-1, 0))*lead) + float64(size*descent)
 	free := (urlBase - ogURLSize*capHeight) - y - blockH
-	labelBase := math.Round(y + free*opticalCenter + ogLabelSize*capHeight)
+	labelBase := math.Round(y + float64(free*opticalCenter) + ogLabelSize*capHeight)
 
 	edition := strings.ToUpper(d.EditionName)
 	ew := trackedText(s, margin, labelBase, SansSemiBold, ogLabelSize, Dark.Gold, edition, AlignLeft)
@@ -69,9 +69,9 @@ func DrawOG(s Surface, d Doc) {
 		date := fitTracked(s, SansMedium, ogLabelSize, margin+leftW-dx, "·  "+strings.ToUpper(d.DateLong))
 		trackedText(s, dx, labelBase, SansMedium, ogLabelSize, Dark.Muted, date, AlignLeft)
 	}
-	headBase := labelBase + ogHeadGap + size*xAscent
+	headBase := labelBase + ogHeadGap + float64(size*xAscent)
 	for i, line := range head {
-		s.Text(margin, headBase+float64(i)*lead, SerifSemiBold, size, Dark.Text, line, AlignLeft)
+		s.Text(margin, headBase+float64(float64(i)*lead), SerifSemiBold, size, Dark.Text, line, AlignLeft)
 	}
 
 	s.Text(margin, urlBase, SansMedium, ogURLSize, Dark.Gold, fitLine(s, ogURLSize, leftW, displayURL(d.URL)), AlignLeft)
@@ -92,16 +92,16 @@ func drawCardStack(s Surface, cards []Card, x, w float64) {
 		levels[i] = cards[i].Level
 	}
 	levelSize := fitSize(s, SansSemiBold, ogLevelSize, ogLevelMin, w, levels...)
-	cardH := 2*ogCardPad + ogNameSize*capHeight + ogCardInner + levelSize*capHeight + ogCardInner + ogMoveSize*capHeight
-	top := math.Round((ogTop + ogBottom - cardH*float64(len(cards))) / 2)
+	cardH := 2*ogCardPad + ogNameSize*capHeight + ogCardInner + float64(levelSize*capHeight) + ogCardInner + ogMoveSize*capHeight
+	top := math.Round((ogTop + ogBottom - float64(cardH*float64(len(cards)))) / 2)
 	for i := range cards {
 		c := &cards[i]
-		cy := top + float64(i)*cardH
+		cy := top + float64(float64(i)*cardH)
 		if i > 0 {
 			s.Line(x, cy, x+w, cy, hairline, goldHair, 0)
 		}
 		nameBase := cy + ogCardPad + ogNameSize*capHeight
-		levelBase := nameBase + ogCardInner + levelSize*capHeight
+		levelBase := nameBase + ogCardInner + float64(levelSize*capHeight)
 		moveBase := levelBase + ogCardInner + ogMoveSize*capHeight
 		s.Text(x, nameBase, SansMedium, ogNameSize, Dark.Muted, fitLine(s, ogNameSize, w, c.Name), AlignLeft)
 		s.Text(x, levelBase, SansSemiBold, levelSize, Dark.Text, c.Level, AlignLeft)

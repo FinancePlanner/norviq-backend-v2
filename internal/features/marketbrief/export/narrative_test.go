@@ -18,10 +18,9 @@ import (
 // One set of pins holds on amd64 and arm64. Layout arithmetic rounds each
 // product explicitly (see textBox), so arm64's fused multiply-add cannot move
 // a coordinate across fpdf's 2-decimal rounding. These are the bytes
-// production (linux/amd64) emits. The chart points of the rich, full and
-// open fixtures are not bit-identical across architectures (math.Pow and
-// math.Sin differ in the last bit); they do not cross a rounding boundary
-// today.
+// production (linux/amd64) emits. The fixtures' chart points are frozen
+// literals (chart_fixtures_test.go), so both architectures draw from
+// bit-identical inputs.
 var legacyRenderHashes = map[string]string{
 	"en":             "5de526a9425ccf86d9c9ffd1bc6a9ea56d3b06985aafd9b0af5b73765d74eb41",
 	"pt-PT":          "155c856782518df5f6ac88cef9693095beb7c9abc4af306d2c407be31c61b775",

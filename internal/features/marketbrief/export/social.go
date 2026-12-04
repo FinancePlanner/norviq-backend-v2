@@ -76,9 +76,9 @@ func drawPortrait(s Surface, d Doc, l portraitLayout) {
 	// the bottom of the cards, or of the chart's time axis.
 	head, headSize := headlineFit(s, SerifSemiBold, l.headSize, width, d.Headline, l.headLines)
 	headLead := math.Round(l.headLead * headSize / l.headSize)
-	dateH := l.dateSize * capHeight
-	headH := l.headGap + headSize*xAscent + float64(max(len(head)-1, 0))*headLead + headSize*descent
-	cardsH := l.cardPad + l.nameSize*capHeight + l.cardGap + l.levelSize*capHeight + l.cardGap + l.moveSize*capHeight
+	dateH := float64(l.dateSize * capHeight)
+	headH := l.headGap + float64(headSize*xAscent) + float64(float64(max(len(head)-1, 0))*headLead) + float64(headSize*descent)
+	cardsH := l.cardPad + float64(l.nameSize*capHeight) + l.cardGap + float64(l.levelSize*capHeight) + l.cardGap + float64(l.moveSize*capHeight)
 	dekText := d.Dek
 	if dekText == "" && d.Lead != nil {
 		dekText = d.Lead.Text
@@ -91,7 +91,7 @@ func drawPortrait(s Surface, d Doc, l portraitLayout) {
 		if len(dek) == 0 {
 			return 0
 		}
-		return l.dekGap + l.dekSize*xAscent + float64(len(dek)-1)*l.dekLead + l.dekSize*descent
+		return l.dekGap + float64(l.dekSize*xAscent) + float64(float64(len(dek)-1)*l.dekLead) + float64(l.dekSize*descent)
 	}
 	chart, hasChart := leadChart(d)
 	axisH := 0.0
@@ -135,21 +135,21 @@ func drawPortrait(s Surface, d Doc, l portraitLayout) {
 	dateBase := y + dateH
 	trackedText(s, left, dateBase, SansMedium, l.dateSize, Dark.Muted,
 		fitTracked(s, SansMedium, l.dateSize, width, strings.ToUpper(d.DateLong)), AlignLeft)
-	headBase := dateBase + l.headGap + headSize*xAscent
+	headBase := dateBase + l.headGap + float64(headSize*xAscent)
 	for i, line := range head {
-		s.Text(left, headBase+float64(i)*headLead, SerifSemiBold, headSize, Dark.Text, line, AlignLeft)
+		s.Text(left, headBase+float64(float64(i)*headLead), SerifSemiBold, headSize, Dark.Text, line, AlignLeft)
 	}
 	y = dateBase + headH
-	dekBase := y + l.dekGap + l.dekSize*xAscent
+	dekBase := y + l.dekGap + float64(l.dekSize*xAscent)
 	for i, line := range dek {
-		s.Text(left, dekBase+float64(i)*l.dekLead, SerifRegular, l.dekSize, Dark.Muted, line, AlignLeft)
+		s.Text(left, dekBase+float64(float64(i)*l.dekLead), SerifRegular, l.dekSize, Dark.Muted, line, AlignLeft)
 	}
 	y += dekH(dek) + l.blockGap + midExtra
 	drawCardRow(s, d.Cards, left, right, y, l)
 	if hasChart {
 		y += cardsH + l.blockGap
 		drawChart(s, chart, left, y, width, chartH)
-		drawTimeAxis(s, chart, left, right, y+chartH+axisH-l.chartLabel*descent, l.chartLabel)
+		drawTimeAxis(s, chart, left, right, y+chartH+axisH-float64(l.chartLabel*descent), l.chartLabel)
 	}
 }
 
@@ -157,14 +157,14 @@ func drawPortrait(s Surface, d Doc, l portraitLayout) {
 // stacked up from the bottom bound, and returns the rule's y.
 func drawFooter(s Surface, d Doc, left, right float64, l portraitLayout) float64 {
 	width := right - left
-	urlBase := l.bottom - l.urlSize*descent
+	urlBase := l.bottom - float64(l.urlSize*descent)
 	prov := Wrap(s, SansRegular, l.provSize, width, d.Provenance, 2)
-	provLast := urlBase - l.urlSize*capHeight - l.provSize*0.62
-	provFirst := provLast - float64(max(len(prov)-1, 0))*l.provLead
-	footRule := provFirst - l.provSize*capHeight - l.footGap
+	provLast := urlBase - float64(l.urlSize*capHeight) - float64(l.provSize*0.62)
+	provFirst := provLast - float64(float64(max(len(prov)-1, 0))*l.provLead)
+	footRule := provFirst - float64(l.provSize*capHeight) - l.footGap
 	s.Line(left, footRule, right, footRule, hairline, goldHair, 0)
 	for i, line := range prov {
-		s.Text(left, provFirst+float64(i)*l.provLead, SansRegular, l.provSize, Dark.Muted, line, AlignLeft)
+		s.Text(left, provFirst+float64(float64(i)*l.provLead), SansRegular, l.provSize, Dark.Muted, line, AlignLeft)
 	}
 	s.Text(left, urlBase, SansMedium, l.urlSize, Dark.Gold, fitLine(s, l.urlSize, width, displayURL(d.URL)), AlignLeft)
 	return footRule
@@ -174,16 +174,16 @@ func drawFooter(s Surface, d Doc, left, right float64, l portraitLayout) float64
 // name right-aligned in gold over a gold rule. It returns the header's bottom.
 func drawHeader(s Surface, left, right, top, logoH, brandSize float64, edition string, editionSize float64) float64 {
 	lw := drawLogo(s, LogoDark, left, top, logoH)
-	mid := top + logoH/2
-	brandBase := math.Round(mid + brandSize*capHeight/2)
+	mid := top + float64(logoH/2)
+	brandBase := math.Round(mid + float64(brandSize*capHeight/2))
 	x := left + lw + math.Round(logoH*0.3)
 	name, rest, _ := strings.Cut(brandLabel, " · ")
 	x += trackedText(s, x, brandBase, SansSemiBold, brandSize, Dark.Text, name, AlignLeft)
-	x += brandSize * 0.6
+	x += float64(brandSize * 0.6)
 	trackedText(s, x, brandBase, SansMedium, brandSize, Dark.Muted, "·  "+rest, AlignLeft)
 	if edition != "" {
 		label := strings.ToUpper(edition)
-		eb := math.Round(mid + editionSize*capHeight/2)
+		eb := math.Round(mid + float64(editionSize*capHeight/2))
 		ew := trackedText(s, right, eb, SansSemiBold, editionSize, Dark.Gold, label, AlignRight)
 		ry := eb + math.Round(editionSize*0.62)
 		s.Line(right-ew, ry, right, ry, goldRuleW, Dark.Gold, 0)
@@ -209,23 +209,23 @@ func drawCardRow(s Surface, cards []Card, left, right, top float64, l portraitLa
 	levelSize := fitSize(s, SansSemiBold, l.levelSize, l.levelMin, textW-inset/2, levels...)
 
 	s.Line(left, top, right, top, hairline, goldHair, 0)
-	nameBase := top + l.cardPad + l.nameSize*capHeight
-	levelBase := nameBase + l.cardGap + levelSize*capHeight
-	moveBase := levelBase + l.cardGap + l.moveSize*capHeight
+	nameBase := top + l.cardPad + float64(l.nameSize*capHeight)
+	levelBase := nameBase + l.cardGap + float64(levelSize*capHeight)
+	moveBase := levelBase + l.cardGap + float64(l.moveSize*capHeight)
 	for i := range cards {
 		c := &cards[i]
-		cx := left + float64(i)*colW
+		cx := left + float64(float64(i)*colW)
 		tx := cx
 		if i > 0 {
 			tx += inset
-			s.Line(cx, top+l.cardPad*0.6, cx, moveBase+l.moveSize*descent, hairline, goldHair, 0)
+			s.Line(cx, top+float64(l.cardPad*0.6), cx, moveBase+float64(l.moveSize*descent), hairline, goldHair, 0)
 		}
 		s.Text(tx, nameBase, SansMedium, l.nameSize, Dark.Muted, fitLine(s, l.nameSize, textW, c.Name), AlignLeft)
 		s.Text(tx, levelBase, SansSemiBold, levelSize, Dark.Text, c.Level, AlignLeft)
 		end := drawMove(s, tx, moveBase, SansSemiBold, l.moveSize, c)
 		// The absolute change follows when it fits the column, never cut.
 		cs := math.Round(l.moveSize * 0.72)
-		gap := l.moveSize * 0.5
+		gap := float64(l.moveSize * 0.5)
 		if c.Change != "" && end+gap+s.Measure(SansRegular, cs, c.Change) <= tx+textW {
 			s.Text(end+gap, moveBase, SansRegular, cs, dirColor(c.Dir), c.Change, AlignLeft)
 		}

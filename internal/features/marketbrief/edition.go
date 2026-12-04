@@ -61,7 +61,10 @@ type Edition struct {
 	Timezone       string              `json:"timezone"`
 	Instruments    []EditionInstrument `json:"instruments"`
 	Series         []EditionSeries     `json:"series"`
-	Quality        EditionQuality      `json:"quality"`
+	// Movers are the US large-cap session movers; Close edition only, absent
+	// when missing (see MissingMovers).
+	Movers  *EditionMovers `json:"movers,omitempty"`
+	Quality EditionQuality `json:"quality"`
 	// MarketSessions lists the markets closed or on a shortened session on
 	// the trading date; absent on a regular day.
 	MarketSessions []MarketSession `json:"marketSessions,omitempty"`
@@ -618,4 +621,21 @@ func contentHash(payloads []string, edition json.RawMessage) string {
 	h.Write([]byte{0})
 	h.Write(edition)
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// EditionMovers is the US large caps that led and lagged the session.
+type EditionMovers struct {
+	Universe string         `json:"universe"` // "us_large_cap"
+	AsOf     string         `json:"asOf"`     // newest mover timestamp
+	Gainers  []EditionMover `json:"gainers"`
+	Losers   []EditionMover `json:"losers"`
+}
+
+// EditionMover is one row of EditionMovers.
+type EditionMover struct {
+	Symbol       string  `json:"symbol"`
+	Name         string  `json:"name"`
+	Price        float64 `json:"price"`
+	ChangePct    float64 `json:"changePct"`
+	CatalystItem *int    `json:"catalystItem,omitempty"`
 }

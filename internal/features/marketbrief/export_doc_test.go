@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -1224,5 +1225,85 @@ func TestDocLegacyUnchanged(t *testing.T) {
 	}
 	if d.Lead == nil || d.Lead.Text != "Nvidia led the selloff." || len(d.Stories) != 2 {
 		t.Fatalf("legacy lead and stories changed: %+v %+v", d.Lead, d.Stories)
+	}
+}
+
+func TestDocMissingBareKey(t *testing.T) {
+	e := docEdition()
+	e.Quality.Missing = []string{MissingMovers, "quote:^HSI", "oddkey"}
+	e.Quality.MissingReasons = map[string]string{MissingMovers: ReasonUnavailable}
+	got := docMissing(e, docStringsFor(LanguageEn))
+	if want := []string{"Large-cap movers", "Hang Seng — quote", "oddkey"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("en missing %q, want %q", got, want)
+	}
+	pt := docMissing(e, docStringsFor(LanguagePtPT))
+	if len(pt) == 0 || pt[0] != "Maiores variações (grandes empresas)" {
+		t.Fatalf("pt-PT missing %q", pt)
+	}
+}
+
+func TestDocMoversFromEdition(t *testing.T) {
+	mk := func(lang, headline, src string, items ...string) Response {
+		r := citingBrief(lang, items...)
+		r.Narrative = &Narrative{Items: []NarrativeItem{
+			{Kind: KindStory, Headline: "unrelated", Summary: "x", Tickers: []string{}},
+			{Kind: KindStory, Headline: headline, Summary: "x", Tickers: []string{}, SourceURL: strPtr(src)},
+		}}
+		return r
+	}
+	e := sourceEdition()
+	e.Movers = &EditionMovers{
+		Universe: "us_large_cap",
+		Gainers:  []EditionMover{{Symbol: "NVDA", Name: "NVIDIA", Price: 182.4, ChangePct: 4.123, CatalystItem: intPtr(1)}, {Symbol: "AMD", Name: "AMD", Price: 99, ChangePct: 3}},
+		Losers:   []EditionMover{{Symbol: "INTC", Name: "Intel", Price: 20.5, ChangePct: -6.2}},
+	}
+	en := BuildDoc(mk(LanguageEn, "Nvidia jumps", "https://ft.com/b", "https://ft.com/b"), e, "")
+	want := &export.DocMovers{
+		Gainers: []export.DocMover{
+			{Symbol: "NVDA", Name: "NVIDIA", Price: "182.40", Change: "+4.12%", Catalyst: "Nvidia jumps", SourceNo: 1},
+			{Symbol: "AMD", Name: "AMD", Price: "99.00", Change: "+3.00%"},
+		},
+		Losers: []export.DocMover{{Symbol: "INTC", Name: "Intel", Price: "20.50", Change: "−6.20%"}},
+	}
+	if !reflect.DeepEqual(en.Movers, want) {
+		t.Fatalf("en movers %+v, want %+v", en.Movers, want)
+	}
+	// pt-PT: its own headline, and the position in its own (longer) list.
+	pt := BuildDoc(mk(LanguagePtPT, "A Nvidia sobe", "https://reuters.com/c", "https://reuters.com/a", "https://reuters.com/c"), e, "")
+	g := pt.Movers.Gainers[0]
+	if g.Catalyst != "A Nvidia sobe" || g.SourceNo != 2 || g.Price != "182,40" || g.Change != "+4,12%" {
+		t.Fatalf("pt-PT gainer %+v", g)
+	}
+	// Without movers, or with none listed, the doc has none.
+	e.Movers = &EditionMovers{}
+	if d := BuildDoc(docBrief(LanguageEn), e, ""); d.Movers != nil {
+		t.Errorf("empty movers drew %+v", d.Movers)
+	}
+}
+
+// Movers are FMP figures, the market data are Yahoo's: the PDF says so, and
+// only when movers are drawn.
+func TestDocMoversDataNote(t *testing.T) {
+	notes := map[string]string{
+		LanguageEn:   "Large-cap movers: Financial Modeling Prep.",
+		LanguagePtPT: "Maiores variações (grandes empresas): Financial Modeling Prep.",
+	}
+	for lang, note := range notes {
+		mk := func(withMovers bool) *export.Doc {
+			r := citingBrief(lang)
+			r.Narrative = &Narrative{Items: []NarrativeItem{}}
+			e := sourceEdition()
+			if withMovers {
+				e.Movers = &EditionMovers{Gainers: []EditionMover{{Symbol: "NVDA", Name: "NVIDIA", Price: 182.4, ChangePct: 4.1}}}
+			}
+			d := BuildDoc(r, e, "")
+			return &d
+		}
+		if d := mk(true); !slices.Contains(d.MarketNotes, note) {
+			t.Errorf("%s notes = %q, want %q", lang, d.MarketNotes, note)
+		}
+		if d := mk(false); slices.Contains(d.MarketNotes, note) {
+			t.Errorf("%s: note without movers: %q", lang, d.MarketNotes)
+		}
 	}
 }

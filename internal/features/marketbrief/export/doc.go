@@ -59,6 +59,24 @@ type Doc struct {
 	// Catalysts are the scheduled events the next session may react to,
 	// soonest first as stored. Empty when the edition lists none.
 	Catalysts []DocCatalyst
+	// Movers are the session's US large-cap gainers and losers. Nil unless
+	// the edition has at least one row; the report then draws no section.
+	Movers *DocMovers
+}
+
+// DocMovers is the movers section: gainers and losers, biggest first.
+type DocMovers struct {
+	Gainers, Losers []DocMover
+}
+
+// DocMover is one row. Price and Change are localized ("182.40", "+4.12%" /
+// "+4,12%"). Catalyst is the linked item's headline in the doc's language,
+// "" when unconfirmed; SourceNo is that item's source's 1-based position in
+// SourceList, 0 when it has none.
+type DocMover struct {
+	Symbol, Name, Price, Change string
+	Catalyst                    string
+	SourceNo                    int
 }
 
 // DocNarrative is the structured narrative of one brief. Regime, Read, Watch

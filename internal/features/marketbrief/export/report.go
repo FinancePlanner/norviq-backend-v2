@@ -1198,7 +1198,7 @@ func (r *report) moversBlocks(open func() bool) []reportBlock {
 		if len(side.rows) == 0 {
 			continue
 		}
-		bs = append(bs, r.moverLabel(side.label))
+		bs = append(bs, r.moverLabel(side.label, len(bs) > 1))
 		for i := range side.rows {
 			bs = append(bs, r.moverBlock(&side.rows[i], i == 0))
 		}
@@ -1206,10 +1206,14 @@ func (r *report) moversBlocks(open func() bool) []reportBlock {
 	return bs
 }
 
-func (r *report) moverLabel(label string) reportBlock {
+func (r *report) moverLabel(label string, spaced bool) reportBlock {
 	h := labelSize*capHeight + 9
+	gap := 0.0
+	if spaced {
+		gap = moverSideGap
+	}
 	return reportBlock{
-		h: h, keepNext: true,
+		h: h, gap: gap, keepNext: true,
 		draw: func(s Surface, top float64, _ bool) {
 			trackedText(s, r.left, top+labelSize*capHeight, SansSemiBold, labelSize, Light.Gold, strings.ToUpper(label), AlignLeft)
 		},
@@ -1223,20 +1227,26 @@ const (
 	moverPriceR  = 262.0
 	moverChangeR = 322.0
 	moverCatX    = 340.0
+	moverSideGap = 16.0 // space above the Losers label
 )
 
 // moverBlock is one row: symbol, name, price, % change and the catalyst's
 // headline with its source number, or the muted "catalyst unconfirmed".
 func (r *report) moverBlock(m *DocMover, first bool) reportBlock {
 	name := fitLine(r.s, crossSize, moverPriceR-moverNameX-48, m.Name)
-	catalyst, ink := r.str.catalystUnconfirmed, Light.Muted
+	// The headline is cut to leave room for its source marker, so a long
+	// one still links to the Sources list.
+	catW := r.right - r.left - moverCatX
+	catalyst, ink := fitLine(r.s, crossSize, catW, r.str.catalystUnconfirmed), Light.Muted
 	if m.Catalyst != "" {
-		catalyst, ink = m.Catalyst, Light.Text
+		ink = Light.Text
 		if m.SourceNo > 0 {
-			catalyst += " [" + strconv.Itoa(m.SourceNo) + "]"
+			marker := " [" + strconv.Itoa(m.SourceNo) + "]"
+			catalyst = fitLine(r.s, crossSize, catW-r.s.Measure(SansRegular, crossSize, marker), m.Catalyst) + marker
+		} else {
+			catalyst = fitLine(r.s, crossSize, catW, m.Catalyst)
 		}
 	}
-	catalyst = fitLine(r.s, crossSize, r.right-r.left-moverCatX, catalyst)
 	return reportBlock{
 		h: crossRowH,
 		draw: func(s Surface, top float64, _ bool) {

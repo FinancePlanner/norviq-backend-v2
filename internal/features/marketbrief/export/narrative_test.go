@@ -323,3 +323,56 @@ func TestReportMoversSection(t *testing.T) {
 		t.Error("movers heading drawn without movers")
 	}
 }
+
+// A long headline is cut before its source marker, never through it.
+func TestReportMoverKeepsSourceMarker(t *testing.T) {
+	d := narrativeDoc("en")
+	d.Movers = moversFixture()
+	d.Movers.Gainers[0].Catalyst = strings.Repeat("A very long catalyst headline ", 6)
+	rec, _ := recordReport(d)
+	found := false
+	for _, op := range textOps(rec) {
+		if strings.HasPrefix(op.Text, "A very long") {
+			found = true
+			if !strings.HasSuffix(op.Text, "\u2026 [1]") {
+				t.Errorf("drawn %q does not end in an ellipsis and [1]", op.Text)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("catalyst not drawn")
+	}
+}
+
+// The Losers label sits clear of the last gainer row.
+func TestReportMoversSideSpacing(t *testing.T) {
+	d := narrativeDoc("en")
+	d.Narrative.Items, d.Narrative.Watch, d.Catalysts = nil, nil, nil
+	d.Movers = moversFixture()
+	rec, _ := recordReport(d)
+	var lastRow, losers *Op
+	ops := textOps(rec)
+	for i := range ops {
+		if ops[i].Text == "AMD" && ops[i].Font == SansSemiBold {
+			lastRow = &ops[i]
+		}
+	}
+	if lastRow == nil {
+		t.Fatal("last gainer row not drawn")
+	}
+	for i := range ops {
+		op := &ops[i]
+		if op.Text == "L" && op.Font == SansSemiBold && op.Size == labelSize && op.Page == lastRow.Page && op.Y > lastRow.Y {
+			losers = op
+			break
+		}
+	}
+	if losers == nil {
+		t.Fatal("Losers label not found below the last gainer row on its page")
+	}
+	// With no gap the baselines are 12 apart (half a row); the Gainers label
+	// sits afterRule (14) below its heading's rule, so Losers needs 12+14.
+	if gap := losers.Y - lastRow.Y; gap < 12+afterRule {
+		t.Errorf("Losers label baseline only %.1f below the last gainer row", gap)
+	}
+}

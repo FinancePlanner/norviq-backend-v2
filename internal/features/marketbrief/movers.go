@@ -3,6 +3,7 @@ package marketbrief
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"norviq-api/internal/platform/marketdata"
@@ -85,7 +86,7 @@ func (m *sessionMovers) facts() *FactMovers {
 	return &FactMovers{Gainers: side(m.gainers), Losers: side(m.losers)}
 }
 
-// edition is the edition's movers block; CatalystItem is left unset.
+// edition is the edition's movers block; CatalystItem is set by linkCatalysts.
 func (m *sessionMovers) edition() *EditionMovers {
 	var newest int64
 	side := func(rows []marketdata.LargeCapMover) []EditionMover {
@@ -101,4 +102,53 @@ func (m *sessionMovers) edition() *EditionMovers {
 		Universe: moversUniverse, AsOf: formatISOSeconds(time.Unix(newest, 0)),
 		Gainers: gainers, Losers: losers,
 	}
+}
+
+// catalystTicker is the spelling the join compares: upper-case, no "$", and
+// "." for the class separator ("BRK-B" and "BRK.B" are one name).
+func catalystTicker(s string) string {
+	return strings.ReplaceAll(strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), "$", "")), "-", ".")
+}
+
+// linkCatalysts sets each mover's CatalystItem to the first item that lists
+// its ticker and cites a verified source (web search or headline). Items
+// are the English narrative's; pt-PT items share their indexes.
+func linkCatalysts(m *EditionMovers, items []NarrativeItem, sources []EditionSource) {
+	if m == nil {
+		return
+	}
+	verified := map[string]bool{}
+	for _, s := range sources {
+		if s.Via != SourceViaWebSearch && s.Via != SourceViaHeadline {
+			continue
+		}
+		if key, ok := canonicalSourceURL(s.URL); ok {
+			verified[key] = true
+		}
+	}
+	link := func(rows []EditionMover) {
+		for i := range rows {
+			symbol := catalystTicker(rows[i].Symbol)
+			for idx, it := range items {
+				if it.SourceURL == nil {
+					continue
+				}
+				if key, ok := canonicalSourceURL(*it.SourceURL); !ok || !verified[key] {
+					continue
+				}
+				for _, t := range it.Tickers {
+					if catalystTicker(t) == symbol {
+						n := idx
+						rows[i].CatalystItem = &n
+						break
+					}
+				}
+				if rows[i].CatalystItem != nil {
+					break
+				}
+			}
+		}
+	}
+	link(m.Gainers)
+	link(m.Losers)
 }

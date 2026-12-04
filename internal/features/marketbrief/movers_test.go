@@ -3,11 +3,13 @@ package marketbrief
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"norviq-api/internal/platform/ai"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/yahoochart"
 )
@@ -210,7 +212,7 @@ func TestMoverNumbers(t *testing.T) {
 		Losers:  []FactMover{{Price: 20, ChangePercent: -3.5}},
 	}}
 	got := f.MoverNumbers()
-	want := []float64{10.5, 2.25, 20, -3.5}
+	want := []float64{10.5, 2.25, 2.25, 20, -3.5, 3.5}
 	if len(got) != len(want) {
 		t.Fatalf("%v", got)
 	}
@@ -218,5 +220,148 @@ func TestMoverNumbers(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("%v", got)
 		}
+	}
+}
+
+func catalystSources(via string) []EditionSource {
+	return []EditionSource{{URL: "https://www.reuters.com/markets/nvda/", Publisher: "reuters.com", Via: via}}
+}
+
+func nvdaMovers() *EditionMovers {
+	return &EditionMovers{Gainers: []EditionMover{{Symbol: "NVDA"}}}
+}
+
+func citedItem(url *string, tickers ...string) NarrativeItem {
+	return NarrativeItem{Kind: KindStory, Headline: "h", Summary: "s", Tickers: tickers, SourceURL: url}
+}
+
+func TestLinkCatalystsCitedMatch(t *testing.T) {
+	m := nvdaMovers()
+	items := []NarrativeItem{citedItem(nil), citedItem(nil, "AMD"), citedItem(ptr("https://reuters.com/markets/nvda#x"), "NVDA")}
+	linkCatalysts(m, items, catalystSources(SourceViaWebSearch))
+	if got := m.Gainers[0].CatalystItem; got == nil || *got != 2 {
+		t.Fatalf("%v", got)
+	}
+	m = nvdaMovers()
+	linkCatalysts(m, items, catalystSources(SourceViaHeadline))
+	if m.Gainers[0].CatalystItem == nil {
+		t.Fatal("headline source not linked")
+	}
+}
+
+func TestLinkCatalystsUnverifiedIgnored(t *testing.T) {
+	m := nvdaMovers()
+	linkCatalysts(m, []NarrativeItem{citedItem(ptr("https://www.reuters.com/markets/nvda"), "NVDA")}, catalystSources(SourceViaModel))
+	if m.Gainers[0].CatalystItem != nil {
+		t.Fatalf("%d", *m.Gainers[0].CatalystItem)
+	}
+}
+
+func TestLinkCatalystsUncited(t *testing.T) {
+	m := nvdaMovers()
+	items := []NarrativeItem{citedItem(nil, "NVDA"), citedItem(ptr("https://www.reuters.com/markets/nvda"), "AMD")}
+	linkCatalysts(m, items, catalystSources(SourceViaWebSearch))
+	if m.Gainers[0].CatalystItem != nil {
+		t.Fatalf("%d", *m.Gainers[0].CatalystItem)
+	}
+}
+
+func TestLinkCatalystsTickerSpelling(t *testing.T) {
+	m := &EditionMovers{Losers: []EditionMover{{Symbol: "BRK-B"}}}
+	linkCatalysts(m, []NarrativeItem{citedItem(ptr("https://www.reuters.com/markets/nvda"), "$brk.b")}, catalystSources(SourceViaWebSearch))
+	if m.Losers[0].CatalystItem == nil {
+		t.Fatal("BRK-B did not match BRK.B")
+	}
+}
+
+func TestLinkCatalystsFirstWins(t *testing.T) {
+	m := nvdaMovers()
+	u := ptr("https://www.reuters.com/markets/nvda")
+	linkCatalysts(m, []NarrativeItem{citedItem(nil), citedItem(u, "NVDA"), citedItem(u, "NVDA")}, catalystSources(SourceViaWebSearch))
+	if got := m.Gainers[0].CatalystItem; got == nil || *got != 1 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// tickerItemJSON is a story item with tickers and an optional source.
+func tickerItemJSON(headline, summary, url string, tickers ...string) string {
+	source := "null"
+	if url != "" {
+		source = fmt.Sprintf("%q", url)
+	}
+	quoted := make([]string, len(tickers))
+	for i, t := range tickers {
+		quoted[i] = fmt.Sprintf("%q", t)
+	}
+	return fmt.Sprintf(`{"kind":"story","category":"equities","headline":%q,"summary":%q,"whyItMatters":null,"tickers":[%s],"sourceUrl":%s}`,
+		headline, summary, strings.Join(quoted, ","), source)
+}
+
+// catalystRun generates the Close edition from a scripted Claude web reply
+// holding the given read and extra items, with NVDA at -13.65%.
+func catalystRun(t *testing.T, read string, extra ...string) GeneratedBrief {
+	t.Helper()
+	const nvdaURL = "https://www.reuters.com/markets/nvda"
+	items := append(lineItemsStory(2), extra...)
+	items = append(items, tickerItemJSON("Nvidia slides", "Nvidia fell on export curbs.", nvdaURL, "NVDA"))
+	draft := strings.Replace(enDraftOf(items...), `"read":"A quiet session."`, fmt.Sprintf(`"read":%q`, read), 1)
+	claude := &scriptedClient{replies: []any{ai.Message{
+		Role: "assistant", Content: ptr(draft), Sources: []ai.WebSource{{URL: nvdaURL, Title: "NVDA"}},
+	}}}
+	stub := &stubMovers{
+		gainers: []marketdata.LargeCapMover{{Symbol: "AMD", Name: "AMD", Price: 150, ChangePct: 6.5, Timestamp: nyTime(t, "2026-12-03", 16, 0)}},
+		losers:  []marketdata.LargeCapMover{{Symbol: "NVDA", Name: "Nvidia", Price: 100, ChangePct: -13.65, Timestamp: nyTime(t, "2026-12-03", 16, 0)}},
+	}
+	g := newGenerator([]yahoochart.Quote{daxQuote}, nil, &scriptedClient{})
+	g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+	g.Movers = stub
+	brief, err := g.Generate(context.Background(), eveningDue("2026-12-03"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return brief
+}
+
+func lineItemsStory(n int) []string {
+	out := lineItems(n)
+	for i := range out {
+		out[i] = strings.ReplaceAll(out[i], `"kind":"highlight"`, `"kind":"story"`)
+	}
+	return out
+}
+
+func TestGenerateMoversCatalystEndToEnd(t *testing.T) {
+	brief := catalystRun(t, "A quiet session.")
+	m := brief.Edition.Movers
+	if m == nil || len(m.Losers) != 1 || m.Losers[0].CatalystItem == nil {
+		t.Fatalf("%+v", m)
+	}
+	idx := *m.Losers[0].CatalystItem
+	for _, r := range brief.Responses {
+		if idx >= len(r.Narrative.Items) || len(r.Narrative.Items[idx].Tickers) != 1 || r.Narrative.Items[idx].Tickers[0] != "NVDA" {
+			t.Fatalf("%s: idx %d items %+v", r.Language, idx, r.Narrative.Items)
+		}
+	}
+	if brief.Responses[0].Narrative.Read == nil {
+		t.Fatal("clean read was omitted")
+	}
+
+	// (b) a read naming a mover symbol is omitted, including one that no
+	// item lists (AMD), so the reporting wire is what drops it.
+	if r := catalystRun(t, "AMD led the gains today.").Responses[0].Narrative.Read; r != nil {
+		t.Fatalf("read naming AMD kept: %q", *r)
+	}
+	// (c) a read citing a mover-only figure is omitted.
+	if r := catalystRun(t, "The worst name fell 13.65% today.").Responses[0].Narrative.Read; r != nil {
+		t.Fatalf("read citing 13.65%% kept: %q", *r)
+	}
+	// (d) an unsourced story citing a mover figure is kept.
+	b := catalystRun(t, "A quiet session.", tickerItemJSON("Chip rout", "A large chip name fell 13.65%.", ""))
+	kept := false
+	for _, it := range b.Responses[0].Narrative.Items {
+		kept = kept || strings.Contains(it.Summary, "13.65%")
+	}
+	if !kept {
+		t.Fatalf("unsourced mover-figure story dropped: %+v", b.Responses[0].Narrative.Items)
 	}
 }

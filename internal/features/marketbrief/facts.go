@@ -119,7 +119,9 @@ func (f Facts) MoverNumbers() []float64 {
 	var out []float64
 	for _, side := range [][]FactMover{f.Movers.Gainers, f.Movers.Losers} {
 		for _, m := range side {
-			out = append(out, m.Price, m.ChangePercent)
+			// Magnitude too: number tokens carry no sign, so "fell 13.65%"
+			// can only match 13.65.
+			out = append(out, m.Price, m.ChangePercent, math.Abs(m.ChangePercent))
 		}
 	}
 	return out

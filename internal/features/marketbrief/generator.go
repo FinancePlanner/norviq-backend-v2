@@ -150,6 +150,7 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		switch {
 		case movers != nil:
 			e.Movers = movers.edition()
+			linkCatalysts(e.Movers, b.Responses[0].Narrative.Items, e.Sources)
 		case moversReason != "":
 			e.missing(MissingMovers, moversReason)
 		}

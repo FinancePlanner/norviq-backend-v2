@@ -365,3 +365,15 @@ func TestGenerateMoversCatalystEndToEnd(t *testing.T) {
 		t.Fatalf("unsourced mover-figure story dropped: %+v", b.Responses[0].Narrative.Items)
 	}
 }
+
+func TestMoversZeroRowsUnavailable(t *testing.T) {
+	g, _ := moversGenerator(&stubMovers{})
+	brief, err := g.Generate(context.Background(), eveningDue("2026-12-03"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := brief.Edition.Quality
+	if brief.Edition.Movers != nil || q.MissingReasons[MissingMovers] != ReasonUnavailable || q.Degraded {
+		t.Fatalf("%+v", q)
+	}
+}

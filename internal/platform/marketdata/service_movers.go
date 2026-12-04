@@ -3,6 +3,7 @@ package marketdata
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -13,7 +14,8 @@ const moversQuoteChunk = 50
 
 // LargeCapMovers ranks the US large-cap universe by today's % change: up to
 // n gainers (desc, ChangePct > 0) and n losers (asc, ChangePct < 0). Quote
-// chunks that fail are skipped; it errors only when every chunk fails.
+// chunks that fail are skipped; it errors when the universe is empty or no
+// quote at all came back (every chunk failed, or answered with nothing).
 func (s *Service) LargeCapMovers(ctx context.Context, n int) (gainers, losers []LargeCapMover, err error) {
 	if _, err := s.RequireFMP(); err != nil {
 		return nil, nil, err
@@ -22,8 +24,11 @@ func (s *Service) LargeCapMovers(ctx context.Context, n int) (gainers, losers []
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(universe) == 0 {
+		return nil, nil, errors.New("market movers: empty large-cap universe")
+	}
 	gainers, losers = []LargeCapMover{}, []LargeCapMover{}
-	if len(universe) == 0 || n <= 0 {
+	if n <= 0 {
 		return gainers, losers, nil
 	}
 
@@ -48,8 +53,8 @@ func (s *Service) LargeCapMovers(ctx context.Context, n int) (gainers, losers []
 		}
 	}
 	s.logger().Info("market_movers_quotes", "requested", len(universe), "received", len(by), "failed_chunks", failed)
-	if failed == chunks {
-		return nil, nil, errors.Join(errors.New("market movers: every quote chunk failed"), lastErr)
+	if len(by) == 0 {
+		return nil, nil, errors.Join(fmt.Errorf("market movers: no usable quotes (%d of %d chunks failed)", failed, chunks), lastErr)
 	}
 
 	var ranked []LargeCapMover

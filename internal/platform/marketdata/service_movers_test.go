@@ -180,3 +180,31 @@ func TestLargeCapMoversNoFMP(t *testing.T) {
 		t.Fatal("want RequireFMP error")
 	}
 }
+
+func TestLargeCapMoversEmptyQuotesErrors(t *testing.T) {
+	// Every chunk answers 200 with [] : nothing usable, so an error, not an empty ranking.
+	fx := newFixture(t, false, true)
+	stubMovers(fx, []moverRow{row("A", 300e9, 1), row("B", 200e9, -2)}, map[string]bool{"A": true, "B": true})
+	g, l, err := fx.svc.LargeCapMovers(context.Background(), 5)
+	if err == nil || g != nil || l != nil {
+		t.Fatalf("want error and nil slices, got g=%v l=%v err=%v", g, l, err)
+	}
+}
+
+func TestLargeCapMoversEmptyUniverseErrors(t *testing.T) {
+	fx := newFixture(t, false, true)
+	stubMovers(fx, nil, nil)
+	g, l, err := fx.svc.LargeCapMovers(context.Background(), 5)
+	if err == nil || g != nil || l != nil {
+		t.Fatalf("want error and nil slices, got g=%v l=%v err=%v", g, l, err)
+	}
+}
+
+func TestLargeCapMoversScreenerFailure(t *testing.T) {
+	fx := newFixture(t, false, true)
+	fx.stub.on("/stable/company-screener", 500, "boom")
+	g, l, err := fx.svc.LargeCapMovers(context.Background(), 5)
+	if err == nil || g != nil || l != nil {
+		t.Fatalf("want error and nil slices, got g=%v l=%v err=%v", g, l, err)
+	}
+}

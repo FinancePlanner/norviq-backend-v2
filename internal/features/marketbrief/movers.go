@@ -53,6 +53,10 @@ func (g *LLMGenerator) fetchMovers(ctx context.Context, due Due, sessions []Mark
 		logger.Warn("market_brief_movers_failed", "error", err.Error())
 		return nil, ReasonUnavailable
 	}
+	if len(gainers)+len(losers) == 0 {
+		logger.Warn("market_brief_movers_failed", "error", "movers source returned no rows")
+		return nil, ReasonUnavailable
+	}
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		logger.Warn("market_brief_movers_failed", "error", err.Error())

@@ -78,12 +78,14 @@ func (g *LLMGenerator) fetchMovers(ctx context.Context, due Due, sessions []Mark
 	return out, ""
 }
 
-// facts is the movers block of FACTS.
+// facts is the movers block of FACTS. Symbols use the dot spelling a model
+// copies into tickers ("BRK.B", not FMP's "BRK-B"), which isTicker accepts;
+// the edition keeps FMP's symbol and the join normalises both sides.
 func (m *sessionMovers) facts() *FactMovers {
 	side := func(rows []marketdata.LargeCapMover) []FactMover {
 		out := make([]FactMover, 0, len(rows))
 		for _, r := range rows {
-			out = append(out, FactMover{Symbol: r.Symbol, Name: r.Name, Price: round2(r.Price), ChangePercent: round2(r.ChangePct)})
+			out = append(out, FactMover{Symbol: catalystTicker(r.Symbol), Name: r.Name, Price: round2(r.Price), ChangePercent: round2(r.ChangePct)})
 		}
 		return out
 	}

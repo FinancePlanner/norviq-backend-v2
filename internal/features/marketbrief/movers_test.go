@@ -377,3 +377,40 @@ func TestMoversZeroRowsUnavailable(t *testing.T) {
 		t.Fatalf("%+v", q)
 	}
 }
+
+// TestGenerateMoversHyphenatedSymbol: FMP spells the class share BRK-B; FACTS
+// and the reporting wire carry BRK.B so a model copy links and is blocked.
+func TestGenerateMoversHyphenatedSymbol(t *testing.T) {
+	const url = "https://www.reuters.com/markets/brk"
+	run := func(read string) (GeneratedBrief, *scriptedClient) {
+		items := append(lineItemsStory(2), tickerItemJSON("Berkshire climbs", "Berkshire rose on buybacks.", url, "BRK.B"))
+		draft := strings.Replace(enDraftOf(items...), `"read":"A quiet session."`, fmt.Sprintf(`"read":%q`, read), 1)
+		claude := &scriptedClient{replies: []any{ai.Message{
+			Role: "assistant", Content: ptr(draft), Sources: []ai.WebSource{{URL: url, Title: "BRK"}},
+		}}}
+		g := newGenerator([]yahoochart.Quote{daxQuote}, nil, &scriptedClient{})
+		g.ClaudeWebClient, g.ClaudeWebModel = claude, claudeWebLabel
+		g.Movers = &stubMovers{gainers: []marketdata.LargeCapMover{
+			{Symbol: "BRK-B", Name: "Berkshire", Price: 480, ChangePct: 3.2, Timestamp: nyTime(t, "2026-12-03", 16, 0)},
+		}}
+		brief, err := g.Generate(context.Background(), eveningDue("2026-12-03"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return brief, claude
+	}
+	brief, claude := run("A quiet session.")
+	if facts := claude.calls[0][1].ContentString(); strings.Contains(facts, "BRK-B") || !strings.Contains(facts, `"BRK.B"`) {
+		t.Fatalf("FACTS spelling: %s", facts)
+	}
+	m := brief.Edition.Movers
+	if m == nil || len(m.Gainers) != 1 || m.Gainers[0].Symbol != "BRK-B" || m.Gainers[0].CatalystItem == nil {
+		t.Fatalf("%+v", m)
+	}
+	if r := brief.Responses[0].Narrative.Read; r == nil {
+		t.Fatal("clean read was omitted")
+	}
+	if r, _ := run("BRK.B led the gains today."); r.Responses[0].Narrative.Read != nil {
+		t.Fatalf("read naming BRK.B kept: %q", *r.Responses[0].Narrative.Read)
+	}
+}

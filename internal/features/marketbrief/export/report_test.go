@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -235,17 +236,8 @@ func TestReportChartInks(t *testing.T) {
 // and Asia, and five stories; it is also degraded and missing a quote.
 func richReportDoc(lang string) Doc {
 	d := fixtureDoc(lang)
-	series := func(name, last string, end float64, wobble float64) ChartSeries {
-		const n = 40
-		pts := make([][2]float64, n)
-		for i := range pts {
-			f := float64(i) / (n - 1)
-			pts[i] = [2]float64{fixtureT0 + f*6.5*3600, end*math.Pow(f, 1.4) + wobble*math.Sin(f*7)*(1-f*0.6)}
-		}
-		pts[n-1][1] = end
-		return ChartSeries{Name: name, Points: pts, Last: last}
-	}
-	sp, dj := series("S&P 500", "−3.70%", -3.70, 0.35), series("Dow Jones", "−1.93%", -1.93, 0.28)
+	sp := ChartSeries{Name: "S&P 500", Points: slices.Clone(richSPPoints), Last: "−3.70%"}
+	dj := ChartSeries{Name: "Dow Jones", Points: slices.Clone(richDJPoints), Last: "−1.93%"}
 	if lang == "pt-PT" {
 		sp.Last, dj.Last = "−3,70%", "−1,93%"
 	}

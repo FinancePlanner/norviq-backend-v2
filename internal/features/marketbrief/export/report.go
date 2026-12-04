@@ -342,22 +342,29 @@ func (t textRun) height() float64 { return textBox(t.size, t.lead, len(t.lines))
 
 func (t textRun) draw(s Surface, x, top float64) {
 	for i, ln := range t.lines {
-		s.Text(x, top+t.size*xAscent+float64(i)*t.lead, t.f, t.size, t.c, ln, AlignLeft)
+		s.Text(x, top+float64(t.size*xAscent)+float64(float64(i)*t.lead), t.f, t.size, t.c, ln, AlignLeft)
 	}
 }
 
 // textBox is a run of lines in one face: its height runs from the top of
 // the first line's capitals to the bottom of the last line's descenders.
+//
+// The float64 conversions round each product before it is added. The Go spec
+// lets a compiler fuse x*y+z into one multiply-add (arm64 does, amd64 does
+// not), and an explicit conversion is what forbids it. Fused, a height can
+// land 1 ulp off and cross fpdf's 2-decimal rounding, so the PDF's bytes would
+// depend on GOARCH. Every product that feeds a sum on the PDF path is
+// converted this way: keep doing so when adding layout arithmetic.
 func textBox(size, lead float64, lines int) float64 {
 	if lines == 0 {
 		return 0
 	}
-	return size*xAscent + float64(lines-1)*lead + size*descent
+	return float64(size*xAscent) + float64(float64(lines-1)*lead) + float64(size*descent)
 }
 
 func (r *report) drawLines(x, top float64, f Font, size, lead float64, c color.RGBA, lines []string) {
 	for i, ln := range lines {
-		r.s.Text(x, top+size*xAscent+float64(i)*lead, f, size, c, ln, AlignLeft)
+		r.s.Text(x, top+float64(size*xAscent)+float64(float64(i)*lead), f, size, c, ln, AlignLeft)
 	}
 }
 
@@ -514,7 +521,7 @@ func drawMoveRight(s Surface, x, base float64, f Font, size float64, col color.R
 	s.Text(x, base, f, size, col, figure, AlignRight)
 	if a := dirArrow(dir); a != "" {
 		as := math.Round(size*arrowScale*10) / 10
-		s.Text(x-s.Measure(f, size, figure)-size*arrowGap, base-size*0.06, SansRegular, as, col, a, AlignRight)
+		s.Text(x-s.Measure(f, size, figure)-float64(size*arrowGap), base-float64(size*0.06), SansRegular, as, col, a, AlignRight)
 	}
 }
 
@@ -531,13 +538,13 @@ func drawSpark(s Surface, vals []float64, prev, x, y, w, h float64, col color.RG
 	if hi-lo < 1e-9 {
 		lo, hi = lo-1, hi+1
 	}
-	yOf := func(v float64) float64 { return y + h - (v-lo)/(hi-lo)*h }
+	yOf := func(v float64) float64 { return y + h - float64((v-lo)/(hi-lo)*h) }
 	if prev > 0 {
 		s.Line(x, yOf(prev), x+w, yOf(prev), rHair, paperRule, 1.5)
 	}
 	pts := make([][2]float64, len(vals))
 	for i, v := range vals {
-		pts[i] = [2]float64{x + float64(i)/float64(len(vals)-1)*w, yOf(v)}
+		pts[i] = [2]float64{x + float64(float64(i)/float64(len(vals)-1)*w), yOf(v)}
 	}
 	s.Polyline(pts, 0.9, col)
 }
@@ -576,7 +583,7 @@ func (r *report) storyBlock(st *Story, lead, firstInSection bool) reportBlock {
 			}
 			ty := top + pad
 			if !lead {
-				s.Text(r.left, ty+size*xAscent, SerifSemiBold, rankSize, Light.Gold, fmt.Sprintf("%d", st.Rank), AlignLeft)
+				s.Text(r.left, ty+float64(size*xAscent), SerifSemiBold, rankSize, Light.Gold, fmt.Sprintf("%d", st.Rank), AlignLeft)
 			}
 			r.drawLines(x, ty, SerifRegular, size, ld, Light.Text, lines)
 			if !meta {
@@ -691,12 +698,12 @@ func (r *report) methodBlocks() []reportBlock {
 			h += p.height()
 		}
 		labels := wrapTracked(r.s, SansSemiBold, labelSize, colLabelW-18, strings.ToUpper(label))
-		h = math.Max(h, bodySize*xAscent+float64(len(labels)-1)*labelLead+labelSize*descent)
+		h = math.Max(h, bodySize*xAscent+float64(float64(len(labels)-1)*labelLead)+labelSize*descent)
 		bs = append(bs, reportBlock{
 			h: h, gap: 20,
 			draw: func(s Surface, top float64, _ bool) {
 				for i, l := range labels {
-					trackedText(s, r.left, top+bodySize*xAscent+float64(i)*labelLead, SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
+					trackedText(s, r.left, top+bodySize*xAscent+float64(float64(i)*labelLead), SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
 				}
 				y := top
 				for i, p := range paras {
@@ -796,14 +803,14 @@ func (r *report) sourceBlocks(textX, textW float64) []reportBlock {
 		run := textRun{SansMedium, size, lead, Light.Text, Wrap(r.s, SansMedium, size, textW, SourceLine(r.d.Lang, i+1, src), 0)}
 		b := reportBlock{h: run.height(), gap: 5}
 		if i == 0 {
-			b.h = math.Max(b.h, bodySize*xAscent+float64(len(labels)-1)*labelLead+labelSize*descent)
+			b.h = math.Max(b.h, bodySize*xAscent+float64(float64(len(labels)-1)*labelLead)+labelSize*descent)
 			b.gap, b.keepNext = 20, len(r.d.SourceList) > 1
 		}
 		first := i == 0
 		b.draw = func(s Surface, top float64, _ bool) {
 			if first {
 				for j, l := range labels {
-					trackedText(s, r.left, top+bodySize*xAscent+float64(j)*labelLead, SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
+					trackedText(s, r.left, top+bodySize*xAscent+float64(float64(j)*labelLead), SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
 				}
 			}
 			run.draw(s, textX, top)
@@ -878,7 +885,7 @@ func (r *report) drawContents() {
 		widths[i] = s.Measure(SerifSemiBold, numSize, fmt.Sprint(sec.page+1)) + numGap + s.Measure(SansMedium, nameSize, sec.name)
 		total += widths[i]
 	}
-	gap, cut := minGap, total+minGap*float64(n-1) > avail
+	gap, cut := minGap, total+float64(minGap*float64(n-1)) > avail
 	if !cut && n > 2 {
 		gap = (avail - total) / float64(n-1)
 	}
@@ -891,7 +898,7 @@ func (r *report) drawContents() {
 		name := sec.name
 		w := widths[i]
 		if cut {
-			w = (avail - minGap*float64(n-1)) / float64(n)
+			w = (avail - float64(minGap*float64(n-1))) / float64(n)
 			name = fitLine(s, nameSize, cx+w-nx, name)
 		}
 		s.Text(nx, base-1, SansMedium, nameSize, Light.Text, name, AlignLeft)

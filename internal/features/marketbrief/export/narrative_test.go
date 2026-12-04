@@ -376,3 +376,23 @@ func TestReportMoversSideSpacing(t *testing.T) {
 		t.Errorf("Losers label baseline only %.1f below the last gainer row", gap)
 	}
 }
+
+// The movers heading is a contents entry of the cover, drawn plain (the
+// section heading itself is tracked uppercase); no movers, no entry.
+func TestReportContentsListsMovers(t *testing.T) {
+	for lang, name := range map[string]string{"en": "Large-cap movers", "pt-PT": "Maiores varia"} {
+		// pt-PT is cut to its column on the cover, so it is matched by prefix.
+		d := narrativeDoc(lang)
+		rec := pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+		DrawReport(rec, d)
+		if shownContains(textStrings(textOps(rec.RecordingSurface)), name) {
+			t.Errorf("%s: contents list movers without movers", lang)
+		}
+		d.Movers = moversFixture()
+		rec = pdfMetricsSurface{&RecordingSurface{W: testA4W, H: testA4H}, NewPDFSurface()}
+		DrawReport(rec, d)
+		if !shownContains(textStrings(textOps(rec.RecordingSurface)), name) {
+			t.Errorf("%s: contents lack %q", lang, name)
+		}
+	}
+}

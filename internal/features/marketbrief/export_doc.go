@@ -112,6 +112,10 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 		if e != nil {
 			doc.Catalysts = docCatalysts(e.Catalysts, lang)
 			doc.Movers = docMovers(e, r.Narrative, r.Items, lang)
+			if doc.Movers != nil {
+				// The market data are Yahoo's; the movers are FMP figures.
+				doc.MarketNotes = append(doc.MarketNotes, str.moversNote)
+			}
 		}
 	} else if len(narrative) > 0 {
 		lead := narrative[0]
@@ -195,7 +199,7 @@ func docCatalysts(cs []EditionCatalyst, lang string) []export.DocCatalyst {
 
 type docStrings struct {
 	theOpen, theClose, rates, commodities, asia, intradayChart, quote string
-	movers                                                            string
+	movers, moversNote                                                string
 	currencies, volatility, crypto                                    string
 	spread, bitcoinNote                                               string
 	marketData, published, lisbon                                     string
@@ -308,6 +312,7 @@ func docStringsFor(lang string) docStrings {
 			spread: "Spread 5s10s dos EUA", bitcoinNote: "A variação da Bitcoin é desde as 00:00 UTC.",
 			intradayChart: "gráfico intradiário", quote: "cotação",
 			movers:     "Maiores variações (grandes empresas)",
+			moversNote: "Maiores variações (grandes empresas): Financial Modeling Prep.",
 			marketData: "Dados de mercado", published: "Publicado", lisbon: "Lisboa",
 			closed: "encerrado (feriado)", shortened: "sessão reduzida", closesAt: "fecha às %s",
 			markets: docMarketsPT, names: docNamesPT,
@@ -323,6 +328,7 @@ func docStringsFor(lang string) docStrings {
 		spread: "US 5s10s spread", bitcoinNote: "Bitcoin's move is from 00:00 UTC.",
 		intradayChart: "intraday chart", quote: "quote",
 		movers:     "Large-cap movers",
+		moversNote: "Large-cap movers: Financial Modeling Prep.",
 		marketData: "Market data", published: "Published", lisbon: "Lisbon",
 		closed: "closed", holidayName: true, shortened: "shortened session", closesAt: "closes %s",
 		markets: docMarketsEN, names: docNamesEN,

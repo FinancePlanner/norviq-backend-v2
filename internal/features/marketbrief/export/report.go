@@ -291,7 +291,13 @@ func (r *report) blocks() []reportBlock {
 		add(r.crossBlocks()...)
 	}
 	if d.Narrative != nil {
-		add(r.narrativeBlocks(listed, open)...)
+		nb, moversAt := r.narrativeBlocks(listed, open)
+		if moversAt >= 0 {
+			// The movers heading is listed on the cover too; its index is
+			// relative to nb, which is added right after.
+			r.sections = append(r.sections, section{name: str.movers, block: len(bs) + moversAt})
+		}
+		add(nb...)
 	} else if len(d.Stories) > 0 {
 		title := str.developmentsClose
 		if strings.HasSuffix(d.EditionID, "-O") {
@@ -1011,8 +1017,9 @@ func (r *report) readBlock(text string) reportBlock {
 
 // narrativeBlocks are the narrative's items, its watch list and the
 // catalysts table, in reading order. listed and open are blocks()'s own: the
-// items' heading is the one the cover lists, as the stories' was.
-func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() bool) []reportBlock {
+// items' heading is the one the cover lists, as the stories' was. moversAt
+// is the index in the returned blocks of the movers heading, -1 without one.
+func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() bool) (blocks []reportBlock, moversAt int) {
 	d, str := r.d, r.str
 	var bs []reportBlock
 	n := d.Narrative
@@ -1034,7 +1041,11 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 			bs = append(bs, r.narrativeItemBlock(&n.Items[i], i == 0))
 		}
 	}
-	bs = append(bs, r.moversBlocks(open)...)
+	moversAt = -1
+	if mb := r.moversBlocks(open); len(mb) > 0 {
+		moversAt = len(bs)
+		bs = append(bs, mb...)
+	}
 	if len(n.Watch) > 0 {
 		bs = append(bs, r.heading(str.watch, str.analysisLabel, open()))
 		for i, w := range n.Watch {
@@ -1048,7 +1059,7 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 			bs = append(bs, r.catalystBlock(&d.Catalysts[i], i == 0, !shared))
 		}
 	}
-	return bs
+	return bs, moversAt
 }
 
 // sharedCatalystDate is the one date every catalyst carries, for the

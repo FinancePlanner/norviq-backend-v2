@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -1277,5 +1278,32 @@ func TestDocMoversFromEdition(t *testing.T) {
 	e.Movers = &EditionMovers{}
 	if d := BuildDoc(docBrief(LanguageEn), e, ""); d.Movers != nil {
 		t.Errorf("empty movers drew %+v", d.Movers)
+	}
+}
+
+// Movers are FMP figures, the market data are Yahoo's: the PDF says so, and
+// only when movers are drawn.
+func TestDocMoversDataNote(t *testing.T) {
+	notes := map[string]string{
+		LanguageEn:   "Large-cap movers: Financial Modeling Prep.",
+		LanguagePtPT: "Maiores variações (grandes empresas): Financial Modeling Prep.",
+	}
+	for lang, note := range notes {
+		mk := func(withMovers bool) *export.Doc {
+			r := citingBrief(lang)
+			r.Narrative = &Narrative{Items: []NarrativeItem{}}
+			e := sourceEdition()
+			if withMovers {
+				e.Movers = &EditionMovers{Gainers: []EditionMover{{Symbol: "NVDA", Name: "NVIDIA", Price: 182.4, ChangePct: 4.1}}}
+			}
+			d := BuildDoc(r, e, "")
+			return &d
+		}
+		if d := mk(true); !slices.Contains(d.MarketNotes, note) {
+			t.Errorf("%s notes = %q, want %q", lang, d.MarketNotes, note)
+		}
+		if d := mk(false); slices.Contains(d.MarketNotes, note) {
+			t.Errorf("%s: note without movers: %q", lang, d.MarketNotes)
+		}
 	}
 }

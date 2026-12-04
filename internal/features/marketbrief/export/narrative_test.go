@@ -396,3 +396,27 @@ func TestReportContentsListsMovers(t *testing.T) {
 		}
 	}
 }
+
+// moversRenderHashes are the sha256 of the Close PDF with movers (the
+// narrative fixture plus moversFixture), the golden the legacy hashes cannot
+// be: those predate movers and must never move.
+var moversRenderHashes = map[string]string{
+	"movers-en":    "012d9424ab9453c3348c0520a523d13fb0eaef3a69c04a4faa4858b47f442ed2",
+	"movers-pt-PT": "49e892532a583073ee2ff8d392cbad67961f508e88c6cf45e27e0bafe46c9cfc",
+}
+
+func TestReportMoversRenderPinned(t *testing.T) {
+	for name, lang := range map[string]string{"movers-en": "en", "movers-pt-PT": "pt-PT"} {
+		t.Run(name, func(t *testing.T) {
+			d := narrativeDoc(lang)
+			d.Movers = moversFixture()
+			b, _, err := Render(FormatPDF, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != moversRenderHashes[name] {
+				t.Errorf("PDF of %s changed: sha256 %s, want %s", name, got, moversRenderHashes[name])
+			}
+		})
+	}
+}

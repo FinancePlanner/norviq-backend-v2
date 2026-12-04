@@ -319,6 +319,14 @@ type MarketMover struct {
 	ChangePct float64 `json:"changePct"`
 }
 
+// LargeCapMover is one US large cap ranked by today's % change.
+type LargeCapMover struct {
+	Symbol, Name     string
+	Price, ChangePct float64
+	MarketCap        float64
+	Timestamp        int64 // unix seconds, from the FMP quote
+}
+
 // MarketHeatmapTile is one heatmap cell.
 type MarketHeatmapTile struct {
 	Symbol    string  `json:"symbol"`

@@ -140,22 +140,32 @@ func (s *Service) overviewMovers(ctx context.Context, gainers bool) []MarketMove
 	return out
 }
 
-func (s *Service) overviewHeatmap(ctx context.Context) []MarketHeatmapTile {
+// largeCapUniverse is the cached US large-cap screener list, biggest first.
+func (s *Service) largeCapUniverse(ctx context.Context) ([]FMPScreenerItem, error) {
 	var universe []FMPScreenerItem
-	if !s.Cache.Get(ctx, OverviewUniverseKey, &universe) {
-		fetched, err := s.FMP.TopMarketCapUniverse(ctx, overviewUniverseMax)
-		if err != nil {
-			s.logger().Warn("market.overview screener failed", "error", err)
-			return []MarketHeatmapTile{}
+	if s.Cache.Get(ctx, OverviewUniverseKey, &universe) {
+		return universe, nil
+	}
+	fetched, err := s.FMP.TopMarketCapUniverse(ctx, overviewUniverseMax)
+	if err != nil {
+		return nil, err
+	}
+	universe = make([]FMPScreenerItem, 0, len(fetched))
+	for _, it := range fetched {
+		if orDefault(it.MarketCap, 0) > 0 {
+			universe = append(universe, it)
 		}
-		universe = make([]FMPScreenerItem, 0, len(fetched))
-		for _, it := range fetched {
-			if orDefault(it.MarketCap, 0) > 0 {
-				universe = append(universe, it)
-			}
-		}
-		sort.SliceStable(universe, func(i, j int) bool { return orDefault(universe[i].MarketCap, 0) > orDefault(universe[j].MarketCap, 0) })
-		s.Cache.Set(ctx, OverviewUniverseKey, universe, s.Config.OverviewUniverseTTL)
+	}
+	sort.SliceStable(universe, func(i, j int) bool { return orDefault(universe[i].MarketCap, 0) > orDefault(universe[j].MarketCap, 0) })
+	s.Cache.Set(ctx, OverviewUniverseKey, universe, s.Config.OverviewUniverseTTL)
+	return universe, nil
+}
+
+func (s *Service) overviewHeatmap(ctx context.Context) []MarketHeatmapTile {
+	universe, err := s.largeCapUniverse(ctx)
+	if err != nil {
+		s.logger().Warn("market.overview screener failed", "error", err)
+		return []MarketHeatmapTile{}
 	}
 	if len(universe) == 0 {
 		return []MarketHeatmapTile{}

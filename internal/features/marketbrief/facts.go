@@ -91,6 +91,38 @@ type Facts struct {
 	Curve *FactCurve `json:"curve,omitempty"`
 	// Catalysts are the scheduled events still ahead, built by the server.
 	Catalysts []FactCatalyst `json:"catalysts,omitempty"`
+	// Movers are the US large caps that led and lagged the session; set for
+	// the Close edition only, when the movers fetch succeeded.
+	Movers *FactMovers `json:"movers,omitempty"`
+}
+
+// FactMover is one US large cap in the movers block.
+type FactMover struct {
+	Symbol        string  `json:"symbol"`
+	Name          string  `json:"name"`
+	Price         float64 `json:"price"`
+	ChangePercent float64 `json:"changePercent"`
+}
+
+// FactMovers is the session's top gainers and losers.
+type FactMovers struct {
+	Gainers []FactMover `json:"gainers"`
+	Losers  []FactMover `json:"losers"`
+}
+
+// MoverNumbers is the price and changePercent of every mover, for the
+// grounded-number check; nil when Movers is nil.
+func (f Facts) MoverNumbers() []float64 {
+	if f.Movers == nil {
+		return nil
+	}
+	var out []float64
+	for _, side := range [][]FactMover{f.Movers.Gainers, f.Movers.Losers} {
+		for _, m := range side {
+			out = append(out, m.Price, m.ChangePercent)
+		}
+	}
+	return out
 }
 
 // FactCurve is the 5s10s curve as the model sees it.

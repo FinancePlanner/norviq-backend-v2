@@ -942,3 +942,29 @@ func TestTranslateClientsWiring(t *testing.T) {
 		}
 	})
 }
+
+func TestMoversDefaultPayloadUnchanged(t *testing.T) {
+	h := newHarness(t, true)
+	h.seed()
+	e := marketbrief.Edition{
+		SchemaVersion: 2, ID: "MI-2026-10-09-C", Kind: "close", Status: "published",
+		Instruments: []marketbrief.EditionInstrument{}, Series: []marketbrief.EditionSeries{},
+		Movers: &marketbrief.EditionMovers{
+			Universe: "us_large_cap", AsOf: "2026-10-09T20:00:00Z",
+			Gainers: []marketbrief.EditionMover{{Symbol: "AAA", Name: "Alpha", Price: 10, ChangePct: 2}},
+			Losers:  []marketbrief.EditionMover{},
+		},
+	}
+	if err := h.repo.Save(context.Background(), both("2026-10-09", marketbrief.SlotEvening), "m", base.Add(38*time.Hour), &e); err != nil {
+		t.Fatal(err)
+	}
+	pat := h.pat("market:read")
+	plain := h.Do(http.MethodGet, "/v1/market/brief?slot=evening&date=2026-10-09", pat, nil)
+	if plain.Status != http.StatusOK || strings.Contains(string(plain.Body), "movers") {
+		t.Fatalf("default payload: %s", plain.Body)
+	}
+	full := h.Do(http.MethodGet, "/v1/market/brief?slot=evening&date=2026-10-09&include=edition", pat, nil)
+	if !strings.Contains(string(full.Body), `"movers"`) || !strings.Contains(string(full.Body), `"us_large_cap"`) {
+		t.Fatalf("include=edition lost movers: %s", full.Body)
+	}
+}

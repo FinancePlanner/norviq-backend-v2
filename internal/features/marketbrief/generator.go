@@ -64,6 +64,8 @@ type LLMGenerator struct {
 	Intraday yahoochart.IntradayProvider
 	News     newsprovider.Provider // nil without a configured news chain
 	Earnings EarningsCalendar
+	// Movers is nil when the movers feature is off: no block, no missing key.
+	Movers MoversSource
 	// ClaudeWebClient is nil unless the Haiku trial and its web search are on.
 	ClaudeWebClient ai.ChatClient
 	ClaudeWebModel  string
@@ -100,6 +102,10 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		logger.Warn("market_brief_calendar_expiring", "market", market, "date", due.TradingDate)
 	}
 	facts := buildFacts(due.Slot, due.TradingDate, quotes, g.headlines(ctx), g.calendar(ctx, due.TradingDate), sessions, at)
+	movers, moversReason := g.fetchMovers(ctx, due, sessions)
+	if movers != nil {
+		facts.Movers = movers.facts()
+	}
 	series := g.series(ctx, due, at, quotes)
 	attempts := []ProvenanceAttempt{}
 	// try runs one write attempt and records it; on success it translates
@@ -141,6 +147,12 @@ func (g *LLMGenerator) Generate(ctx context.Context, due Due) (GeneratedBrief, e
 		b.sources = editionSources(b.Responses, w.index)
 		e := buildEdition(due, quotes, dropped, series, sessions, b.Model, degraded, prov, catalysts, at)
 		e.Sources = b.sources
+		switch {
+		case movers != nil:
+			e.Movers = movers.edition()
+		case moversReason != "":
+			e.missing(MissingMovers, moversReason)
+		}
 		b.Edition = &e
 		return b, nil
 	}

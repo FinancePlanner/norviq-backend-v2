@@ -16,6 +16,7 @@ import (
 	"norviq-api/internal/config"
 	"norviq-api/internal/features/aiplatform"
 	"norviq-api/internal/features/earnings"
+	"norviq-api/internal/features/market"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
 	"norviq-api/internal/platform/newsprovider"
@@ -33,6 +34,9 @@ type Settings struct {
 	Enabled string `env:"MARKET_BRIEF_ENABLED"`
 	// PushEnabled gates the job's pushes, independently of Enabled.
 	PushEnabled string `env:"MARKET_BRIEF_PUSH_ENABLED"`
+	// MoversEnabled gates the Close edition's US large-cap movers (default
+	// on); the block also needs FMP_API_KEY.
+	MoversEnabled string `env:"MARKET_BRIEF_MOVERS_ENABLED"`
 	// Model is the web-search model (default DefaultModel).
 	Model string `env:"MARKET_BRIEF_MODEL"`
 	// YahooBaseURL is v2-only (Vapor hard-coded Yahoo's chart URL): test
@@ -56,6 +60,9 @@ func (s Settings) publicBaseURL() string {
 
 // IsEnabled is envBool("MARKET_BRIEF_ENABLED", default: false).
 func (s Settings) IsEnabled() bool { return config.Bool(s.Enabled, false) }
+
+// IsMoversEnabled is envBool("MARKET_BRIEF_MOVERS_ENABLED", default: true).
+func (s Settings) IsMoversEnabled() bool { return config.Bool(s.MoversEnabled, true) }
 
 // IsPushEnabled is envBool("MARKET_BRIEF_PUSH_ENABLED", default: false).
 func (s Settings) IsPushEnabled() bool { return config.Bool(s.PushEnabled, false) }
@@ -280,6 +287,13 @@ func NewLiveGenerator(d *server.Deps, s Settings) (*LLMGenerator, error) {
 		Fallback: func() ai.ChatClient { return p.Default },
 		Now:      time.Now,
 		Logger:   d.Logger,
+	}
+	if s.IsMoversEnabled() {
+		if svc, err := market.SharedService(d); err != nil {
+			d.Logger.Warn("market_brief_movers_unwired", "error", err.Error())
+		} else if svc.FMP != nil {
+			g.Movers = svc
+		}
 	}
 	// A nil *AnthropicClient inside ai.ChatClient would be a non-nil
 	// interface, so it is checked before it becomes a rung.

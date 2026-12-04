@@ -33,7 +33,7 @@ func alignedX(x, width float64, a Align) float64 {
 	case AlignRight:
 		return x - width
 	case AlignCenter:
-		return x - width/2
+		return x - float64(width/2)
 	default:
 		return x
 	}

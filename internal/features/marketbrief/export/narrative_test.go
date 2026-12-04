@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -16,43 +15,25 @@ import (
 // deterministic (TestReportPDFBytes renders twice and compares), so a brief
 // without a narrative must still render to exactly these bytes.
 //
-// Three fixtures (many, rich-en, rich-pt-PT) render architecture-dependent
-// bytes (float rounding at a 2-decimal coordinate boundary), so they are
-// pinned per runtime.GOARCH in legacyArchRenderHashes. Both sets were
-// reproduced from the pre-narrative renderer (commit 23f2c37) on each
-// architecture. Production builds linux/amd64. An architecture with no pin
-// fails the test; it never accepts another architecture's hash.
+// One set of pins holds on amd64 and arm64. Layout arithmetic rounds each
+// product explicitly (see textBox), so arm64's fused multiply-add cannot move
+// a coordinate across fpdf's 2-decimal rounding. These are the bytes
+// production (linux/amd64) emits. The chart points of the rich, full and
+// open fixtures are not bit-identical across architectures (math.Pow and
+// math.Sin differ in the last bit); they do not cross a rounding boundary
+// today.
 var legacyRenderHashes = map[string]string{
 	"en":             "5de526a9425ccf86d9c9ffd1bc6a9ea56d3b06985aafd9b0af5b73765d74eb41",
 	"pt-PT":          "155c856782518df5f6ac88cef9693095beb7c9abc4af306d2c407be31c61b775",
 	"legacy":         "e92376265e8c144591dc063c984fc38fe59df1e8c201ae98686cefb10548cdfe",
 	"open-en":        "980053418c5bd97ce717ee44f4866c740d72147da73188cc1ec835422c1d50c6",
+	"many":           "efef9cad42a9f264828c87774628c63cc700592c88535920cb8fc5273bd69c7e",
+	"rich-en":        "b3aca72779d443b465e5fd5582d223d3306d4f07fbb8ba88ce2be15127c7f585",
+	"rich-pt-PT":     "12d460a98ac66ae871a37718620295ff88feb299fd9002bbdfbeeaaa6dd4f93d",
 	"worst":          "1a6d9fb55d965b327a1570286f131653e9c2e60f586c07b113984b7d7af47120",
 	"full":           "d02716c2615fb3b8c536879b96f1655995054b0221992ecee70992e0c41d1abd",
 	"snapshot-en":    "e76d454b38559a617b1d8a81ee95b5381c17b7bccccb96aed89e77fcd2248a9d",
 	"snapshot-pt-PT": "9bdddfa432901a74f125e551ece1f2bec7c265f3f5266845c87432ff4befdb23",
-}
-
-var legacyArchRenderHashes = map[string]map[string]string{
-	"arm64": {
-		"many":       "1f32562c94259d820c641318952bec88a5b66792042037bf8a50fc2e6c776e84",
-		"rich-en":    "079a9ec98de9372b4bfce6961f382ae858a329979cf4c004a9f1a7fd94ffbce4",
-		"rich-pt-PT": "6ec2e0909022e0fa489ac3df01b465764e2986bc902f04643f12c59fc4708b03",
-	},
-	"amd64": {
-		"many":       "efef9cad42a9f264828c87774628c63cc700592c88535920cb8fc5273bd69c7e",
-		"rich-en":    "b3aca72779d443b465e5fd5582d223d3306d4f07fbb8ba88ce2be15127c7f585",
-		"rich-pt-PT": "12d460a98ac66ae871a37718620295ff88feb299fd9002bbdfbeeaaa6dd4f93d",
-	},
-}
-
-// legacyPin returns the pinned hash of a fixture for the running architecture.
-func legacyPin(name string) (string, bool) {
-	if h, ok := legacyRenderHashes[name]; ok {
-		return h, true
-	}
-	h, ok := legacyArchRenderHashes[runtime.GOARCH][name]
-	return h, ok
 }
 
 func TestReportLegacyRenderUnchanged(t *testing.T) {
@@ -61,14 +42,14 @@ func TestReportLegacyRenderUnchanged(t *testing.T) {
 		"open-en": openDoc(), "many": manyStoriesDoc(), "rich-en": richReportDoc("en"), "rich-pt-PT": richReportDoc("pt-PT"),
 		"worst": worstCaseDoc(), "full": fullCoverDoc(), "snapshot-en": snapshotDoc("en"), "snapshot-pt-PT": snapshotDoc("pt-PT"),
 	}
-	if want := len(legacyRenderHashes) + len(legacyArchRenderHashes[runtime.GOARCH]); len(docs) != want {
-		t.Fatalf("%d docs, %d hashes for GOARCH=%s", len(docs), want, runtime.GOARCH)
+	if len(docs) != len(legacyRenderHashes) {
+		t.Fatalf("%d docs, %d hashes", len(docs), len(legacyRenderHashes))
 	}
 	for name, d := range docs {
 		t.Run(name, func(t *testing.T) {
-			want, ok := legacyPin(name)
+			want, ok := legacyRenderHashes[name]
 			if !ok {
-				t.Fatalf("no legacy render pin for fixture %q on GOARCH=%s", name, runtime.GOARCH)
+				t.Fatalf("no legacy render pin for fixture %q", name)
 			}
 			b, _, err := Render(FormatPDF, d)
 			if err != nil {

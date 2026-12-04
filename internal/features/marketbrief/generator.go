@@ -380,7 +380,16 @@ func (g *LLMGenerator) write(ctx context.Context, client ai.ChatClient, webSearc
 	for _, e := range facts.Earnings {
 		reporting = append(reporting, e.Symbol)
 	}
-	v, err := validateDraft(d, slot, facts.GroundedNumbers(), index, reporting)
+	if facts.Movers != nil {
+		for _, side := range [][]FactMover{facts.Movers.Gainers, facts.Movers.Losers} {
+			for _, m := range side {
+				reporting = append(reporting, m.Symbol)
+			}
+		}
+	}
+	grounded := facts.GroundedNumbers()
+	itemGrounded := append(slices.Clone(grounded), facts.MoverNumbers()...)
+	v, err := validateDraft(d, slot, grounded, itemGrounded, index, reporting)
 	if err != nil {
 		return written{}, err
 	}

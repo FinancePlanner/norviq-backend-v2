@@ -54,22 +54,22 @@ func citing(summary, url string) enDraftItem {
 
 func TestValidateMatchesCanonicalSource(t *testing.T) {
 	idx := newSourceIndex([]ai.WebSource{{URL: "https://www.reuters.com/markets/x/", Title: "X"}}, nil)
-	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://reuters.com/markets/x#a")), SlotMorning, nil, idx, nil)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://reuters.com/markets/x#a")), SlotMorning, nil, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || out.Items[0].SourceURL == nil || *out.Items[0].SourceURL != "https://www.reuters.com/markets/x/" {
 		t.Fatalf("listed: %+v %v", out, err)
 	}
-	out, err = validateDraft(enWith(citing("S&P futures rose 9.99%", "https://reuters.com/markets/other")), SlotMorning, nil, idx, nil)
+	out, err = validateDraft(enWith(citing("S&P futures rose 9.99%", "https://reuters.com/markets/other")), SlotMorning, nil, nil, idx, nil)
 	if err != nil || out.Dropped != 1 || out.Ungrounded != 1 || out.Unlisted != 1 || len(out.Items) != 3 {
 		t.Fatalf("unlisted ungrounded: %+v %v", out, err)
 	}
-	out, err = validateDraft(enWith(citing("Futures were quiet.", "https://reuters.com/markets/other")), SlotMorning, nil, idx, nil)
+	out, err = validateDraft(enWith(citing("Futures were quiet.", "https://reuters.com/markets/other")), SlotMorning, nil, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || len(out.Items) != 4 || out.Items[0].SourceURL != nil {
 		t.Fatalf("unlisted grounded: %+v %v", out, err)
 	}
 }
 
 func TestValidateNilIndexKeepsAnyHTTPS(t *testing.T) {
-	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://anything.example/p")), SlotMorning, nil, nil, nil)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://anything.example/p")), SlotMorning, nil, nil, nil, nil)
 	if err != nil || out.Dropped != 0 || *out.Items[0].SourceURL != "https://anything.example/p" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -77,7 +77,7 @@ func TestValidateNilIndexKeepsAnyHTTPS(t *testing.T) {
 
 func TestValidateHeadlineURLAllowedOnWebRung(t *testing.T) {
 	idx := newSourceIndex([]ai.WebSource{}, []FactHeadline{{Title: "H1", URL: ptr("https://feeds.example/h1")}})
-	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://feeds.example/h1")), SlotMorning, nil, idx, nil)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://feeds.example/h1")), SlotMorning, nil, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || *out.Items[0].SourceURL != "https://feeds.example/h1" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -188,7 +188,7 @@ func TestIndexStoresCleanHTTPSURLs(t *testing.T) {
 	if s, ok := idx.lookup("https://x.com/a"); !ok || s.URL != "https://www.x.com/a" {
 		t.Errorf("padded web url: %+v %v", s, ok)
 	}
-	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://h.example/p")), SlotMorning, nil, idx, nil)
+	out, err := validateDraft(enWith(citing("S&P futures rose 9.99%", "https://h.example/p")), SlotMorning, nil, nil, idx, nil)
 	if err != nil || out.Dropped != 0 || httpsURL(out.Items[0].SourceURL) == nil {
 		t.Fatalf("%+v %v", out, err)
 	}

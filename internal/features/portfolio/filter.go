@@ -75,8 +75,8 @@ func (r ResolvedFilter) CashBalance(ctx context.Context, db portfoliocoredb.DBTX
 // LoadValuation is PortfolioFilterResolver.loadValuation: the filter's
 // holdings priced as /v1/portfolio/summary prices them, in the filter's base
 // currency. Converting, a single portfolio's cash converts per currency into
-// that base (ConvertCashInto) and the currencies it could not convert join
-// FxMissing; otherwise, and for the all-portfolios filter, the cash is
+// that base (ConvertCashInto): the currencies it could not convert join
+// FxMissing, and what it converted joins Fx (the older fixing); otherwise, and for the all-portfolios filter, the cash is
 // CashBalance as before.
 func (r ResolvedFilter) LoadValuation(ctx context.Context, db portfoliodb.DBTX, svc ValuationService, rates fx.Rates) (Valuation, error) {
 	stocks, err := r.Stocks(ctx, db)
@@ -95,7 +95,7 @@ func (r ResolvedFilter) LoadValuation(ctx context.Context, db portfoliodb.DBTX, 
 	if err != nil {
 		return Valuation{}, err
 	}
-	cash, missing, err := ConvertCashInto(ctx, rates, byCcy, r.BaseCurrency, now)
+	cash, book, err := convertCashBook(ctx, rates, byCcy, r.BaseCurrency, now)
 	if err != nil {
 		return Valuation{}, err
 	}
@@ -103,6 +103,7 @@ func (r ResolvedFilter) LoadValuation(ctx context.Context, db portfoliodb.DBTX, 
 	if err != nil {
 		return Valuation{}, err
 	}
-	v.FxMissing = unionMissing(v.FxMissing, missing)
+	v.FxMissing = unionMissing(v.FxMissing, book.fxMissing())
+	v.Fx = v.Fx.with(book)
 	return v, nil
 }

@@ -135,12 +135,12 @@ func (v SnapshotValuator) Value(ctx context.Context, userID, listID uuid.UUID, a
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
-	amount, cashMissing, err := cash.on(ctx, v.rates(), base, day)
+	amount, cashMissing, cashAsOf, err := cash.on(ctx, v.rates(), base, day)
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
 	if len(stocks) == 0 {
-		return SnapshotValuation{CashBalance: round2(amount), Currency: base, FxMissing: cashMissing}, nil
+		return SnapshotValuation{CashBalance: round2(amount), Currency: base, FxMissing: cashMissing, FxAsOf: cashAsOf}, nil
 	}
 	prices, closes, err := v.prices(ctx, stockSymbols(stocks), day, pricing)
 	if err != nil {
@@ -151,6 +151,7 @@ func (v SnapshotValuator) Value(ctx context.Context, userID, listID uuid.UUID, a
 		return SnapshotValuation{}, err
 	}
 	out.FxMissing = unionMissing(out.FxMissing, cashMissing)
+	out.FxAsOf = olderAsOf(out.FxAsOf, cashAsOf)
 	return out, nil
 }
 
@@ -178,13 +179,18 @@ func (v SnapshotValuator) listCash(ctx context.Context, userID, listID uuid.UUID
 }
 
 // on is the cash in base on day: converting, per currency at day's rates
-// (ConvertCashInto), with the currencies it could not convert; otherwise the
-// raw total, as before.
-func (c snapshotCash) on(ctx context.Context, rates fx.Rates, base string, day time.Time) (float64, []string, error) {
+// (ConvertCashInto), with the currencies it could not convert and the oldest
+// fixing it used (nil when it converted nothing); otherwise the raw total, as
+// before.
+func (c snapshotCash) on(ctx context.Context, rates fx.Rates, base string, day time.Time) (amount float64, missing []string, asOf *time.Time, err error) {
 	if c.byCcy == nil {
-		return c.raw, nil, nil
+		return c.raw, nil, nil, nil
 	}
-	return ConvertCashInto(ctx, rates, c.byCcy, base, day)
+	amount, book, err := convertCashBook(ctx, rates, c.byCcy, base, day)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	return amount, book.fxMissing(), book.fxAsOf(), nil
 }
 
 // HistoricalSeries is historicalSeries(userId:portfolioListId:from:to:on:):
@@ -271,7 +277,7 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 				}
 			}
 		}
-		amount, cashMissing, err := cash.on(ctx, rates, base, day)
+		amount, cashMissing, cashAsOf, err := cash.on(ctx, rates, base, day)
 		if err != nil {
 			return nil, err
 		}
@@ -280,6 +286,7 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 			return nil, err
 		}
 		val.FxMissing = unionMissing(val.FxMissing, cashMissing)
+		val.FxAsOf = olderAsOf(val.FxAsOf, cashAsOf)
 		out = append(out, SeriesDay{Day: day, Valuation: val})
 	}
 	return out, nil

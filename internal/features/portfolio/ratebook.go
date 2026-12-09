@@ -94,3 +94,31 @@ func (b *rateBook) provenance() Provenance {
 	date, src := at.Format("2006-01-02"), b.source
 	return Provenance{Source: &src, AsOf: &date, Converted: true}
 }
+
+// with is p merged with what b converted: converted when either converted,
+// the older fixing date, and p's source unless p has none (the book's first
+// source, as for holdings). A book that converted nothing leaves p as it is.
+func (p Provenance) with(b *rateBook) Provenance {
+	q := b.provenance()
+	if !q.Converted {
+		return p
+	}
+	if !p.Converted {
+		return q
+	}
+	if p.AsOf == nil || *q.AsOf < *p.AsOf { // YYYY-MM-DD sorts as dates
+		p.AsOf = q.AsOf
+	}
+	if p.Source == nil || *p.Source == "" {
+		p.Source = q.Source
+	}
+	return p
+}
+
+// olderAsOf is the older of two fixing dates; nil only when both are nil.
+func olderAsOf(a, b *time.Time) *time.Time {
+	if a == nil || (b != nil && b.Before(*a)) {
+		return b
+	}
+	return a
+}

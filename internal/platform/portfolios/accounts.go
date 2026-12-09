@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/store/portfoliocoredb"
 	"norviq-api/internal/store/portfoliodb"
 
@@ -55,11 +56,11 @@ func TotalCashBalance(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.
 
 // CashByCurrency is the portfolio's cash split by currency: the rows
 // TotalCashBalance sums (latestCashRows, each floored at zero, plus the
-// portfolio's manual cash positions, each floored at zero), keyed by the
-// trimmed, uppercased code, so its values always sum to TotalCashBalance. A
-// lone BASE row (an account with no other currency) is keyed by its
-// account's base currency. The flag-on valuations convert it per currency;
-// TotalCashBalance stays the flag-off path.
+// portfolio's manual cash positions, each floored at zero), keyed by ISO code
+// (addCash), so its values sum to TotalCashBalance whenever no minor-unit
+// code is stored. A lone BASE row (an account with no other currency) is
+// keyed by its account's base currency. The flag-on valuations convert it per
+// currency; TotalCashBalance stays the flag-off path.
 func CashByCurrency(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.UUID, portfolioID uuid.UUID) (map[string]float64, error) {
 	q := portfoliocoredb.New(db)
 	rows, err := latestCashRows(ctx, q, userID, &portfolioID)
@@ -69,12 +70,11 @@ func CashByCurrency(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.UU
 	out := map[string]float64{}
 	var lone []uuid.UUID // accounts whose only currency is BASE
 	for _, b := range rows {
-		code := strings.ToUpper(strings.TrimSpace(b.Currency))
-		if code == BaseCashCurrency {
+		if strings.ToUpper(strings.TrimSpace(b.Currency)) == BaseCashCurrency {
 			lone = append(lone, b.AccountID)
 			continue
 		}
-		out[code] += max(0, b.Balance)
+		addCash(out, b.Currency, b.Balance)
 	}
 	if len(lone) > 0 {
 		bases, err := q.AccountBaseCurrencies(ctx, lone)
@@ -83,11 +83,11 @@ func CashByCurrency(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.UU
 		}
 		baseOf := make(map[uuid.UUID]string, len(bases))
 		for _, a := range bases {
-			baseOf[a.ID] = strings.ToUpper(strings.TrimSpace(a.BaseCurrency))
+			baseOf[a.ID] = a.BaseCurrency
 		}
 		for _, b := range rows {
 			if strings.ToUpper(strings.TrimSpace(b.Currency)) == BaseCashCurrency {
-				out[baseOf[b.AccountID]] += max(0, b.Balance)
+				addCash(out, baseOf[b.AccountID], b.Balance)
 			}
 		}
 	}
@@ -96,9 +96,22 @@ func CashByCurrency(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.UU
 		return nil, err
 	}
 	for _, m := range manual {
-		out[strings.ToUpper(strings.TrimSpace(m.Currency))] += max(0, m.Balance)
+		addCash(out, m.Currency, m.Balance)
 	}
 	return out, nil
+}
+
+// addCash adds balance, floored at zero, under its currency's ISO code. The
+// trimmed code goes through fx.Normalize before any uppercasing, so a
+// minor-unit code (GBp, ZAc) scales to its ISO unit; a code it rejects is
+// keyed trimmed and uppercased, and finds no rate.
+func addCash(out map[string]float64, currency string, balance float64) {
+	code := strings.TrimSpace(currency)
+	if iso, factor, ok := fx.Normalize(code); ok {
+		out[iso] += max(0, balance) * factor
+		return
+	}
+	out[strings.ToUpper(code)] += max(0, balance)
 }
 
 // BaseCashCurrency is the code an IBKR ledger uses for the account's total in

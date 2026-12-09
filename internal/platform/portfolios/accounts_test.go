@@ -272,3 +272,37 @@ func TestCashByCurrencyMatchesTotal(t *testing.T) {
 		})
 	}
 }
+
+// A minor-unit code is normalised before it is keyed: pence and cents scale
+// to pounds and rand, instead of being read as pounds or as an unknown code.
+func TestCashByCurrencyScalesMinorUnits(t *testing.T) {
+	app := testutil.NewApp(t, nil)
+	ctx := context.Background()
+	db := app.Deps.DB
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	user := createUser(t, app, "cash-minor-units@example.com")
+	list := uuid.New()
+	exec(`INSERT INTO portfolio_lists (id, user_id, name, created_at) VALUES ($1, $2, 'Minor', now())`, list, user)
+	for _, c := range []struct {
+		currency string
+		balance  float64
+	}{{"GBP", 3}, {"GBp", 250}, {" ZAc", 1000}} {
+		acct := uuid.New()
+		exec(`INSERT INTO accounts (id, user_id, external_id, broker, base_currency, portfolio_id, created_at) VALUES ($1, $2, $3, 'manual', 'GBP', $4, now())`,
+			acct, user, "minor-"+acct.String(), list)
+		exec(`INSERT INTO cash_balances (id, account_id, currency, balance, as_of, created_at) VALUES ($1, $2, $3, $4, current_date, now())`,
+			uuid.New(), acct, c.currency, c.balance)
+	}
+	got, err := portfolios.CashByCurrency(ctx, db, user, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]float64{"GBP": 5.5, "ZAR": 10}; !maps.Equal(got, want) {
+		t.Fatalf("CashByCurrency = %v, want %v", got, want)
+	}
+}

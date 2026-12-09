@@ -154,6 +154,10 @@ func TestSnapshotConvertsCashPerCurrency(t *testing.T) {
 	if cash != 200 || !slices.Equal(missing, []string{"JPY"}) {
 		t.Fatalf("snapshot cash %v fx_missing %v, want 200 [JPY]", cash, missing)
 	}
+	// The cash conversion is the row's only one: its fixing dates the row.
+	if r := h.fxSnapshot(user); r.asOf == nil || !r.asOf.Equal(portfolio.StartOfDay(friday)) {
+		t.Fatalf("fx_as_of %v, want %v", r.asOf, portfolio.StartOfDay(friday))
+	}
 }
 
 // The historical series converts the same cash per currency on each day it
@@ -176,7 +180,54 @@ func TestHistoricalSeriesConvertsCashPerCurrency(t *testing.T) {
 		t.Fatalf("series %+v", series)
 	}
 	v := series[0].Valuation
-	if v.CashBalance != 200 || v.MarketValue != 12 || !slices.Equal(v.FxMissing, []string{"JPY"}) {
+	if v.CashBalance != 200 || v.MarketValue != 12 || !slices.Equal(v.FxMissing, []string{"JPY"}) || v.FxAsOf == nil || !v.FxAsOf.Equal(portfolio.StartOfDay(friday)) {
 		t.Fatalf("valuation %+v", v)
+	}
+}
+
+// Foreign cash converted is a conversion: the single-portfolio summary's fx
+// provenance and the snapshot's fx_as_of say so, with the cash fixing's date,
+// both when every holding is in the base and when a holding's fixing is newer
+// than the cash's (the oldest fixing wins).
+func TestCashConversionCarriesProvenance(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	now := time.Now().UTC()
+	day := func(back int) string { return now.AddDate(0, 0, -back).Format("2006-01-02") }
+	for name, tc := range map[string]struct {
+		symbol, currency string
+		price            float64
+		holdingRate      string // ECB fixing for the holding's currency, today; "" when it is the base
+		cashRateBack     int    // days back of the only USD fixing
+		total            float64
+	}{
+		"holdings in the base": {"EURCO", "EUR", 60, "", 2, 120 + 200},
+		"cash fixing older":    {"NOVO", "DKK", 700, "7.0", 3, 200 + 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newJobHarness(t)
+			user := h.CreateUser("cash-provenance@example.com")
+			l := h.listRow(user, "Euro", "actual")
+			h.exec(`UPDATE portfolio_lists SET base_currency = 'EUR' WHERE id = $1`, l.ID)
+			l.BaseCurrency = "EUR"
+			h.stockIn(user, l.ID, tc.symbol, 2, 50, ptr(tc.currency))
+			h.exec(`INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES (gen_random_uuid(), 'test', $1, $2, $3, $4, now())`,
+				tc.symbol, tc.currency, tc.price, now)
+			h.quoteSet(map[string]marketdata.QuoteResponse{tc.symbol: {Symbol: tc.symbol, Currency: tc.currency, CurrentPrice: tc.price}})
+			h.cashRow(h.account(user, &l.ID, "manual"), "USD", 250)
+			if tc.holdingRate != "" {
+				h.fxOn(day(0), tc.currency, tc.holdingRate)
+			}
+			h.fxOn(day(tc.cashRateBack), "USD", "1.25")
+			want := day(tc.cashRateBack)
+
+			s := h.summary(t, user, l.ID)
+			if !near2(s.TotalValue, tc.total) || !s.Fx.Converted || s.Fx.AsOf == nil || *s.Fx.AsOf != want || s.Fx.Source == nil || *s.Fx.Source != "ECB" {
+				t.Fatalf("summary total %v fx %+v (asOf %v), want %v converted as of %s", s.TotalValue, s.Fx, s.Fx.AsOf, tc.total, want)
+			}
+			h.capture(l, now)
+			if r := h.fxSnapshot(user); r.asOf == nil || r.asOf.Format("2006-01-02") != want {
+				t.Fatalf("snapshot fx_as_of %v, want %s", r.asOf, want)
+			}
+		})
 	}
 }

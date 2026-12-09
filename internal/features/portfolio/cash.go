@@ -17,8 +17,20 @@ import (
 // amount looks nothing up. Never 1:1: only rates convert. Only fx.ErrMissing
 // is absorbed; other rate errors are returned.
 func ConvertCashInto(ctx context.Context, rates fx.Rates, cash map[string]float64, to string, day time.Time) (amount float64, missing []string, err error) {
+	amount, book, err := convertCashBook(ctx, rates, cash, to, day)
+	if err != nil {
+		return 0, nil, err
+	}
+	return amount, book.fxMissing(), nil
+}
+
+// convertCashBook is ConvertCashInto returning the book it converted
+// through, so a caller can also report its provenance: the oldest fixing and
+// the source of the foreign cash it converted (fxAsOf, Provenance.with).
+func convertCashBook(ctx context.Context, rates fx.Rates, cash map[string]float64, to string, day time.Time) (float64, *rateBook, error) {
 	book := newRateBook(rates, to, day)
-	if amount, err = book.convertCash(ctx, cash); err != nil {
+	amount, err := book.convertCash(ctx, cash)
+	if err != nil {
 		return 0, nil, err
 	}
 	if len(book.missing) > 0 {
@@ -26,7 +38,7 @@ func ConvertCashInto(ctx context.Context, rates fx.Rates, cash map[string]float6
 			return 0, nil, err
 		}
 	}
-	return amount, book.fxMissing(), nil
+	return amount, book, nil
 }
 
 // convertCash is cash per currency converted into the book's base through

@@ -1,14 +1,21 @@
 package assistant_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"norviq-api/internal/features/assistant"
 	"norviq-api/internal/platform/ai"
+	"norviq-api/internal/platform/cache"
+	"norviq-api/internal/server"
 )
 
 var viewScopes = []string{"home", "portfolio", "expenses", "crypto", "markets", "economy", "reports", "tax"}
@@ -245,5 +252,59 @@ func TestViewSummaryCapIsItsOwnBucketAndSkipsCacheHits(t *testing.T) {
 	r = e.Do("GET", viewPath("crypto"), tok, nil)
 	if r.Status != 200 || !strings.Contains(string(r.Body), `"title":"Crypto holdings snapshot"`) || !strings.Contains(string(r.Body), `"highlights":[]`) || e.chat.count() != calls {
 		t.Fatalf("dataset failure %d %s", r.Status, r.Body)
+	}
+}
+
+// countingCache counts the view summary's cache reads and writes.
+type countingCache struct {
+	cache.Cache
+	mu         sync.Mutex
+	gets, sets int
+}
+
+func (c *countingCache) Get(ctx context.Context, key string, v any) bool {
+	c.mu.Lock()
+	c.gets++
+	c.mu.Unlock()
+	return c.Cache.Get(ctx, key, v)
+}
+
+func (c *countingCache) Set(ctx context.Context, key string, v any, ttl int) {
+	c.mu.Lock()
+	c.sets++
+	c.mu.Unlock()
+	c.Cache.Set(ctx, key, v, ttl)
+}
+
+// While FX valuation is enabled the cache key carries the display currency.
+// When that lookup fails the summary is still generated, the failure is
+// logged at warn level, and the cache is neither read nor written: no key is
+// known to be the right one. The lookup fails here because the default
+// portfolio's base currency, its fallback, cannot be read.
+func TestViewSummaryDisplayLookupErrorFallsBack(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	var logs bytes.Buffer
+	counting := &countingCache{Cache: cache.NewMemory()}
+	e := newInsightsEnv(t, nil, str(`{"title":"Spend","body":"You spent."}`), func(d *server.Deps) {
+		d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		assistant.SetViewSummaryCache(d, counting)
+	})
+	_, tok := e.pro("vs-lookup@example.com")
+	if _, err := e.Deps.DB.Exec(t.Context(), `ALTER TABLE portfolio_lists RENAME COLUMN base_currency TO base_currency_unreadable`); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		r := e.Do("GET", viewPath("expenses"), tok, nil)
+		expectStatus(t, r, 200)
+		if !strings.Contains(string(r.Body), `"title":"Spend"`) || !strings.Contains(string(r.Body), `"isCached":false`) {
+			t.Fatalf("summary %s", r.Body)
+		}
+	}
+	if e.chat.count() != 2 || counting.gets != 0 || counting.sets != 0 {
+		t.Fatalf("calls %d, cache gets %d sets %d", e.chat.count(), counting.gets, counting.sets)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "ai_view_summary_display_currency_failed scope=expenses") {
+		t.Fatalf("logs %s", logs.String())
 	}
 }

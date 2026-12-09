@@ -3,10 +3,16 @@ package portfolio
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
 	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/portfolios"
+	"norviq-api/internal/store/portfoliocoredb"
+	"norviq-api/internal/store/portfoliodb"
+
+	"github.com/google/uuid"
 )
 
 // ConvertCashInto is cash (portfolios.CashByCurrency: amounts per currency,
@@ -22,6 +28,48 @@ func ConvertCashInto(ctx context.Context, rates fx.Rates, cash map[string]float6
 		return 0, nil, err
 	}
 	return amount, book.fxMissing(), nil
+}
+
+// CashTotal is cash converted into one currency: Amount rounded to the cent
+// and floored at zero, FxMissing the currencies left out for want of a rate
+// (sorted, unique; nil when none) and Fx the provenance of the rates used.
+type CashTotal struct {
+	Amount    float64
+	FxMissing []string
+	Fx        Provenance
+}
+
+// CashAcross is ValueAcross's cash component on its own: each of the user's
+// actual portfolios' cash (portfolios.CashByCurrency, rows floored at zero)
+// converted into to at day's rates through one rate book, list by list in
+// the same order, summed and floored at zero the same way. For the same
+// user, rates and day Amount equals the cross-portfolio `cash` component;
+// FxMissing and Fx cover the cash alone. Call it only with converting rates:
+// it is the flag-on reading.
+func CashAcross(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, rates fx.Rates, to string, day time.Time) (CashTotal, error) {
+	ids, err := portfoliocoredb.New(db).ActualPortfolioListIDs(ctx, userID)
+	if err != nil {
+		return CashTotal{}, err
+	}
+	book := newRateBook(rates, to, day)
+	cash := 0.0
+	for _, id := range ids {
+		byCcy, err := portfolios.CashByCurrency(ctx, db, userID, id)
+		if err != nil {
+			return CashTotal{}, err
+		}
+		converted, err := book.convertCash(ctx, byCcy)
+		if err != nil {
+			return CashTotal{}, err
+		}
+		cash += converted
+	}
+	if len(book.missing) > 0 {
+		if err := book.noteMissingTarget(ctx); err != nil {
+			return CashTotal{}, err
+		}
+	}
+	return CashTotal{Amount: round2(math.Max(0, cash)), FxMissing: book.fxMissing(), Fx: book.provenance()}, nil
 }
 
 // convertCashBook is ConvertCashInto returning the book it converted

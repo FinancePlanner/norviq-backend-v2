@@ -172,10 +172,12 @@ type snapshotRow struct {
 	// dailyChange is the holding's absolute day change in the display
 	// currency. rate converts its stored closes into the display currency,
 	// and calendarOut leaves it out of the calendar when there is no such
-	// rate.
-	dailyChange *float64
-	rate        *float64
-	calendarOut bool
+	// rate; calendarMissing names the currency when it is out for want of a
+	// rate ("" when out for want of a cached quote).
+	dailyChange     *float64
+	rate            *float64
+	calendarOut     bool
+	calendarMissing string
 }
 
 type quote struct {
@@ -258,14 +260,21 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 	if err != nil {
 		return ViewModel{}, err
 	}
-	return ViewModel{
+	missing, err := calendarFxMissing(ctx, cv, snapshots, history)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	m := ViewModel{
 		GeneratedAt:    generatedAt,
 		ImportedStocks: buildImportedStocks(snapshots, notesBySymbol, history, asOf),
 		Watchlist:      buildWatchlist(watchlistSymbols, notesBySymbol, targetsBySymbol, opts.Top),
 		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
-	}.withRun(cv), nil
+	}.withRun(cv)
+	// The calendar's own missing rates join the run's.
+	m.FxMissing = missing
+	return m, nil
 }
 
 // overviewLegacy is the overview while FX valuation is disabled: every stock

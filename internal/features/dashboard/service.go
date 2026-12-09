@@ -7,8 +7,11 @@ import (
 	"time"
 
 	"norviq-api/internal/features/expenses"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/features/statistics"
+	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/dashboarddb"
+	"norviq-api/internal/store/portfoliodb"
 
 	"github.com/google/uuid"
 )
@@ -32,6 +35,10 @@ type Service struct {
 	Stats   OverviewSource
 	Q       dashboarddb.Querier
 	Reports MonthlyReports
+	// DB is what the insights cash buffer reads while FX valuation is
+	// enabled: the actual portfolios' cash, the display currency and the
+	// stored rates.
+	DB portfoliodb.DBTX
 }
 
 // round2 is Swift's `(value * 100).rounded() / 100` (half away from zero).
@@ -141,21 +148,44 @@ func (s *Service) DashboardFor(ctx context.Context, userID uuid.UUID, acceptLang
 	return resp, nil
 }
 
-// Insights is DefaultDashboardService.insights.
+// Insights is DefaultDashboardService.insights, for a caller with no request
+// (the assistant).
 func (s *Service) Insights(ctx context.Context, userID uuid.UUID) (InsightsResponse, error) {
-	// Cash buffer: every cash balance on the user's accounts.
-	accountIDs, err := s.Q.AccountIDsByUser(ctx, userID)
-	if err != nil {
-		return InsightsResponse{}, err
-	}
+	return s.InsightsFor(ctx, userID, "")
+}
+
+// InsightsFor is Insights for a request with acceptLanguage, the display
+// currency's locale fallback while FX valuation is enabled.
+func (s *Service) InsightsFor(ctx context.Context, userID uuid.UUID, acceptLanguage string) (InsightsResponse, error) {
+	var labels InsightsResponse
 	cashBuffer := 0.0
-	if len(accountIDs) > 0 {
-		balances, err := s.Q.CashBalancesByAccounts(ctx, accountIDs)
+	if portfolio.FxValuationEnabled() {
+		// The actual portfolios' cash in the display currency: the
+		// net-worth `cash` component, never a raw sum across currencies.
+		display, _, err := portfolio.ResolveDisplayCurrency(ctx, s.DB, userID, acceptLanguage)
 		if err != nil {
 			return InsightsResponse{}, err
 		}
-		for _, b := range balances {
-			cashBuffer += b
+		cash, err := portfolio.CashAcross(ctx, s.DB, userID, portfolio.RatesFor(s.DB), display, portfolios.Now())
+		if err != nil {
+			return InsightsResponse{}, err
+		}
+		cashBuffer = cash.Amount
+		labels = InsightsResponse{Currency: &display, FxMissing: cash.FxMissing, Fx: &cash.Fx}
+	} else {
+		// Cash buffer: every cash balance on the user's accounts.
+		accountIDs, err := s.Q.AccountIDsByUser(ctx, userID)
+		if err != nil {
+			return InsightsResponse{}, err
+		}
+		if len(accountIDs) > 0 {
+			balances, err := s.Q.CashBalancesByAccounts(ctx, accountIDs)
+			if err != nil {
+				return InsightsResponse{}, err
+			}
+			for _, b := range balances {
+				cashBuffer += b
+			}
 		}
 	}
 	watchlistCount, err := s.Q.CountWatchlistItems(ctx, userID)
@@ -191,6 +221,9 @@ func (s *Service) Insights(ctx context.Context, userID uuid.UUID) (InsightsRespo
 		WatchlistCount:  int(watchlistCount),
 		CashBuffer:      round2(cashBuffer),
 		FinancialHealth: financialHealth(savingsRate, budgetStreak, cashBuffer, latestActual),
+		Currency:        labels.Currency,
+		FxMissing:       labels.FxMissing,
+		Fx:              labels.Fx,
 	}, nil
 }
 

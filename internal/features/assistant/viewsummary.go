@@ -293,14 +293,22 @@ func (h *handlers) generateViewSummary(ctx context.Context, scope viewSummarySco
 		return h.viewSummaryFallback(scope, []insightHighlight{}), nil
 	}
 	highlights := viewSummaryHighlights(scope.name, ds)
+	// A failed display-currency lookup leaves no key known to be the right
+	// one, so the cache is skipped both ways: the summary is generated, not
+	// served from or stored under another currency's key.
+	useCache := true
 	currency, err := h.viewSummaryKeyCurrency(ctx, userID)
 	if err != nil {
-		return viewSummaryResponse{}, err
+		if errors.Is(err, context.Canceled) {
+			return viewSummaryResponse{}, err
+		}
+		h.d.Logger.Warn(fmt.Sprintf("ai_view_summary_display_currency_failed scope=%s error=%v", scope.name, err))
+		useCache = false
 	}
 	key := viewSummaryCacheKey(scope.name, userID, currency)
 	store := viewSummaryCacheFor(h.d)
 
-	if !opts.refresh {
+	if useCache && !opts.refresh {
 		var cached viewSummaryCached
 		if store.Get(ctx, key, &cached) && cached.Title != nil && cached.Body != nil && cached.GeneratedAt != nil {
 			out := h.newViewSummary(scope, *cached.Title, *cached.Body, highlights)
@@ -339,9 +347,11 @@ func (h *handlers) generateViewSummary(ctx context.Context, scope viewSummarySco
 		return fallback, nil
 	}
 	now := h.now()
-	store.Set(ctx, key, viewSummaryCached{
-		Title: &narrative.title, Body: &narrative.body, GeneratedAt: &cache.SwiftDate{Time: now},
-	}, viewSummaryCacheTTL)
+	if useCache {
+		store.Set(ctx, key, viewSummaryCached{
+			Title: &narrative.title, Body: &narrative.body, GeneratedAt: &cache.SwiftDate{Time: now},
+		}, viewSummaryCacheTTL)
+	}
 	out := h.newViewSummary(scope, narrative.title, narrative.body, highlights)
 	out.GeneratedAt = apijson.NewTime(now)
 	return out, nil

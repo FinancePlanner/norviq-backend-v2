@@ -3,6 +3,8 @@ package statistics
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"norviq-api/internal/features/market"
@@ -72,7 +74,7 @@ func convertedSnapshots(ctx context.Context, cv portfolio.CrossValuation, quotes
 		if h.UnrealizedPnlInBase != nil {
 			pnl = *h.UnrealizedPnlInBase
 		}
-		rate, err := closeRate(ctx, cv, quotes, h.Symbol)
+		rate, missing, err := closeRate(ctx, cv, quotes, h.Symbol)
 		if err != nil {
 			return nil, err
 		}
@@ -96,6 +98,7 @@ func convertedSnapshots(ctx context.Context, cv portfolio.CrossValuation, quotes
 			dailyChange:          &change,
 			rate:                 rate,
 			calendarOut:          rate == nil,
+			calendarMissing:      missing,
 		})
 	}
 	return out, nil
@@ -107,22 +110,58 @@ func convertedSnapshots(ctx context.Context, cv portfolio.CrossValuation, quotes
 // included), whatever the holding's own currency. So it is that unit's factor
 // times the rate of its currency from the run's own rate book; nil (the row
 // is left out of the calendar) with no cached quote, an unknown code, or no
-// rate.
-func closeRate(ctx context.Context, cv portfolio.CrossValuation, quotes map[string]quote, symbol string) (*float64, error) {
+// rate. missing names the currency when the row is left out for want of a
+// rate: the ISO code with no rate, or a non-blank code no rate can exist for
+// (keyed trimmed and uppercased, as converted cash keys one). It is "" with
+// no cached quote: the unit is unknown, which is not a rate problem.
+func closeRate(ctx context.Context, cv portfolio.CrossValuation, quotes map[string]quote, symbol string) (rate *float64, missing string, err error) {
 	q, ok := quotes[symbol]
 	if !ok {
-		return nil, nil
+		return nil, "", nil
 	}
 	iso, factor, ok := fx.Normalize(q.currency)
 	if !ok {
-		return nil, nil
+		return nil, strings.ToUpper(strings.TrimSpace(q.currency)), nil
 	}
-	rate, ok, err := cv.RateInto(ctx, iso)
-	if err != nil || !ok {
-		return nil, err
+	r, ok, err := cv.RateInto(ctx, iso)
+	if err != nil {
+		return nil, "", err
 	}
-	v := rate * factor
-	return &v, nil
+	if !ok {
+		return nil, iso, nil
+	}
+	v := r * factor
+	return &v, "", nil
+}
+
+// calendarFxMissing is the run's FxMissing plus the currencies the calendar
+// lacked a rate for: those of the rows with stored closes it left out for
+// want of a rate. When it adds any and the display currency itself has no
+// rate, that is listed too, as the run lists it. Sorted and unique; the
+// run's own slice is never appended to. A row left out for want of a cached
+// quote adds nothing.
+func calendarFxMissing(ctx context.Context, cv portfolio.CrossValuation, rows []snapshotRow, history map[string][]bar) ([]string, error) {
+	var extra []string
+	for _, r := range rows {
+		if r.calendarMissing != "" && len(history[r.symbol]) > 0 {
+			extra = append(extra, r.calendarMissing)
+		}
+	}
+	if len(extra) == 0 {
+		return cv.FxMissing, nil
+	}
+	if cv.BaseCurrency != "EUR" {
+		_, ok, err := cv.RateInto(ctx, "EUR")
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			extra = append(extra, cv.BaseCurrency)
+		}
+	}
+	out := slices.Concat(cv.FxMissing, extra)
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // dayChange is a holding's absolute day change (in the display currency) and

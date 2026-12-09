@@ -62,6 +62,13 @@ type InsightsResponse struct {
 	WatchlistCount  int                `json:"watchlistCount"`
 	CashBuffer      float64            `json:"cashBuffer"`
 	FinancialHealth FinancialHealthDTO `json:"financialHealth"`
+	// While FX valuation is enabled: the display currency CashBuffer is in,
+	// the cash currencies left out of it for want of a rate, and the
+	// provenance of the rates it was converted at. All absent while it is
+	// disabled; FxMissing also when empty.
+	Currency  *string               `json:"currency,omitempty"`
+	FxMissing []string              `json:"fxMissing,omitempty"`
+	Fx        *portfolio.Provenance `json:"fx,omitempty"`
 }
 
 // --- GET /v1/dashboard/why-moved (Dashboard/WhyMovedDTOs.swift) ---

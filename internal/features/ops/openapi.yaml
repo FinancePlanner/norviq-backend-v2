@@ -14823,6 +14823,11 @@ components:
           description: >-
             Currencies with no FX rate into the display currency (sorted,
             unique); their holdings are left out of `portfolioStatistics`.
+            A holding whose stored closes are quoted (per its cached quote) in a
+            currency with no rate is counted in every amount but left out of
+            the calendar P&L, and that currency is listed too. A holding with no
+            cached quote, whose closes' currency is unknown, is also left out of
+            the calendar P&L but is listed neither here nor in `unpriced`.
             Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
@@ -18737,8 +18742,11 @@ components:
             type: string
           description: >-
             Currencies with no FX rate into the display currency (sorted,
-            unique); their holdings are left out of every amount. Present only
-            while FX valuation is enabled, and omitted when empty.
+            unique); their holdings are left out of every amount. It is the
+            statistics overview's list, so it may also name a currency only the
+            statistics calendar P&L lacked a rate for (see `StatisticsDTO`); no
+            amount here is affected by that one. Present only while FX
+            valuation is enabled, and omitted when empty.
         unpriced:
           type: array
           items:
@@ -18929,8 +18937,37 @@ components:
         cashBuffer:
           type: number
           format: double
+          description: >-
+            Cash on hand, also the cash-coverage input of `financialHealth`.
+            While FX valuation is disabled it is every cash balance row of every
+            account the user has, summed as stored, whatever its currency, date
+            or portfolio. While it is enabled it is the latest cash of the
+            user's actual, non-archived portfolios, each row floored at zero,
+            converted into the display currency (`currency`) and floored at
+            zero: the net-worth `cash` component for the same user and day.
         financialHealth:
           $ref: '#/components/schemas/DashboardFinancialHealthDTO'
+        currency:
+          type: string
+          description: >-
+            The display currency `cashBuffer` is in. Present only while FX
+            valuation is enabled; absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Cash currencies with no FX rate into the display currency (sorted,
+            unique); that cash is left out of `cashBuffer`. When any is listed
+            and the display currency itself has no rate, it is listed too.
+            Present only while FX valuation is enabled, and omitted when empty.
+        fx:
+          allOf:
+            - $ref: '#/components/schemas/FxProvenance'
+          description: >-
+            Provenance of the rates `cashBuffer` was converted at; `converted`
+            is false when no cash needed converting. Present only while FX
+            valuation is enabled; absent while it is disabled.
       required: [savingsRate, budgetStreak, watchlistCount, cashBuffer, financialHealth]
 
     AIAssistantRole:
@@ -20299,8 +20336,13 @@ components:
             type: string
           description: >-
             Currencies with no FX rate into the display currency (sorted,
-            unique); their holdings are left out of every amount. Present only
-            while FX valuation is enabled, and omitted when empty.
+            unique); their holdings are left out of every amount.
+            A holding whose stored closes are quoted (per its cached quote) in a
+            currency with no rate is counted in every amount but left out of
+            the calendar P&L, and that currency is listed too. A holding with no
+            cached quote, whose closes' currency is unknown, is also left out of
+            the calendar P&L but is listed neither here nor in `unpriced`.
+            Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
           items:
@@ -20322,7 +20364,12 @@ components:
         amount (market values, cost, P&L, sector and stock allocation values,
         calendar P&L) is in the user's display currency, a holding with no FX
         rate into it or with neither a live quote nor a stored close is left
-        out, and the daily change percent is the live quote's. Percentages
+        out, and the daily change percent is the live quote's. The calendar
+        P&L takes each holding's stored closes in the currency its cached
+        quote names; a holding whose quoted currency has no rate (listed in
+        the enclosing object's `fxMissing`) or with no cached quote (listed
+        nowhere) is left out of the calendar only.
+        Percentages
         keep their meaning. On /v1/statistics/* and /v1/reports/overview the
         enclosing object's `currency` names the display currency while FX
         valuation is enabled.

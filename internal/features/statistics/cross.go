@@ -134,21 +134,31 @@ func closeRate(ctx context.Context, cv portfolio.CrossValuation, quotes map[stri
 	return &v, "", nil
 }
 
-// calendarFxMissing is the run's FxMissing plus the currencies the calendar
-// lacked a rate for: those of the rows with stored closes it left out for
-// want of a rate. When it adds any and the display currency itself has no
-// rate, that is listed too, as the run lists it. Sorted and unique; the
-// run's own slice is never appended to. A row left out for want of a cached
-// quote adds nothing.
+// calendarFxMissing is the currencies only the calendar lacked a rate for,
+// kept apart from the run's FxMissing: they cost no amount, only calendar
+// points, so only a response that carries the calendar lists them. A row out
+// of the calendar for want of a rate loses something when it has stored
+// closes, or when no row adds any close and the calendar falls back to one
+// point over the rows' market value (calendarFallback leaves it out). When
+// any is listed and the display currency itself has no rate, that is listed
+// too, as the run lists it. Sorted and unique; nil when none. A row out for
+// want of a cached quote adds nothing.
 func calendarFxMissing(ctx context.Context, cv portfolio.CrossValuation, rows []snapshotRow, history map[string][]bar) ([]string, error) {
-	var extra []string
+	fallback := true
 	for _, r := range rows {
-		if r.calendarMissing != "" && len(history[r.symbol]) > 0 {
-			extra = append(extra, r.calendarMissing)
+		if !r.calendarOut && len(history[r.symbol]) > 0 {
+			fallback = false
+			break
 		}
 	}
-	if len(extra) == 0 {
-		return cv.FxMissing, nil
+	var out []string
+	for _, r := range rows {
+		if r.calendarMissing != "" && (fallback || len(history[r.symbol]) > 0) {
+			out = append(out, r.calendarMissing)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
 	}
 	if cv.BaseCurrency != "EUR" {
 		_, ok, err := cv.RateInto(ctx, "EUR")
@@ -156,10 +166,9 @@ func calendarFxMissing(ctx context.Context, cv portfolio.CrossValuation, rows []
 			return nil, err
 		}
 		if !ok {
-			extra = append(extra, cv.BaseCurrency)
+			out = append(out, cv.BaseCurrency)
 		}
 	}
-	out := slices.Concat(cv.FxMissing, extra)
 	slices.Sort(out)
 	return slices.Compact(out), nil
 }

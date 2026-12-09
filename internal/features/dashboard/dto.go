@@ -14,8 +14,9 @@ type Response struct {
 	// in, the conversion provenance, the currencies with no rate and the
 	// symbols with no price (their holdings left out; each absent when none)
 	// and where the display currency came from, all from the statistics
-	// overview's run. While it is disabled Currency and DisplayCurrencySource
-	// are null, the others absent.
+	// overview's run. FxMissing is the run's alone: the dashboard has no
+	// calendar, so the calendar's own misses are not listed. While it is
+	// disabled Currency and DisplayCurrencySource are null, the others absent.
 	Currency              *string               `json:"currency"`
 	Fx                    *portfolio.Provenance `json:"fx,omitempty"`
 	FxMissing             []string              `json:"fxMissing,omitempty"`

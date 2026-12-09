@@ -272,8 +272,7 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
 	}.withRun(cv)
-	// The calendar's own missing rates join the run's.
-	m.FxMissing = missing
+	m.CalendarFxMissing = missing
 	return m, nil
 }
 
@@ -556,6 +555,21 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 	}
 }
 
+// calendarFallback is the calendar's one point when no row adds a stored
+// close: the rows' market value, less any row out of the calendar for want
+// of a rate (calendarMissing), which is never counted. On the legacy path no
+// row has calendarMissing, so it is every row's, as before.
+func calendarFallback(rows []snapshotRow) float64 {
+	var fallback float64
+	for _, r := range rows {
+		if r.calendarMissing != "" {
+			continue
+		}
+		fallback += r.marketValue
+	}
+	return fallback
+}
+
 func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time) []CalendarPoint {
 	byDate := map[time.Time]float64{}
 	for _, r := range rows {
@@ -573,11 +587,7 @@ func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time)
 		}
 	}
 	if len(byDate) == 0 {
-		var fallback float64
-		for _, r := range rows {
-			fallback += r.marketValue
-		}
-		byDate[startOfDay(asOf)] = fallback
+		byDate[startOfDay(asOf)] = calendarFallback(rows)
 	}
 	days := make([]time.Time, 0, len(byDate))
 	for d := range byDate {

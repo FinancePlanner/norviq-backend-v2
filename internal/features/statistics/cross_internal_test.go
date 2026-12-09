@@ -37,3 +37,18 @@ func TestDayChange(t *testing.T) {
 		}
 	}
 }
+
+// The calendar's fallback point sums the rows' market value, leaving out a
+// row that is out of the calendar for want of a rate (never counted 1:1).
+// A row out for want of a cached quote is priced in the display currency
+// and stays in, as before.
+func TestCalendarFallbackSkipsMissingRate(t *testing.T) {
+	rows := []snapshotRow{
+		{symbol: "IN", marketValue: 100},
+		{symbol: "NORATE", marketValue: 50, calendarOut: true, calendarMissing: "CHF"},
+		{symbol: "NOQUOTE", marketValue: 30, calendarOut: true},
+	}
+	if got := calendarFallback(rows); got != 130 {
+		t.Fatalf("fallback %v", got)
+	}
+}

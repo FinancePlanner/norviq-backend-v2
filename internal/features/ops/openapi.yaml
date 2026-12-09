@@ -14823,11 +14823,14 @@ components:
           description: >-
             Currencies with no FX rate into the display currency (sorted,
             unique); their holdings are left out of `portfolioStatistics`.
-            A holding whose stored closes are quoted (per its cached quote) in a
-            currency with no rate is counted in every amount but left out of
-            the calendar P&L, and that currency is listed too. A holding with no
-            cached quote, whose closes' currency is unknown, is also left out of
-            the calendar P&L but is listed neither here nor in `unpriced`.
+            It also lists the currencies only the calendar in
+            `portfolioStatistics` lacked a rate for: a holding whose stored
+            closes are quoted (per its cached quote) in a currency with no rate
+            is counted in every amount but left out of the calendar P&L,
+            including the single fallback point when no holding has a usable
+            close. A holding with no cached quote, whose closes' currency is
+            unknown, is also left out of the calendar P&L but is listed in
+            neither `fxMissing` nor `unpriced`.
             Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
@@ -18742,11 +18745,10 @@ components:
             type: string
           description: >-
             Currencies with no FX rate into the display currency (sorted,
-            unique); their holdings are left out of every amount. It is the
-            statistics overview's list, so it may also name a currency only the
-            statistics calendar P&L lacked a rate for (see `StatisticsDTO`); no
-            amount here is affected by that one. Present only while FX
-            valuation is enabled, and omitted when empty.
+            unique); their holdings are left out of every amount. It never
+            lists a currency only the statistics calendar lacked a rate for:
+            this response carries no calendar. Present only while FX valuation
+            is enabled, and omitted when empty.
         unpriced:
           type: array
           items:
@@ -20337,11 +20339,15 @@ components:
           description: >-
             Currencies with no FX rate into the display currency (sorted,
             unique); their holdings are left out of every amount.
-            A holding whose stored closes are quoted (per its cached quote) in a
-            currency with no rate is counted in every amount but left out of
-            the calendar P&L, and that currency is listed too. A holding with no
-            cached quote, whose closes' currency is unknown, is also left out of
-            the calendar P&L but is listed neither here nor in `unpriced`.
+            While the response carries `calendarPerformance`, it also lists
+            the currencies only the calendar lacked a rate for: a holding whose
+            stored closes are quoted (per its cached quote) in a currency with
+            no rate is counted in every amount but left out of the calendar
+            P&L, including the single fallback point when no holding has a
+            usable close. A response trimmed of the calendar does not list
+            those. A holding with no cached quote, whose closes' currency is
+            unknown, is also left out of the calendar P&L but is listed in
+            neither `fxMissing` nor `unpriced`.
             Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
@@ -20367,8 +20373,10 @@ components:
         out, and the daily change percent is the live quote's. The calendar
         P&L takes each holding's stored closes in the currency its cached
         quote names; a holding whose quoted currency has no rate (listed in
-        the enclosing object's `fxMissing`) or with no cached quote (listed
-        nowhere) is left out of the calendar only.
+        the enclosing object's `fxMissing` while it carries the calendar) or
+        with no cached quote (listed in neither `fxMissing` nor `unpriced`)
+        is left out of the calendar only, including its single fallback point
+        when no holding has a usable close.
         Percentages
         keep their meaning. On /v1/statistics/* and /v1/reports/overview the
         enclosing object's `currency` names the display currency while FX

@@ -5,10 +5,14 @@ import (
 	"testing"
 
 	"norviq-api/internal/features/statistics"
+
+	"github.com/google/uuid"
 )
 
 // A calendar row left out for want of a rate for the currency its closes are
-// quoted in lists that currency in the overview's fxMissing. NESN is priced
+// quoted in lists that currency in the overview's fxMissing (the calendar's
+// own list, kept apart from the run's and merged only into a response that
+// carries the calendar). NESN is priced
 // from its EUR live quote (no conversion), but its cached quote, the unit of
 // its stored closes, is CHF, which has no rate: the holding counts in every
 // total and only the calendar leaves it out. A row left out for want of a
@@ -56,8 +60,8 @@ func TestCalendarLeftOutRowsListed(t *testing.T) {
 	if cal := m.ImportedStocks.CalendarPerformance; len(cal) != 2 || cal[1].Pnl != 20 {
 		t.Fatalf("calendar %+v", cal)
 	}
-	if !slices.Equal(m.FxMissing, []string{"CHF", "EURO"}) || len(m.Unpriced) != 0 {
-		t.Fatalf("fxMissing %v unpriced %v", m.FxMissing, m.Unpriced)
+	if len(m.FxMissing) != 0 || !slices.Equal(m.CalendarFxMissing, []string{"CHF", "EURO"}) || !slices.Equal(m.DTO().FxMissing, []string{"CHF", "EURO"}) || len(m.Unpriced) != 0 {
+		t.Fatalf("run %v calendar %v unpriced %v", m.FxMissing, m.CalendarFxMissing, m.Unpriced)
 	}
 	var out statistics.StatisticsDTO
 	e.get(t, "/v1/statistics/overview", &out)
@@ -68,5 +72,40 @@ func TestCalendarLeftOutRowsListed(t *testing.T) {
 	e.get(t, "/v1/statistics/stocks/sector-gains", &gains)
 	if len(gains.FxMissing) != 0 {
 		t.Fatalf("gains fxMissing %v", gains.FxMissing)
+	}
+	// The calendar's misses stay with the calendar: a response that carries
+	// it lists them, one trimmed of it does not.
+	var cal, alloc statistics.StatisticsDTO
+	e.get(t, "/v1/statistics/stocks/calendar-performance", &cal)
+	e.get(t, "/v1/statistics/stocks/allocation", &alloc)
+	if !slices.Equal(cal.FxMissing, []string{"CHF", "EURO"}) || len(alloc.FxMissing) != 0 {
+		t.Fatalf("calendar endpoint %v, allocation endpoint %v", cal.FxMissing, alloc.FxMissing)
+	}
+}
+
+// When no row adds a stored close, the calendar is one fallback point over
+// the rows' market value. A row out of the calendar for want of a rate is
+// left out of that point too, never counted, so its currency is listed even
+// with no closes. Here the only holding, NESN, is priced from its EUR live
+// quote but its closes' unit (cached quote CHF) has no rate.
+func TestCalendarFallbackPointLeavesMissingRateOut(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	e := newFxEnv(t)
+	list := uuid.New()
+	e.exec(t, `INSERT INTO portfolio_lists (id, user_id, name, is_default, base_currency, created_at) VALUES ($1, $2, 'A', true, 'EUR', now())`, list, e.user)
+	e.exec(t, `UPDATE users SET display_currency = 'EUR' WHERE id = $1`, e.user)
+	e.stock(t, list, "NESN", 1, 80)
+	e.cachedQuote(t, "NESN", "CHF", 95)
+	e.quotes["NESN"] = live("NESN", "EUR", 100, 0)
+
+	m := e.overview(t)
+	if v := summaryOf(m, "NESN"); v.MarketValue != 100 {
+		t.Fatalf("nesn %+v", v)
+	}
+	if cal := m.ImportedStocks.CalendarPerformance; len(cal) != 1 || cal[0].Pnl != 0 {
+		t.Fatalf("calendar %+v", cal)
+	}
+	if dto := m.DTO(); !slices.Equal(dto.FxMissing, []string{"CHF"}) {
+		t.Fatalf("fxMissing %v", dto.FxMissing)
 	}
 }

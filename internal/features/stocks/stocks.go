@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"norviq-api/internal/apijson"
@@ -14,6 +15,7 @@ import (
 	"norviq-api/internal/features/activity"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/stocksdb"
@@ -762,6 +764,19 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		return StockResponse{}, httpx.BadRequest("Cannot sell more shares than owned.")
 	}
 	proceeds := p.SharesToSell * p.SellPrice
+	// The sale is in the holding's stored currency, else the portfolio's base;
+	// Record books the proceeds in that currency's cash row.
+	saleCurrency := ""
+	if stock.Currency != nil {
+		if _, _, ok := fx.Normalize(*stock.Currency); ok {
+			saleCurrency = strings.TrimSpace(*stock.Currency)
+		}
+	}
+	if saleCurrency == "" {
+		if saleCurrency, err = portfolios.PortfolioBaseCurrency(ctx, h.db, stock.PortfolioListID); err != nil {
+			return StockResponse{}, err
+		}
+	}
 
 	// Resolved before the transaction opens: a failure here must not abort
 	// the sale, and a failed statement inside the transaction would.
@@ -776,6 +791,7 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		results, err := LedgerTradeRecorder{}.Record(ctx, tx, []LedgerTrade{{
 			Symbol: stock.Symbol, Side: LedgerSell, Quantity: p.SharesToSell, Price: p.SellPrice,
 			TradeDate: tradeDate, InstrumentID: instrumentID, ExternalID: NewManualExternalID(), StockID: &id,
+			Currency: saleCurrency,
 		}}, userID, stock.PortfolioListID, nil, portfolios.AccountForManualEdit)
 		if err != nil {
 			return err

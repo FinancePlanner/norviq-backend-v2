@@ -1330,6 +1330,10 @@ paths:
       operationId: sellStock
       tags: [Stocks]
       summary: Sell shares from a stock holding and credit cash
+      description: >-
+        The proceeds are credited to the portfolio's cash in the sale's currency: the holding's stored currency,
+        else the portfolio's base currency. A minor-unit currency is credited in its major unit (a GBX sale adds
+        pounds to GBP cash).
       security:
         - bearerAuth: []
       requestBody:

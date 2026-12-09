@@ -2,12 +2,15 @@ package portfolios
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 
 	"norviq-api/internal/store/portfoliocoredb"
 	"norviq-api/internal/store/portfoliodb"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // ManualBroker is ManualAccountResolver.broker.
@@ -17,44 +20,23 @@ const ManualBroker = "manual"
 const PilotBroker = "pilot"
 
 // ManualAccountBaseCurrency is the base currency FindOrCreateManualAccount
-// gives a new manual account.
+// gives a new manual account when its portfolio has no usable base currency.
+// A new account otherwise takes the portfolio's base currency.
 const ManualAccountBaseCurrency = "USD"
 
 // TotalCashBalance is PortfolioCashResolver.totalCashBalance: the latest
 // balance per (account, currency), floored at zero, summed; plus the
 // portfolio's manual cash positions (floored at zero) when a portfolio is
-// named.
+// named. An account's BASE row is skipped when the account has any other
+// currency (see latestCashRows).
 func TotalCashBalance(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.UUID, portfolioID *uuid.UUID) (float64, error) {
 	q := portfoliocoredb.New(db)
-	var ids []uuid.UUID
-	var err error
-	if portfolioID != nil {
-		ids, err = q.AccountIDsForUserPortfolio(ctx, portfoliocoredb.AccountIDsForUserPortfolioParams{UserID: userID, PortfolioID: portfolioID})
-	} else {
-		ids, err = q.AccountIDsForUser(ctx, userID)
-	}
+	rows, err := latestCashRows(ctx, q, userID, portfolioID)
 	if err != nil {
 		return 0, err
 	}
-	var balances []portfoliocoredb.CashBalance
-	if len(ids) > 0 {
-		if balances, err = q.CashBalancesForAccounts(ctx, ids); err != nil {
-			return 0, err
-		}
-	}
-	latest := map[string]portfoliocoredb.CashBalance{}
-	for _, b := range balances {
-		key := strings.ToLower(b.AccountID.String()) + "::" + strings.ToUpper(b.Currency)
-		if existing, ok := latest[key]; ok {
-			if b.AsOf.After(existing.AsOf) {
-				latest[key] = b
-			}
-		} else {
-			latest[key] = b
-		}
-	}
 	total := 0.0
-	for _, b := range latest {
+	for _, b := range rows {
 		total += max(0, b.Balance)
 	}
 	if portfolioID == nil {
@@ -71,10 +53,84 @@ func TotalCashBalance(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.
 	return total + m, nil
 }
 
+// BaseCashCurrency is the code an IBKR ledger uses for the account's total in
+// its base currency. It sums the account's per-currency rows rather than
+// being a currency of its own.
+const BaseCashCurrency = "BASE"
+
+// latestCashRows is the cash every cash reader counts: the user's accounts
+// (only the portfolio's when one is named), the latest row per (account,
+// currency), with an account's BASE row dropped when the account has any
+// other currency, since BASE already sums those. Rows come back unfloored, in
+// (account, currency) order.
+func latestCashRows(ctx context.Context, q *portfoliocoredb.Queries, userID uuid.UUID, portfolioID *uuid.UUID) ([]portfoliocoredb.CashBalance, error) {
+	var ids []uuid.UUID
+	var err error
+	if portfolioID != nil {
+		ids, err = q.AccountIDsForUserPortfolio(ctx, portfoliocoredb.AccountIDsForUserPortfolioParams{UserID: userID, PortfolioID: portfolioID})
+	} else {
+		ids, err = q.AccountIDsForUser(ctx, userID)
+	}
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	balances, err := q.CashBalancesForAccounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	type key struct {
+		account  uuid.UUID
+		currency string
+	}
+	latest := map[key]portfoliocoredb.CashBalance{}
+	perCurrency := map[uuid.UUID]bool{}
+	for _, b := range balances {
+		k := key{b.AccountID, strings.ToUpper(b.Currency)}
+		if existing, ok := latest[k]; !ok || b.AsOf.After(existing.AsOf) {
+			latest[k] = b
+		}
+		if strings.ToUpper(strings.TrimSpace(b.Currency)) != BaseCashCurrency {
+			perCurrency[b.AccountID] = true
+		}
+	}
+	keys := make([]key, 0, len(latest))
+	for k := range latest {
+		if perCurrency[k.account] && strings.TrimSpace(k.currency) == BaseCashCurrency {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b key) int {
+		if c := strings.Compare(a.account.String(), b.account.String()); c != 0 {
+			return c
+		}
+		return strings.Compare(a.currency, b.currency)
+	})
+	out := make([]portfoliocoredb.CashBalance, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, latest[k])
+	}
+	return out, nil
+}
+
+// PortfolioBaseCurrency is the portfolio's base_currency, trimmed and
+// uppercased; "" when the portfolio does not exist or has no usable code.
+func PortfolioBaseCurrency(ctx context.Context, db portfoliocoredb.DBTX, portfolioID uuid.UUID) (string, error) {
+	list, err := portfoliocoredb.New(db).GetPortfolioList(ctx, portfolioID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.ToUpper(strings.TrimSpace(list.BaseCurrency)), nil
+}
+
 // FindOrCreateManualAccount is ManualAccountResolver.findOrCreate: the
 // user's "manual" account for the portfolio, adopting a legacy portfolio-less
 // one, else inserting "manual-<user>" (suffixed with the portfolio id when
-// the plain external id is taken).
+// the plain external id is taken). A new account takes the portfolio's base
+// currency; an existing or adopted one keeps its label.
 func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, userID, portfolioID uuid.UUID) (portfoliocoredb.Account, error) {
 	q := portfoliocoredb.New(db)
 	existing, err := q.AccountByUserPortfolioBroker(ctx, portfoliocoredb.AccountByUserPortfolioBrokerParams{UserID: userID, PortfolioID: &portfolioID, Broker: ManualBroker})
@@ -101,6 +157,13 @@ func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, use
 	if taken > 0 {
 		external = base + "-" + strings.ToLower(portfolioID.String())
 	}
+	currency, err := PortfolioBaseCurrency(ctx, db, portfolioID)
+	if err != nil {
+		return portfoliocoredb.Account{}, err
+	}
+	if currency == "" {
+		currency = ManualAccountBaseCurrency
+	}
 	display := "Manual Cash Account"
 	return q.InsertAccount(ctx, portfoliocoredb.InsertAccountParams{
 		ID:           uuid.New(),
@@ -108,7 +171,7 @@ func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, use
 		ExternalID:   external,
 		Broker:       ManualBroker,
 		DisplayName:  &display,
-		BaseCurrency: ManualAccountBaseCurrency,
+		BaseCurrency: currency,
 		PortfolioID:  &portfolioID,
 		CreatedAt:    Now(),
 	})

@@ -2,6 +2,7 @@ package portfolios_test
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -185,5 +186,89 @@ func TestTotalCashBalanceSkipsBaseBesidePerCurrency(t *testing.T) {
 	}
 	if v := got(nil); v != 600 {
 		t.Fatalf("all accounts: %v, want 600", v)
+	}
+}
+
+// CashByCurrency reads the rows TotalCashBalance sums, split by currency: the
+// latest row per account and currency, each floored at zero, an account's
+// BASE row dropped beside its other currencies, plus the portfolio's manual
+// cash positions, keyed by the trimmed, uppercased code. A lone BASE row is
+// keyed by its account's base currency. Its values always sum to the total.
+func TestCashByCurrencyMatchesTotal(t *testing.T) {
+	app := testutil.NewApp(t, nil)
+	ctx := context.Background()
+	db := app.Deps.DB
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	user := createUser(t, app, "cash-by-currency@example.com")
+	list := func(name string) uuid.UUID {
+		id := uuid.New()
+		exec(`INSERT INTO portfolio_lists (id, user_id, name, created_at) VALUES ($1, $2, $3, now())`, id, user, name)
+		return id
+	}
+	account := func(broker, base string, portfolio uuid.UUID) uuid.UUID {
+		id := uuid.New()
+		exec(`INSERT INTO accounts (id, user_id, external_id, broker, base_currency, portfolio_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, now())`,
+			id, user, broker+"-"+id.String(), broker, base, portfolio)
+		return id
+	}
+	cash := func(acct uuid.UUID, currency string, balance float64, back int) {
+		exec(`INSERT INTO cash_balances (id, account_id, currency, balance, as_of, created_at) VALUES ($1, $2, $3, $4, current_date - $5::int, now())`,
+			uuid.New(), acct, currency, balance, back)
+	}
+	position := func(portfolio uuid.UUID, currency string, balance float64) {
+		exec(`INSERT INTO portfolio_cash_positions (id, portfolio_id, label, currency, balance, as_of) VALUES ($1, $2, 'x', $3, $4, now())`,
+			uuid.New(), portfolio, currency, balance)
+	}
+
+	mixed := list("Mixed")
+	broker := account("ibkr", "USD", mixed)
+	cash(broker, "USD", 100, 1) // older: the latest row wins
+	cash(broker, "USD", 300, 0)
+	cash(broker, "BASE", 330, 0) // beside per-currency rows: skipped
+	cash(broker, "EUR", -40, 0)  // overdrawn: floored at zero
+	manual := account("manual", "EUR", mixed)
+	cash(manual, "EUR", 50, 0)
+	cash(manual, "USD", 20, 0)
+	position(mixed, " gbp", 25)
+	position(mixed, "GBP", -10) // floored at zero
+
+	lone := list("Lone")
+	cash(account("ibkr", "CHF", lone), "BASE", 300, 0)
+
+	empty := list("Empty")
+
+	for name, tc := range map[string]struct {
+		portfolio uuid.UUID
+		want      map[string]float64
+	}{
+		"mixed": {mixed, map[string]float64{"USD": 320, "EUR": 50, "GBP": 25}},
+		"lone":  {lone, map[string]float64{"CHF": 300}},
+		"empty": {empty, map[string]float64{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := portfolios.CashByCurrency(ctx, db, user, tc.portfolio)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("CashByCurrency = %v, want %v", got, tc.want)
+			}
+			total, err := portfolios.TotalCashBalance(ctx, db, user, &tc.portfolio)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := 0.0
+			for _, v := range got {
+				sum += v
+			}
+			if sum != total {
+				t.Fatalf("sum %v, TotalCashBalance %v", sum, total)
+			}
+		})
 	}
 }

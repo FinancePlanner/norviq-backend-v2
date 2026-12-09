@@ -11,6 +11,7 @@ import (
 )
 
 type Querier interface {
+	AccountBaseCurrencies(ctx context.Context, accountIds []uuid.UUID) ([]AccountBaseCurrenciesRow, error)
 	AccountByUserPortfolioBroker(ctx context.Context, arg AccountByUserPortfolioBrokerParams) ([]Account, error)
 	AccountIDsForPortfolioBroker(ctx context.Context, arg AccountIDsForPortfolioBrokerParams) ([]uuid.UUID, error)
 	AccountIDsForUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
@@ -40,6 +41,7 @@ type Querier interface {
 	MergeManualUSDCashIntoBase(ctx context.Context, arg MergeManualUSDCashIntoBaseParams) error
 	OldestPortfolioListExcluding(ctx context.Context, arg OldestPortfolioListExcludingParams) ([]PortfolioList, error)
 	PortfolioCashPositionBalances(ctx context.Context, portfolioID uuid.UUID) ([]float64, error)
+	PortfolioCashPositionsByCurrency(ctx context.Context, portfolioID uuid.UUID) ([]PortfolioCashPositionsByCurrencyRow, error)
 	PortfolioListNames(ctx context.Context, userID uuid.UUID) ([]string, error)
 	RelabelManualUSDCash(ctx context.Context, arg RelabelManualUSDCashParams) error
 	SetAccountBaseCurrency(ctx context.Context, arg SetAccountBaseCurrencyParams) (Account, error)

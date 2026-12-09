@@ -53,6 +53,54 @@ func TotalCashBalance(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.
 	return total + m, nil
 }
 
+// CashByCurrency is the portfolio's cash split by currency: the rows
+// TotalCashBalance sums (latestCashRows, each floored at zero, plus the
+// portfolio's manual cash positions, each floored at zero), keyed by the
+// trimmed, uppercased code, so its values always sum to TotalCashBalance. A
+// lone BASE row (an account with no other currency) is keyed by its
+// account's base currency. The flag-on valuations convert it per currency;
+// TotalCashBalance stays the flag-off path.
+func CashByCurrency(ctx context.Context, db portfoliocoredb.DBTX, userID uuid.UUID, portfolioID uuid.UUID) (map[string]float64, error) {
+	q := portfoliocoredb.New(db)
+	rows, err := latestCashRows(ctx, q, userID, &portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]float64{}
+	var lone []uuid.UUID // accounts whose only currency is BASE
+	for _, b := range rows {
+		code := strings.ToUpper(strings.TrimSpace(b.Currency))
+		if code == BaseCashCurrency {
+			lone = append(lone, b.AccountID)
+			continue
+		}
+		out[code] += max(0, b.Balance)
+	}
+	if len(lone) > 0 {
+		bases, err := q.AccountBaseCurrencies(ctx, lone)
+		if err != nil {
+			return nil, err
+		}
+		baseOf := make(map[uuid.UUID]string, len(bases))
+		for _, a := range bases {
+			baseOf[a.ID] = strings.ToUpper(strings.TrimSpace(a.BaseCurrency))
+		}
+		for _, b := range rows {
+			if strings.ToUpper(strings.TrimSpace(b.Currency)) == BaseCashCurrency {
+				out[baseOf[b.AccountID]] += max(0, b.Balance)
+			}
+		}
+	}
+	manual, err := q.PortfolioCashPositionsByCurrency(ctx, portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range manual {
+		out[strings.ToUpper(strings.TrimSpace(m.Currency))] += max(0, m.Balance)
+	}
+	return out, nil
+}
+
 // BaseCashCurrency is the code an IBKR ledger uses for the account's total in
 // its base currency. It sums the account's per-currency rows rather than
 // being a currency of its own.

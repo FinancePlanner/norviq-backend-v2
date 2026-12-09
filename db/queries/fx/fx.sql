@@ -22,6 +22,10 @@ SELECT currency::text AS currency FROM (
     SELECT display_currency FROM users
     UNION
     SELECT currency_code FROM budget_snapshots
+    UNION
+    SELECT currency FROM cash_balances WHERE upper(btrim(currency)) <> 'BASE'
+    UNION
+    SELECT currency FROM portfolio_cash_positions
 ) c
 WHERE currency IS NOT NULL AND currency <> ''
 ORDER BY currency;

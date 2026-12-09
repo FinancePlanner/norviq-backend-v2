@@ -12,6 +12,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const accountBaseCurrencies = `-- name: AccountBaseCurrencies :many
+SELECT id, base_currency FROM accounts WHERE id = ANY($1::uuid[])
+`
+
+type AccountBaseCurrenciesRow struct {
+	ID           uuid.UUID
+	BaseCurrency string
+}
+
+func (q *Queries) AccountBaseCurrencies(ctx context.Context, accountIds []uuid.UUID) ([]AccountBaseCurrenciesRow, error) {
+	rows, err := q.db.Query(ctx, accountBaseCurrencies, accountIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AccountBaseCurrenciesRow{}
+	for rows.Next() {
+		var i AccountBaseCurrenciesRow
+		if err := rows.Scan(&i.ID, &i.BaseCurrency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accountByUserPortfolioBroker = `-- name: AccountByUserPortfolioBroker :many
 SELECT id, user_id, external_id, broker, display_name, base_currency, created_at, updated_at, tax_wrapper, tax_jurisdiction, tax_owner_member_id, lot_selection_method, portfolio_id FROM accounts
 WHERE user_id = $1 AND portfolio_id = $2 AND broker = $3
@@ -681,6 +710,35 @@ func (q *Queries) PortfolioCashPositionBalances(ctx context.Context, portfolioID
 			return nil, err
 		}
 		items = append(items, balance)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const portfolioCashPositionsByCurrency = `-- name: PortfolioCashPositionsByCurrency :many
+SELECT currency, balance FROM portfolio_cash_positions WHERE portfolio_id = $1
+`
+
+type PortfolioCashPositionsByCurrencyRow struct {
+	Currency string
+	Balance  float64
+}
+
+func (q *Queries) PortfolioCashPositionsByCurrency(ctx context.Context, portfolioID uuid.UUID) ([]PortfolioCashPositionsByCurrencyRow, error) {
+	rows, err := q.db.Query(ctx, portfolioCashPositionsByCurrency, portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PortfolioCashPositionsByCurrencyRow{}
+	for rows.Next() {
+		var i PortfolioCashPositionsByCurrencyRow
+		if err := rows.Scan(&i.Currency, &i.Balance); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

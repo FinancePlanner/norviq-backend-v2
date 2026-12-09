@@ -131,18 +131,60 @@ func (v SnapshotValuator) Value(ctx context.Context, userID, listID uuid.UUID, a
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
-	cash, err := v.CashBalance(ctx, userID, listID)
+	cash, err := v.listCash(ctx, userID, listID)
+	if err != nil {
+		return SnapshotValuation{}, err
+	}
+	amount, cashMissing, err := cash.on(ctx, v.rates(), base, day)
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
 	if len(stocks) == 0 {
-		return SnapshotValuation{CashBalance: round2(cash), Currency: base}, nil
+		return SnapshotValuation{CashBalance: round2(amount), Currency: base, FxMissing: cashMissing}, nil
 	}
 	prices, closes, err := v.prices(ctx, stockSymbols(stocks), day, pricing)
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
-	return valuate(ctx, stocks, prices, closes, cash, base, v.rates(), day)
+	out, err := valuate(ctx, stocks, prices, closes, amount, base, v.rates(), day)
+	if err != nil {
+		return SnapshotValuation{}, err
+	}
+	out.FxMissing = unionMissing(out.FxMissing, cashMissing)
+	return out, nil
+}
+
+// snapshotCash is a list's cash as the valuator reads it: the raw total
+// (TotalCashBalance) when not converting, else the amounts per currency.
+type snapshotCash struct {
+	raw   float64
+	byCcy map[string]float64 // non-nil when converting
+}
+
+// listCash reads the list's cash once; on values it on a day.
+func (v SnapshotValuator) listCash(ctx context.Context, userID, listID uuid.UUID) (snapshotCash, error) {
+	if !fx.Converting(v.rates()) {
+		raw, err := v.CashBalance(ctx, userID, listID)
+		return snapshotCash{raw: raw}, err
+	}
+	byCcy, err := portfolios.CashByCurrency(ctx, v.DB, userID, listID)
+	if err != nil {
+		return snapshotCash{}, err
+	}
+	if byCcy == nil {
+		byCcy = map[string]float64{}
+	}
+	return snapshotCash{byCcy: byCcy}, nil
+}
+
+// on is the cash in base on day: converting, per currency at day's rates
+// (ConvertCashInto), with the currencies it could not convert; otherwise the
+// raw total, as before.
+func (c snapshotCash) on(ctx context.Context, rates fx.Rates, base string, day time.Time) (float64, []string, error) {
+	if c.byCcy == nil {
+		return c.raw, nil, nil
+	}
+	return ConvertCashInto(ctx, rates, c.byCcy, base, day)
 }
 
 // HistoricalSeries is historicalSeries(userId:portfolioListId:from:to:on:):
@@ -160,7 +202,7 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 	if len(stocks) == 0 {
 		return []SeriesDay{}, nil
 	}
-	cash, err := v.CashBalance(ctx, userID, listID)
+	cash, err := v.listCash(ctx, userID, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +239,11 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 
 	// One query for the whole window instead of one per day and currency.
 	if store, ok := v.rates().(*fx.Store); ok {
-		if err := store.Preload(ctx, seriesQuotes(stocks, series, base), start, end); err != nil {
+		quotes := seriesQuotes(stocks, series, base)
+		for code := range cash.byCcy {
+			quotes = append(quotes, code)
+		}
+		if err := store.Preload(ctx, quotes, start, end); err != nil {
 			return nil, err
 		}
 	}
@@ -225,10 +271,15 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 				}
 			}
 		}
-		val, err := Valuate(ctx, held, prices, cash, base, rates, day)
+		amount, cashMissing, err := cash.on(ctx, rates, base, day)
 		if err != nil {
 			return nil, err
 		}
+		val, err := Valuate(ctx, held, prices, amount, base, rates, day)
+		if err != nil {
+			return nil, err
+		}
+		val.FxMissing = unionMissing(val.FxMissing, cashMissing)
 		out = append(out, SeriesDay{Day: day, Valuation: val})
 	}
 	return out, nil

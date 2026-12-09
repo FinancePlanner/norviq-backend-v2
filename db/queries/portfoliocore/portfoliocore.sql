@@ -59,6 +59,12 @@ SELECT * FROM cash_balances WHERE account_id = ANY(sqlc.arg(account_ids)::uuid[]
 -- name: PortfolioCashPositionBalances :many
 SELECT balance FROM portfolio_cash_positions WHERE portfolio_id = $1;
 
+-- name: PortfolioCashPositionsByCurrency :many
+SELECT currency, balance FROM portfolio_cash_positions WHERE portfolio_id = $1;
+
+-- name: AccountBaseCurrencies :many
+SELECT id, base_currency FROM accounts WHERE id = ANY(sqlc.arg(account_ids)::uuid[]);
+
 -- name: AccountByUserPortfolioBroker :many
 SELECT * FROM accounts
 WHERE user_id = $1 AND portfolio_id = $2 AND broker = $3

@@ -18313,6 +18313,12 @@ components:
         cashBalance:
           type: number
           format: double
+          description: >-
+            Cash, in `baseCurrency`. While FX valuation is enabled each cash
+            currency converts on its own (every account's balance in it floored
+            at zero first), and a currency with no FX rate is left out and
+            listed in `fxMissing`. While it is disabled the balances are summed
+            as stored, whatever their currency.
         allocation:
           type: array
           items:
@@ -18328,9 +18334,12 @@ components:
           items:
             type: string
           description: >-
-            Currencies with no FX rate (sorted, unique). Their holdings and
-            realized sales are left out of the base-currency totals; a missing
-            rate is never treated as 1:1. Omitted when empty.
+            Currencies with no FX rate (sorted, unique). Their holdings, cash
+            and realized sales are left out of the base-currency totals; a
+            missing rate is never treated as 1:1. When `baseCurrency` itself has
+            no rate it is listed too, across all portfolios whenever anything
+            is missing, and for one portfolio whenever its cash is. Omitted
+            when empty.
         unpriced:
           type: array
           items:
@@ -18352,7 +18361,7 @@ components:
         portfolio, `baseCurrency` is that portfolio's base currency. Across all
         portfolios (no portfolio filter) it is the user's display currency while
         FX valuation is enabled: each holding converts once into it, each
-        portfolio's cash converts from that portfolio's base, and totalValue is
+        portfolio's cash converts currency by currency, and totalValue is
         the sum of the investments and cash amounts, each rounded to the cent
         (cash floored at zero). While FX valuation is disabled the
         all-portfolios `baseCurrency` stays `USD` and the amounts are raw sums.

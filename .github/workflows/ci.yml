@@ -138,6 +138,22 @@ jobs:
             exit 1
           fi
 
+  # palette.go (the PDF and PNG export colours) must match the DS 2.0 tokens
+  # the web and iOS generate from: norviq-web-v2/design/tokens.json on main.
+  design-drift:
+    name: Export palette matches tokens.json
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check palette.go against tokens.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-design-drift.sh
+
   image:
     name: Build & push image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

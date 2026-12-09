@@ -41,9 +41,11 @@ type CashTotal struct {
 
 // CashAcross is ValueAcross's cash component on its own: each of the user's
 // actual portfolios' cash (portfolios.CashByCurrency, rows floored at zero)
-// converted into to at day's rates through one rate book, list by list in
-// the same order, summed and floored at zero the same way. For the same
-// user, rates and day Amount equals the cross-portfolio `cash` component;
+// converted into to at day's rates through one rate book, list by list as
+// the same loader returns them, summed and floored at zero the same way. For
+// the same user, rates and day Amount equals the cross-portfolio `cash`
+// component (the loader has no ORDER BY, so with three or more lists two
+// reads may add in a different order: a last-bit difference before rounding);
 // FxMissing and Fx cover the cash alone. Call it only with converting rates:
 // it is the flag-on reading.
 func CashAcross(ctx context.Context, db portfoliodb.DBTX, userID uuid.UUID, rates fx.Rates, to string, day time.Time) (CashTotal, error) {

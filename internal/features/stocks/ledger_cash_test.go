@@ -89,3 +89,45 @@ func TestSellProceedsLandInSaleCurrency(t *testing.T) {
 		t.Fatalf("USD row = %v, want 50 untouched", c)
 	}
 }
+
+// Before the first save, the preview warns against the currency that save
+// opens the manual account in: the portfolio's base. After the save, the
+// account's currency gives the same warnings.
+func TestPreviewWithoutAccountUsesPortfolioBase(t *testing.T) {
+	e := newTradesEnv(t)
+	ctx := context.Background()
+	seedInstruments(t, e, "AAA")
+	if _, err := e.app.Deps.DB.Exec(ctx, `UPDATE portfolio_lists SET base_currency = 'EUR' WHERE id = $1`, e.listID); err != nil {
+		t.Fatal(err)
+	}
+	eur, usd := "EUR", "USD"
+	row := func(c *string) stocks.TradeInput {
+		r := buy("AAA", 1, 100, "2024-03-10")
+		r.Currency = c
+		return r
+	}
+	check := func(label string, p stocks.TradesPreview) {
+		t.Helper()
+		if len(issueCodes(p.Issues, 0)) != 0 || !hasIssue(p.Issues, 1, stocks.TradeIssueCurrencyMismatch) || len(issueCodes(p.Issues, 2)) != 0 {
+			t.Fatalf("%s: %+v", label, p)
+		}
+	}
+
+	p := e.preview(t, row(&eur), row(&usd), row(nil))
+	check("no account", p)
+	if c, err := portfolios.ManualAccountCurrency(ctx, e.app.Deps.DB, e.listID); err != nil || c != "EUR" {
+		t.Fatalf("currency the save will open the account in: %q %v", c, err)
+	}
+
+	opening := buy("AAA", 2, 90, "2024-03-01")
+	opening.Currency = &eur
+	e.record(t, opening)
+	if c := e.float(t, `SELECT count(*) FROM accounts WHERE user_id = $1 AND broker = 'manual' AND base_currency = 'EUR'`, e.userID); c != 1 {
+		t.Fatalf("the save opened %v EUR manual accounts, want 1", c)
+	}
+	p = e.preview(t, row(&eur), row(&usd), row(nil))
+	if p.BaseCurrency != "EUR" {
+		t.Fatalf("after the save: base %q, want EUR", p.BaseCurrency)
+	}
+	check("after the save", p)
+}

@@ -2,6 +2,7 @@ package portfolios_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"norviq-api/internal/platform/portfolios"
@@ -38,20 +39,94 @@ func TestManualAccountTakesPortfolioBase(t *testing.T) {
 		t.Fatalf("second call: %+v %v", again, err)
 	}
 
-	// A legacy portfolio-less account is adopted with its label unchanged.
+	// A legacy portfolio-less account adopted into a non-USD portfolio gets
+	// migration 00013's relabel: its USD cash merges into or becomes the base
+	// currency, and so does its label. A preview of it shows the same.
 	other := createUser(t, app, "manual-legacy@example.com")
 	legacy := uuid.New()
 	exec(`INSERT INTO accounts (id, user_id, external_id, broker, base_currency, created_at) VALUES ($1, $2, $3, 'manual', 'USD', now())`,
 		legacy, other, "manual-"+other.String())
+	for _, c := range []struct {
+		currency string
+		balance  float64
+		asOf     string
+	}{{"USD", 100, "2026-01-05"}, {"EUR", 40, "2026-01-05"}, {"USD", 30, "2026-01-04"}} {
+		exec(`INSERT INTO cash_balances (id, account_id, currency, balance, as_of, created_at) VALUES ($1, $2, $3, $4, $5, now())`,
+			uuid.New(), legacy, c.currency, c.balance, c.asOf)
+	}
 	eur2 := uuid.New()
 	exec(`INSERT INTO portfolio_lists (id, user_id, name, base_currency, created_at) VALUES ($1, $2, 'Euro', 'EUR', now())`, eur2, other)
+	peeked, err := portfolios.PeekManualAccount(ctx, db, other, eur2)
+	if err != nil || peeked == nil || peeked.ID != legacy || peeked.BaseCurrency != "EUR" {
+		t.Fatalf("peek of the legacy account: %+v %v, want its id and EUR", peeked, err)
+	}
+	if n := count(t, app, `SELECT count(*) FROM cash_balances WHERE account_id = $1 AND currency = 'USD'`, legacy); n != 2 {
+		t.Fatalf("peek wrote: %d USD rows left, want 2", n)
+	}
 	adopted, err := portfolios.FindOrCreateManualAccount(ctx, db, other, eur2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adopted.ID != legacy || adopted.BaseCurrency != "USD" {
-		t.Fatalf("legacy adopted as %+v, want its own id and USD", adopted)
+	if adopted.ID != legacy || adopted.BaseCurrency != "EUR" {
+		t.Fatalf("legacy adopted as %+v, want its own id and EUR", adopted)
 	}
+	if got := cashRows(t, app, legacy); got != "EUR 30 2026-01-04; EUR 140 2026-01-05" {
+		t.Fatalf("adopted account's cash = %s", got)
+	}
+
+	// Adopted into a USD portfolio, nothing changes.
+	third := createUser(t, app, "manual-legacy-usd@example.com")
+	legacyUSD := uuid.New()
+	exec(`INSERT INTO accounts (id, user_id, external_id, broker, base_currency, created_at) VALUES ($1, $2, $3, 'manual', 'USD', now())`,
+		legacyUSD, third, "manual-"+third.String())
+	exec(`INSERT INTO cash_balances (id, account_id, currency, balance, as_of, created_at) VALUES ($1, $2, 'USD', 60, '2026-01-05', now())`, uuid.New(), legacyUSD)
+	usd := uuid.New()
+	exec(`INSERT INTO portfolio_lists (id, user_id, name, base_currency, created_at) VALUES ($1, $2, 'Dollar', 'USD', now())`, usd, third)
+	if a, err := portfolios.FindOrCreateManualAccount(ctx, db, third, usd); err != nil || a.ID != legacyUSD || a.BaseCurrency != "USD" {
+		t.Fatalf("USD adoption: %+v %v", a, err)
+	}
+	if got := cashRows(t, app, legacyUSD); got != "USD 60 2026-01-05" {
+		t.Fatalf("USD-adopted account's cash = %s", got)
+	}
+
+	// A base that is not a three-letter code falls back to USD.
+	odd := uuid.New()
+	exec(`INSERT INTO portfolio_lists (id, user_id, name, base_currency, created_at) VALUES ($1, $2, 'Odd', 'EURO', now())`, odd, user)
+	if c, err := portfolios.ManualAccountCurrency(ctx, db, odd); err != nil || c != "USD" {
+		t.Fatalf("non-code base: %q %v, want USD", c, err)
+	}
+	if c, err := portfolios.ManualAccountCurrency(ctx, db, eur); err != nil || c != "EUR" {
+		t.Fatalf("EUR base: %q %v, want EUR", c, err)
+	}
+}
+
+func count(t *testing.T, app *testutil.App, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := app.Deps.DB.QueryRow(context.Background(), q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// cashRows is the account's cash rows as "CUR balance as_of", by as_of.
+func cashRows(t *testing.T, app *testutil.App, account uuid.UUID) string {
+	t.Helper()
+	rows, err := app.Deps.DB.Query(context.Background(),
+		`SELECT currency || ' ' || balance::text || ' ' || to_char(as_of, 'YYYY-MM-DD') FROM cash_balances WHERE account_id = $1 ORDER BY as_of, currency`, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, "; ")
 }
 
 // An IBKR ledger's BASE row is the account total in its base currency, so it

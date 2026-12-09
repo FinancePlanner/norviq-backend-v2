@@ -18538,6 +18538,10 @@ components:
           format: double
         currency:
           type: string
+          description: >-
+            The trade's own currency, as quoted: `price` is in it (`GBX` means a price in pence). A manual sale carries
+            the holding's stored currency, else the portfolio's base currency. A hand-logged trade without a currency
+            carries its manual account's currency, which is the portfolio's base currency.
         tradeDate:
           type: string
           format: date
@@ -19213,6 +19217,10 @@ components:
           type: string
         arguments:
           type: string
+          description: >-
+            The action's stored arguments as JSON. For `record_trades`, `base_currency` is the portfolio's manual
+            account currency, or, before the first save opens that account, the currency it will be opened in: the
+            portfolio's base currency. Trade currencies that differ from it carry a `currency_mismatch` warning.
         status:
           $ref: '#/components/schemas/AIActionStatus'
         expiresAt:

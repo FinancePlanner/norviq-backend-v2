@@ -126,11 +126,40 @@ func PortfolioBaseCurrency(ctx context.Context, db portfoliocoredb.DBTX, portfol
 	return strings.ToUpper(strings.TrimSpace(list.BaseCurrency)), nil
 }
 
+// ManualAccountCurrency is the currency a manual account for the portfolio
+// is opened in, and the one a legacy account adopted into it is relabelled
+// to: the portfolio's base currency when that is a three-letter code, else
+// ManualAccountBaseCurrency. Previews and saves both ask it.
+func ManualAccountCurrency(ctx context.Context, db portfoliocoredb.DBTX, portfolioID uuid.UUID) (string, error) {
+	base, err := PortfolioBaseCurrency(ctx, db, portfolioID)
+	if err != nil {
+		return "", err
+	}
+	if !isThreeLetterCode(base) {
+		return ManualAccountBaseCurrency, nil
+	}
+	return base, nil
+}
+
+// isThreeLetterCode is migration 00013's `~ '^[A-Z]{3}$'`.
+func isThreeLetterCode(s string) bool {
+	if len(s) != 3 {
+		return false
+	}
+	for _, c := range s {
+		if c < 'A' || c > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 // FindOrCreateManualAccount is ManualAccountResolver.findOrCreate: the
 // user's "manual" account for the portfolio, adopting a legacy portfolio-less
 // one, else inserting "manual-<user>" (suffixed with the portfolio id when
-// the plain external id is taken). A new account takes the portfolio's base
-// currency; an existing or adopted one keeps its label.
+// the plain external id is taken). A new account is opened in
+// ManualAccountCurrency; an adopted legacy one is relabelled to it
+// (adoptLegacyManualAccount); an existing one keeps its label.
 func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, userID, portfolioID uuid.UUID) (portfoliocoredb.Account, error) {
 	q := portfoliocoredb.New(db)
 	existing, err := q.AccountByUserPortfolioBroker(ctx, portfoliocoredb.AccountByUserPortfolioBrokerParams{UserID: userID, PortfolioID: &portfolioID, Broker: ManualBroker})
@@ -145,8 +174,7 @@ func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, use
 		return portfoliocoredb.Account{}, err
 	}
 	if len(legacy) > 0 {
-		now := Now()
-		return q.SetAccountPortfolio(ctx, portfoliocoredb.SetAccountPortfolioParams{ID: legacy[0].ID, PortfolioID: &portfolioID, UpdatedAt: &now})
+		return adoptLegacyManualAccount(ctx, db, legacy[0].ID, portfolioID)
 	}
 	base := "manual-" + strings.ToLower(userID.String())
 	taken, err := q.CountAccountsByBrokerExternalID(ctx, portfoliocoredb.CountAccountsByBrokerExternalIDParams{Broker: ManualBroker, ExternalID: base})
@@ -157,12 +185,9 @@ func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, use
 	if taken > 0 {
 		external = base + "-" + strings.ToLower(portfolioID.String())
 	}
-	currency, err := PortfolioBaseCurrency(ctx, db, portfolioID)
+	currency, err := ManualAccountCurrency(ctx, db, portfolioID)
 	if err != nil {
 		return portfoliocoredb.Account{}, err
-	}
-	if currency == "" {
-		currency = ManualAccountBaseCurrency
 	}
 	display := "Manual Cash Account"
 	return q.InsertAccount(ctx, portfoliocoredb.InsertAccountParams{
@@ -177,9 +202,50 @@ func FindOrCreateManualAccount(ctx context.Context, db portfoliocoredb.DBTX, use
 	})
 }
 
+// adoptLegacyManualAccount moves a legacy portfolio-less manual account onto
+// the portfolio and, when the portfolio's currency is not USD, gives it
+// migration 00013's relabel: its USD cash merges into the same day's row in
+// that currency or takes that label, and so does the account. All of it in
+// one transaction (a savepoint when db already is one).
+func adoptLegacyManualAccount(ctx context.Context, db portfoliocoredb.DBTX, accountID, portfolioID uuid.UUID) (portfoliocoredb.Account, error) {
+	var adopted portfoliocoredb.Account
+	run := func(db portfoliocoredb.DBTX) error {
+		q := portfoliocoredb.New(db)
+		now := Now()
+		var err error
+		if adopted, err = q.SetAccountPortfolio(ctx, portfoliocoredb.SetAccountPortfolioParams{ID: accountID, PortfolioID: &portfolioID, UpdatedAt: &now}); err != nil {
+			return err
+		}
+		currency, err := ManualAccountCurrency(ctx, db, portfolioID)
+		if err != nil || currency == "USD" {
+			return err
+		}
+		if err := q.MergeManualUSDCashIntoBase(ctx, portfoliocoredb.MergeManualUSDCashIntoBaseParams{Now: &now, AccountID: accountID, Base: currency}); err != nil {
+			return err
+		}
+		if err := q.DeleteMergedManualUSDCash(ctx, portfoliocoredb.DeleteMergedManualUSDCashParams{AccountID: accountID, Base: currency}); err != nil {
+			return err
+		}
+		if err := q.RelabelManualUSDCash(ctx, portfoliocoredb.RelabelManualUSDCashParams{Now: &now, AccountID: accountID, Base: currency}); err != nil {
+			return err
+		}
+		if adopted.BaseCurrency != currency {
+			adopted, err = q.SetAccountBaseCurrency(ctx, portfoliocoredb.SetAccountBaseCurrencyParams{ID: accountID, BaseCurrency: currency, UpdatedAt: &now})
+		}
+		return err
+	}
+	if b, ok := db.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}); ok {
+		return adopted, pgx.BeginFunc(ctx, b, func(tx pgx.Tx) error { return run(tx) })
+	}
+	return adopted, run(db)
+}
+
 // PeekManualAccount makes FindOrCreateManualAccount's lookups and writes
 // nothing: the account that call would use, including a legacy one it would
-// adopt, or nil when it would create one.
+// adopt (with the currency adoption gives it), or nil when it would create
+// one.
 func PeekManualAccount(ctx context.Context, db portfoliocoredb.DBTX, userID, portfolioID uuid.UUID) (*portfoliocoredb.Account, error) {
 	q := portfoliocoredb.New(db)
 	existing, err := q.AccountByUserPortfolioBroker(ctx, portfoliocoredb.AccountByUserPortfolioBrokerParams{UserID: userID, PortfolioID: &portfolioID, Broker: ManualBroker})
@@ -194,7 +260,15 @@ func PeekManualAccount(ctx context.Context, db portfoliocoredb.DBTX, userID, por
 		return nil, err
 	}
 	if len(legacy) > 0 {
-		return &legacy[0], nil
+		account := legacy[0]
+		currency, err := ManualAccountCurrency(ctx, db, portfolioID)
+		if err != nil {
+			return nil, err
+		}
+		if currency != "USD" {
+			account.BaseCurrency = currency
+		}
+		return &account, nil
 	}
 	return nil, nil
 }

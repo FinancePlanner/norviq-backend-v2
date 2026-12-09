@@ -23,6 +23,7 @@ type Querier interface {
 	DefaultPortfolioList(ctx context.Context, userID uuid.UUID) ([]PortfolioList, error)
 	DeleteAccountByID(ctx context.Context, id uuid.UUID) error
 	DeleteCashBalancesForAccountID(ctx context.Context, accountID uuid.UUID) error
+	DeleteMergedManualUSDCash(ctx context.Context, arg DeleteMergedManualUSDCashParams) error
 	DeleteStocksInListBySource(ctx context.Context, arg DeleteStocksInListBySourceParams) error
 	DeleteTransactionsForAccountID(ctx context.Context, accountID uuid.UUID) error
 	FollowedPortfolioListIDs(ctx context.Context, userID uuid.UUID) ([]*uuid.UUID, error)
@@ -33,9 +34,15 @@ type Querier interface {
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertPortfolioList(ctx context.Context, arg InsertPortfolioListParams) (PortfolioList, error)
 	LegacyAccountByUserBroker(ctx context.Context, arg LegacyAccountByUserBrokerParams) ([]Account, error)
+	// Relabelling an adopted legacy manual account's USD cash to the portfolio's
+	// base: the same three steps, in the same order, as migration 00013 runs for
+	// manual accounts that already had a portfolio.
+	MergeManualUSDCashIntoBase(ctx context.Context, arg MergeManualUSDCashIntoBaseParams) error
 	OldestPortfolioListExcluding(ctx context.Context, arg OldestPortfolioListExcludingParams) ([]PortfolioList, error)
 	PortfolioCashPositionBalances(ctx context.Context, portfolioID uuid.UUID) ([]float64, error)
 	PortfolioListNames(ctx context.Context, userID uuid.UUID) ([]string, error)
+	RelabelManualUSDCash(ctx context.Context, arg RelabelManualUSDCashParams) error
+	SetAccountBaseCurrency(ctx context.Context, arg SetAccountBaseCurrencyParams) (Account, error)
 	SetAccountPortfolio(ctx context.Context, arg SetAccountPortfolioParams) (Account, error)
 	SetPortfolioListDefault(ctx context.Context, arg SetPortfolioListDefaultParams) error
 }

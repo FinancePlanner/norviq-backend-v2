@@ -5,6 +5,7 @@ package marketbrief
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -16,8 +17,10 @@ import (
 	"norviq-api/internal/config"
 	"norviq-api/internal/features/aiplatform"
 	"norviq-api/internal/features/earnings"
+	"norviq-api/internal/features/market"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
+	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/newsprovider"
 	"norviq-api/internal/platform/push"
 	"norviq-api/internal/platform/swiftjson"
@@ -33,6 +36,9 @@ type Settings struct {
 	Enabled string `env:"MARKET_BRIEF_ENABLED"`
 	// PushEnabled gates the job's pushes, independently of Enabled.
 	PushEnabled string `env:"MARKET_BRIEF_PUSH_ENABLED"`
+	// MoversEnabled gates the Close edition's US large-cap movers (default
+	// on); the block also needs FMP_API_KEY.
+	MoversEnabled string `env:"MARKET_BRIEF_MOVERS_ENABLED"`
 	// Model is the web-search model (default DefaultModel).
 	Model string `env:"MARKET_BRIEF_MODEL"`
 	// YahooBaseURL is v2-only (Vapor hard-coded Yahoo's chart URL): test
@@ -56,6 +62,9 @@ func (s Settings) publicBaseURL() string {
 
 // IsEnabled is envBool("MARKET_BRIEF_ENABLED", default: false).
 func (s Settings) IsEnabled() bool { return config.Bool(s.Enabled, false) }
+
+// IsMoversEnabled is envBool("MARKET_BRIEF_MOVERS_ENABLED", default: true).
+func (s Settings) IsMoversEnabled() bool { return config.Bool(s.MoversEnabled, true) }
 
 // IsPushEnabled is envBool("MARKET_BRIEF_PUSH_ENABLED", default: false).
 func (s Settings) IsPushEnabled() bool { return config.Bool(s.PushEnabled, false) }
@@ -244,6 +253,24 @@ func (h *handlers) updateNotificationPreferences(c *echo.Context) error {
 	return httpx.OK(c, prefs)
 }
 
+// moversSource is the movers wiring: nil (no block, no missing key) when the
+// kill switch is off, the service cannot be loaded, or it has no FMP key. The
+// service is loaded only when the feature is on. It never returns a typed nil.
+func moversSource(enabled bool, load func() (*marketdata.Service, error), logger *slog.Logger) MoversSource {
+	if !enabled {
+		return nil
+	}
+	svc, err := load()
+	if err != nil {
+		logger.Warn("market_brief_movers_unwired", "error", err.Error())
+		return nil
+	}
+	if svc == nil || svc.FMP == nil {
+		return nil
+	}
+	return svc
+}
+
 // NewLiveGenerator is MarketBriefGenerator.live: Yahoo quotes, the shared
 // news chain, the Finnhub earnings calendar, Claude with Anthropic's web
 // search while the Haiku trial is on, a web-search client on the configured
@@ -281,6 +308,7 @@ func NewLiveGenerator(d *server.Deps, s Settings) (*LLMGenerator, error) {
 		Now:      time.Now,
 		Logger:   d.Logger,
 	}
+	g.Movers = moversSource(s.IsMoversEnabled(), func() (*marketdata.Service, error) { return market.SharedService(d) }, d.Logger)
 	// A nil *AnthropicClient inside ai.ChatClient would be a non-nil
 	// interface, so it is checked before it becomes a rung.
 	if c := ai.ClaudeClient(p.Config, ai.ClientRequest{

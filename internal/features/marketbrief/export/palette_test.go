@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/json"
 	"fmt"
 	"image/color"
 	"os"
@@ -80,6 +81,91 @@ func TestPaletteAgainstDocFile(t *testing.T) {
 	for _, field := range docName {
 		if !found[field] {
 			t.Errorf("doc has no row for %s", field)
+		}
+	}
+}
+
+// paletteTokens maps each Palette field to its DS 2.0 token in
+// norviq-web-v2/design/tokens.json (the master the web and iOS generate from).
+var paletteTokens = map[string]string{
+	"Page": "surface.page", "Card": "surface.card", "Elevated": "surface.raised",
+	"Rule": "border.separator", "Gold": "accent.action", "Text": "text.primary",
+	"Muted": "text.secondary", "Gain": "data.gain", "Loss": "data.loss", "Flat": "data.flat",
+}
+
+// tokensPath finds tokens.json: $DESIGN_TOKENS_JSON (set by
+// scripts/check-design-drift.sh, which fails if the file is missing), or a
+// norviq-web-v2 checkout beside the repo (the main checkout, or a worktree one
+// level deeper). "" when none is there.
+func tokensPath(t *testing.T) string {
+	t.Helper()
+	if p := os.Getenv("DESIGN_TOKENS_JSON"); p != "" {
+		return p
+	}
+	for _, p := range []string{
+		"../../../../../norviq-web-v2/design/tokens.json",
+		"../../../../../../norviq-web-v2/design/tokens.json",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// Drift check against the design tokens: CI runs it through
+// scripts/check-design-drift.sh; elsewhere it skips without a web checkout.
+// Light is the token's $value, dark its $extensions.norviq.dark.
+func TestPaletteAgainstTokens(t *testing.T) {
+	path := tokensPath(t)
+	if path == "" {
+		t.Skip("norviq-web-v2/design/tokens.json not available (set DESIGN_TOKENS_JSON)")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var tokens struct {
+		Color map[string]map[string]struct {
+			Value      string `json:"$value"`
+			Extensions struct {
+				Norviq struct {
+					Dark string `json:"dark"`
+				} `json:"norviq"`
+			} `json:"$extensions"`
+		} `json:"color"`
+	}
+	if err := json.Unmarshal(raw, &tokens); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	// An opaque token is #RRGGBB or #RRGGBBFF; the PDF and PNG palettes have no alpha.
+	opaque := func(hex string) string {
+		if len(hex) == 9 && strings.EqualFold(hex[7:], "FF") {
+			return hex[:7]
+		}
+		return hex
+	}
+	dv, lv := reflect.ValueOf(Dark), reflect.ValueOf(Light)
+	if dv.NumField() != len(paletteTokens) {
+		t.Fatalf("palette has %d fields, paletteTokens maps %d", dv.NumField(), len(paletteTokens))
+	}
+	for field, name := range paletteTokens {
+		group, key, _ := strings.Cut(name, ".")
+		tok, ok := tokens.Color[group][key]
+		if !ok || tok.Value == "" || tok.Extensions.Norviq.Dark == "" {
+			t.Errorf("%s: token color.%s is missing or has no light/dark value in %s", field, name, path)
+			continue
+		}
+		for _, c := range []struct {
+			mode, want string
+			got        color.RGBA
+		}{
+			{"Light", opaque(tok.Value), lv.FieldByName(field).Interface().(color.RGBA)},
+			{"Dark", opaque(tok.Extensions.Norviq.Dark), dv.FieldByName(field).Interface().(color.RGBA)},
+		} {
+			if !strings.EqualFold(hexOf(c.got), c.want) {
+				t.Errorf("%s.%s = %s, tokens.json color.%s says %s", c.mode, field, hexOf(c.got), name, c.want)
+			}
 		}
 	}
 }

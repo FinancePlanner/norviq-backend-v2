@@ -66,6 +66,42 @@ jobs:
       - name: Build
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/norviq-api ./cmd/api
 
+  # The market-brief PDF must be the same bytes on every GOARCH. arm64 fuses
+  # x*y+z into one multiply-add where amd64 does not, and the pins are
+  # production's (linux/amd64) bytes, so they run here on arm64 too. PNG
+  # bytes still differ by GOARCH inside golang.org/x/image/vector: never pin
+  # PNG bytes.
+  test-arm64:
+    name: Test marketbrief (arm64)
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: pg
+          POSTGRES_PASSWORD: pg
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pg"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      TEST_DATABASE_URL: postgres://pg:pg@localhost:5432/postgres?sslmode=disable
+      TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Test
+        run: go test ./internal/features/marketbrief/... -count=1
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -82,6 +118,41 @@ jobs:
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       - name: golangci-lint
         run: golangci-lint run
+      # Cross-compiles the export package for arm64 and fails on any fused
+      # multiply-add in its non-test files (wrap the product in float64(...),
+      # see textBox). The first build is a known fused site, so a diagnostic
+      # that silently stops reporting fails the step too.
+      - name: No fused multiply-add in marketbrief/export (arm64)
+        run: |
+          probe=$(mktemp -d)
+          printf 'module probe\n\ngo 1.21\n' > "$probe/go.mod"
+          printf 'package probe\n\nfunc F(a, b, c float64) float64 { return a*b + c }\n' > "$probe/p.go"
+          (cd "$probe" && GOARCH=arm64 go build -gcflags='-d=fmahash=vn' . 2> probe.log) || { cat "$probe/probe.log"; exit 1; }
+          grep -q bisect-match "$probe/probe.log" \
+            || { echo "::error::-d=fmahash=vn reported no fused site in the probe"; exit 1; }
+          GOARCH=arm64 go build -gcflags='norviq-api/internal/features/marketbrief/export=-d=fmahash=vn' \
+            ./internal/features/marketbrief/export/ 2> fma.log || { cat fma.log; exit 1; }
+          if grep -q bisect-match fma.log; then
+            grep bisect-match fma.log | sort -u
+            echo "::error::fused multiply-add in internal/features/marketbrief/export (sites above)"
+            exit 1
+          fi
+
+  # palette.go (the PDF and PNG export colours) must match the DS 2.0 tokens
+  # the web and iOS generate from: norviq-web-v2/design/tokens.json on main.
+  design-drift:
+    name: Export palette matches tokens.json
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check palette.go against tokens.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-design-drift.sh
 
   image:
     name: Build & push image

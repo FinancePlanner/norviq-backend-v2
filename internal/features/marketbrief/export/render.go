@@ -122,7 +122,7 @@ func dirArrow(dir string) string {
 // mix blends a over b; t is a's share. Both are opaque, so the result is
 // opaque too and renders the same on PNG and PDF.
 func mix(a, b color.RGBA, t float64) color.RGBA {
-	ch := func(x, y uint8) uint8 { return uint8(math.Round(float64(x)*t + float64(y)*(1-t))) }
+	ch := func(x, y uint8) uint8 { return uint8(math.Round(float64(float64(x)*t) + float64(float64(y)*(1-t)))) }
 	return color.RGBA{R: ch(a.R, b.R), G: ch(a.G, b.G), B: ch(a.B, b.B), A: 0xFF}
 }
 
@@ -136,14 +136,14 @@ func trackedWidth(s Surface, f Font, size, track float64, txt string) float64 {
 		n++
 	}
 	if n > 1 {
-		w += track * float64(n-1)
+		w += float64(track * float64(n-1))
 	}
 	return w
 }
 
 // trackedText draws a letter-spaced label and returns its width.
 func trackedText(s Surface, x, baseline float64, f Font, size float64, c color.RGBA, txt string, a Align) float64 {
-	track := size * labelTrack
+	track := float64(size * labelTrack)
 	w := trackedWidth(s, f, size, track, txt)
 	cx := alignedX(x, w, a)
 	for _, r := range txt {
@@ -234,7 +234,7 @@ func balancedLines(s Surface, f Font, size, width float64, text string, maxLines
 			if len(words)-start == 1 {
 				bad++
 			}
-			if score := bad*headlineBadBreak + math.Max(widest, w); score < bestScore {
+			if score := float64(bad*headlineBadBreak) + math.Max(widest, w); score < bestScore {
 				best, bestScore = append([]int(nil), breaks...), score
 			}
 			return
@@ -297,8 +297,8 @@ func drawMove(s Surface, x, baseline float64, f Font, size float64, c *Card) flo
 	col := dirColor(c.Dir)
 	if a := dirArrow(c.Dir); a != "" {
 		as := math.Round(size * arrowScale)
-		s.Text(x, baseline-size*0.06, SansRegular, as, col, a, AlignLeft)
-		x += s.Measure(SansRegular, as, a) + size*arrowGap
+		s.Text(x, baseline-float64(size*0.06), SansRegular, as, col, a, AlignLeft)
+		x += s.Measure(SansRegular, as, a) + float64(size*arrowGap)
 	}
 	s.Text(x, baseline, f, size, col, c.ChangePct, AlignLeft)
 	return x + s.Measure(f, size, c.ChangePct)
@@ -416,10 +416,10 @@ func drawChart(s Surface, ln leadLine, x, y, w, h float64) {
 	if hi-lo < 1e-9 {
 		lo, hi = lo-1, hi+1
 	}
-	pad := (hi - lo) * chartPad
+	pad := float64((hi - lo) * chartPad)
 	lo, hi = lo-pad, hi+pad
 	yOf := func(v float64) float64 {
-		return math.Max(y, math.Min(y+h, y+h-(v-lo)/(hi-lo)*h))
+		return math.Max(y, math.Min(y+h, y+h-float64((v-lo)/(hi-lo)*h)))
 	}
 	// x follows the timestamps, so a gap in the data stays a gap in time;
 	// without a usable range the points are spaced evenly.
@@ -431,7 +431,7 @@ func drawChart(s Surface, ln leadLine, x, y, w, h float64) {
 		if span > 0 {
 			f = math.Max(0, math.Min(1, (ln.times[i]-float64(ln.t0))/span))
 		}
-		pts[i] = [2]float64{x + f*w, yOf(v)}
+		pts[i] = [2]float64{x + float64(f*w), yOf(v)}
 	}
 	col := dirColor(ln.dir)
 	baseY := math.Round(yOf(0))
@@ -450,8 +450,8 @@ func drawChart(s Surface, ln leadLine, x, y, w, h float64) {
 			if y1-y0 < 0.5 {
 				continue
 			}
-			t := math.Abs((y0+y1)/2-baseY) / depth
-			s.FillRect(x+cx, y0, 2, y1-y0, mix(col, Dark.Page, areaFar+(areaNear-areaFar)*t))
+			t := math.Abs(float64((y0+y1)/2)-baseY) / depth
+			s.FillRect(x+cx, y0, 2, y1-y0, mix(col, Dark.Page, areaFar+float64((areaNear-areaFar)*t)))
 		}
 	}
 	s.Line(x, baseY, x+w, baseY, hairline*1.5, Dark.Muted, dashLen)
@@ -511,13 +511,13 @@ func drawCompareChart(s Surface, lines []leadLine, inks []color.RGBA, x, y, w, h
 		lo, hi = lo-1, hi+1
 	}
 	step := niceStep(hi-lo, st.maxTicks)
-	lo, hi = math.Floor(lo/step-chartPad)*step, math.Ceil(hi/step+chartPad)*step
-	yOf := func(v float64) float64 { return math.Max(y, math.Min(y+h, y+h-(v-lo)/(hi-lo)*h)) }
-	for k, n := math.Round(lo/step), 0; k*step <= hi+1e-9 && n < maxGridLines; k, n = k+1, n+1 {
-		v := k * step
+	lo, hi = float64(math.Floor(lo/step-chartPad)*step), float64(math.Ceil(hi/step+chartPad)*step)
+	yOf := func(v float64) float64 { return math.Max(y, math.Min(y+h, y+h-float64((v-lo)/(hi-lo)*h))) }
+	for k, n := math.Round(lo/step), 0; float64(k*step) <= hi+1e-9 && n < maxGridLines; k, n = k+1, n+1 {
+		v := float64(k * step)
 		gy := yOf(v)
 		lab := pctLabel(v, step, st.lang)
-		s.Text(x-st.labelSize*compareTickGap, gy+st.labelSize*capHeight/2, SansRegular, st.labelSize, st.label, lab, AlignRight)
+		s.Text(x-float64(st.labelSize*compareTickGap), gy+float64(st.labelSize*capHeight/2), SansRegular, st.labelSize, st.label, lab, AlignRight)
 		if math.Abs(v) < step/2 {
 			continue // the previous close is drawn dashed, after the grid
 		}
@@ -531,7 +531,7 @@ func drawCompareChart(s Surface, lines []leadLine, inks []color.RGBA, x, y, w, h
 		if span <= 0 {
 			return x
 		}
-		return x + math.Max(0, math.Min(1, (t-float64(t0))/span))*w
+		return x + float64(math.Max(0, math.Min(1, (t-float64(t0))/span))*w)
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		ln := lines[i]
@@ -540,7 +540,7 @@ func drawCompareChart(s Surface, lines []leadLine, inks []color.RGBA, x, y, w, h
 			if math.IsNaN(v) {
 				continue // no position to draw it at
 			}
-			px := x + float64(j)/float64(len(ln.values)-1)*w
+			px := x + float64(float64(j)/float64(len(ln.values)-1)*w)
 			if span > 0 {
 				px = xOf(ln.times[j])
 			}
@@ -570,11 +570,11 @@ func drawCompareChart(s Surface, lines []leadLine, inks []color.RGBA, x, y, w, h
 	for tick.Before(start) || tick.Hour()%int(every.Hours()) != 0 {
 		tick = tick.Add(time.Hour)
 	}
-	base := y + h + st.labelSize*(compareTickGap+capHeight) + st.labelSize*0.4
+	base := y + h + float64(st.labelSize*(compareTickGap+capHeight)) + float64(st.labelSize*0.4)
 	for ; !tick.After(time.Unix(t1, 0)); tick = tick.Add(every) {
 		tx := xOf(float64(tick.Unix()))
 		lab := tick.Format("15:04")
-		half := s.Measure(SansRegular, st.labelSize, lab) / 2
+		half := float64(s.Measure(SansRegular, st.labelSize, lab) / 2)
 		lx, a := tx, AlignCenter
 		switch {
 		case tx-half < x:
@@ -582,7 +582,7 @@ func drawCompareChart(s Surface, lines []leadLine, inks []color.RGBA, x, y, w, h
 		case tx+half > x+w:
 			lx, a = x+w, AlignRight
 		}
-		s.Line(tx, y+h, tx, y+h+st.labelSize*0.4, st.gridW, st.label, 0)
+		s.Line(tx, y+h, tx, y+h+float64(st.labelSize*0.4), st.gridW, st.label, 0)
 		s.Text(lx, base, SansRegular, st.labelSize, st.label, lab, a)
 	}
 }

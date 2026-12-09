@@ -27,7 +27,7 @@ func validated(t *testing.T, raw string) validatedDraft {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestValidateDraftLegacyText(t *testing.T) {
 		{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"Is the dip over?","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"Calm tape.","summary":"The S&P 500 fell 0.42%."}]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestValidateDraftUnknownCategory(t *testing.T) {
 		return `{"kind":"highlight","category":"` + cat + `","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}`
 	}
 	d, _ := parseEnDraft(`{"items":[` + item("crypto") + `,` + item("rates_macro") + `,` + item("equities") + `]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestValidateDraftDropsBadItems(t *testing.T) {
 		{"kind":"story","headline":"Wrong kind","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"` + strings.Repeat("h", 91) + `","summary":"The S&P 500 fell 0.42%."},
 		{"kind":"highlight","headline":"Invented","summary":"The index fell 9.9%."}]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestValidateDraftDropsBadItems(t *testing.T) {
 
 func TestValidateDraftTooFewItems(t *testing.T) {
 	d, _ := parseEnDraft(`{"items":[{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}]}`)
-	_, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, nil)
+	_, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, nil)
 	var tooFew *tooFewItemsError
 	if !errors.As(err, &tooFew) || tooFew.Kept != 1 {
 		t.Fatalf("err %v", err)
@@ -170,7 +170,7 @@ func TestValidateDraftEveningLimits(t *testing.T) {
 	}
 	long := "The S&P 500 fell 0.42%. " + strings.Repeat("x", 600) // over the morning 300, within 800
 	d, _ := parseEnDraft(`{"items":[` + story(long) + `,` + story(long) + `,` + story(long) + `,{"kind":"highlight","headline":"Wrong","summary":"The S&P 500 fell 0.42%."}]}`)
-	v, err := validateDraft(d, SlotEvening, enFacts().GroundedNumbers(), nil, nil)
+	v, err := validateDraft(d, SlotEvening, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestValidateDraftSourceRule(t *testing.T) {
 	}
 	plain := `{"kind":"highlight","headline":"Stocks slip","summary":"The S&P 500 fell 0.42%."}`
 	d, _ := parseEnDraft(`{"items":[` + item("https://feeds.example/h1") + `,` + item("https://elsewhere.example/x") + `,` + plain + `,` + plain + `,` + plain + `]}`)
-	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), idx, nil)
+	v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), idx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestValidateDraftRejectsSingleCompanyAnalysis(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), nil, earnings)
+		v, err := validateDraft(d, SlotMorning, enFacts().GroundedNumbers(), enFacts().GroundedNumbers(), nil, earnings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -322,7 +322,7 @@ func TestValidateDraftIndexSymbolsAreNotCompanies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := validateDraft(d, SlotMorning, grounded, nil, earnings)
+		v, err := validateDraft(d, SlotMorning, grounded, grounded, nil, earnings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -345,5 +345,51 @@ func TestValidateDraftIndexSymbolsAreNotCompanies(t *testing.T) {
 	syms := companySymbols([]string{"^GDAXI", "EURUSD=X", "BTC-USD", "CL=F", "NQ=F", "KOSPI", "FTSE", "SPX", "AAPL"}, nil)
 	if len(syms) != 1 || !syms["AAPL"] {
 		t.Errorf("companySymbols %v, want only AAPL", syms)
+	}
+}
+
+// Mover figures ground an item's headline and summary, never the read.
+func TestValidateMoverNumberGroundsItem(t *testing.T) {
+	grounded := enFacts().GroundedNumbers()
+	itemGrounded := append(slices.Clone(grounded), 13.65)
+	out, err := validateDraft(enWith(hl("NVDA fell 13.65%.")), SlotMorning, grounded, itemGrounded, nil, nil)
+	if err != nil || out.Dropped != 0 || len(out.Items) != 4 {
+		t.Fatalf("mover story: %+v %v", out, err)
+	}
+}
+
+func moverReadDraft(t *testing.T, grounded, itemGrounded []float64, earnings []string, read string) validatedDraft {
+	t.Helper()
+	d := enWith()
+	d.Read = &read
+	v, err := validateDraft(d, SlotMorning, grounded, itemGrounded, nil, earnings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestValidateMoverNumberNotInRead(t *testing.T) {
+	grounded := enFacts().GroundedNumbers()
+	itemGrounded := append(slices.Clone(grounded), 13.65)
+	v := moverReadDraft(t, grounded, itemGrounded, nil, "Chips slid as one name fell 13.65%.")
+	if v.Narrative.Read != nil || v.OmittedAnalysis != 1 {
+		t.Fatalf("read %v omitted %d", v.Narrative.Read, v.OmittedAnalysis)
+	}
+}
+
+func TestValidateMoverTickerNotInRead(t *testing.T) {
+	grounded := enFacts().GroundedNumbers()
+	v := moverReadDraft(t, grounded, grounded, []string{"NVDA"}, "Chips slid as NVDA weighed on the tape.")
+	if v.Narrative.Read != nil || v.OmittedAnalysis != 1 {
+		t.Fatalf("read %v omitted %d", v.Narrative.Read, v.OmittedAnalysis)
+	}
+}
+
+func TestWritePromptMentionsMovers(t *testing.T) {
+	for _, want := range []string{"FACTS.movers", "never in regime, read or watch"} {
+		if !strings.Contains(writePrompt, want) {
+			t.Errorf("writePrompt lacks %q", want)
+		}
 	}
 }

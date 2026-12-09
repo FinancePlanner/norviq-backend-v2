@@ -15851,6 +15851,37 @@ components:
               sourceUrl: { type: string, format: uri }
             required: [kind, headline, summary, tickers]
       required: [items]
+    MarketBriefEditionMover:
+      type: object
+      properties:
+        symbol: { type: string, example: NVDA }
+        name: { type: string, example: NVIDIA Corporation }
+        price: { type: number, description: 'Last price, two decimals' }
+        changePct: { type: number, example: -13.65, description: 'Session change in percent, two decimals' }
+        catalystItem:
+          type: integer
+          minimum: 0
+          description: >-
+            Index into the narrative `items` (the same index in every
+            language) of the first kept item that lists this ticker and cites
+            a verified source (a web-search result or a FACTS headline).
+            Absent when no item does.
+      required: [symbol, name, price, changePct]
+    MarketBriefEditionMovers:
+      type: object
+      description: >-
+        The US large caps that gained and lost the most in the session, ranked
+        by percent change. Prices and percentages carry two decimals.
+      properties:
+        universe: { type: string, enum: [us_large_cap] }
+        asOf: { type: string, format: date-time, description: Newest mover quote time }
+        gainers:
+          type: array
+          items: { $ref: '#/components/schemas/MarketBriefEditionMover' }
+        losers:
+          type: array
+          items: { $ref: '#/components/schemas/MarketBriefEditionMover' }
+      required: [universe, asOf, gainers, losers]
     MarketBriefEdition:
       type: object
       description: >-
@@ -15893,6 +15924,9 @@ components:
             missing:
               type: array
               items: { type: string, example: 'series:^DJI' }
+              description: >-
+                Instruments, series and blocks that did not arrive: `quote:<symbol>`,
+                `series:<symbol>`, and `movers` for the close edition's movers block.
             missingReasons:
               type: object
               description: |
@@ -15902,7 +15936,10 @@ components:
                 before 08:00 Lisbon), `previous_session` (a row from another Lisbon
                 date), `no_bars` (no intraday bars in the window, or no quote to
                 anchor them) or `holiday` (the instrument's own market is closed
-                that day; see `marketSessions`).
+                that day; see `marketSessions`). For `movers` the reasons are
+                `unavailable` (the ranking failed or returned nothing),
+                `previous_session` (no ranked row is from the trading date) and
+                `holiday` (the NYSE is closed).
               additionalProperties:
                 type: string
                 enum: [unavailable, pre_open, previous_session, no_bars, holiday]
@@ -15980,6 +16017,13 @@ components:
             changeBps: { type: number, example: -0.4, description: 'The 10-year''s move minus the 5-year''s, in basis points, one decimal' }
             asOf: { type: string, format: date-time, description: The later of the two quotes' exchange times }
           required: [name, bps, changeBps, asOf]
+        movers:
+          allOf:
+            - $ref: '#/components/schemas/MarketBriefEditionMovers'
+          description: >-
+            The US large caps that led and lagged the session. Close edition
+            only; absent on the open, when the feature is off, and when it is
+            missing (`quality.missing` has `movers`).
         sources:
           type: array
           description: >-

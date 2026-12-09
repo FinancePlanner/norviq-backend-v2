@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -290,7 +291,13 @@ func (r *report) blocks() []reportBlock {
 		add(r.crossBlocks()...)
 	}
 	if d.Narrative != nil {
-		add(r.narrativeBlocks(listed, open)...)
+		nb, moversAt := r.narrativeBlocks(listed, open)
+		if moversAt >= 0 {
+			// The movers heading is listed on the cover too; its index is
+			// relative to nb, which is added right after.
+			r.sections = append(r.sections, section{name: str.movers, block: len(bs) + moversAt})
+		}
+		add(nb...)
 	} else if len(d.Stories) > 0 {
 		title := str.developmentsClose
 		if strings.HasSuffix(d.EditionID, "-O") {
@@ -335,22 +342,29 @@ func (t textRun) height() float64 { return textBox(t.size, t.lead, len(t.lines))
 
 func (t textRun) draw(s Surface, x, top float64) {
 	for i, ln := range t.lines {
-		s.Text(x, top+t.size*xAscent+float64(i)*t.lead, t.f, t.size, t.c, ln, AlignLeft)
+		s.Text(x, top+float64(t.size*xAscent)+float64(float64(i)*t.lead), t.f, t.size, t.c, ln, AlignLeft)
 	}
 }
 
 // textBox is a run of lines in one face: its height runs from the top of
 // the first line's capitals to the bottom of the last line's descenders.
+//
+// The float64 conversions round each product before it is added. The Go spec
+// lets a compiler fuse x*y+z into one multiply-add (arm64 does, amd64 does
+// not), and an explicit conversion is what forbids it. Fused, a height can
+// land 1 ulp off and cross fpdf's 2-decimal rounding, so the PDF's bytes would
+// depend on GOARCH. Every product that feeds a sum on the PDF path is
+// converted this way: keep doing so when adding layout arithmetic.
 func textBox(size, lead float64, lines int) float64 {
 	if lines == 0 {
 		return 0
 	}
-	return size*xAscent + float64(lines-1)*lead + size*descent
+	return float64(size*xAscent) + float64(float64(lines-1)*lead) + float64(size*descent)
 }
 
 func (r *report) drawLines(x, top float64, f Font, size, lead float64, c color.RGBA, lines []string) {
 	for i, ln := range lines {
-		r.s.Text(x, top+size*xAscent+float64(i)*lead, f, size, c, ln, AlignLeft)
+		r.s.Text(x, top+float64(size*xAscent)+float64(float64(i)*lead), f, size, c, ln, AlignLeft)
 	}
 }
 
@@ -507,7 +521,7 @@ func drawMoveRight(s Surface, x, base float64, f Font, size float64, col color.R
 	s.Text(x, base, f, size, col, figure, AlignRight)
 	if a := dirArrow(dir); a != "" {
 		as := math.Round(size*arrowScale*10) / 10
-		s.Text(x-s.Measure(f, size, figure)-size*arrowGap, base-size*0.06, SansRegular, as, col, a, AlignRight)
+		s.Text(x-s.Measure(f, size, figure)-float64(size*arrowGap), base-float64(size*0.06), SansRegular, as, col, a, AlignRight)
 	}
 }
 
@@ -524,13 +538,13 @@ func drawSpark(s Surface, vals []float64, prev, x, y, w, h float64, col color.RG
 	if hi-lo < 1e-9 {
 		lo, hi = lo-1, hi+1
 	}
-	yOf := func(v float64) float64 { return y + h - (v-lo)/(hi-lo)*h }
+	yOf := func(v float64) float64 { return y + h - float64((v-lo)/(hi-lo)*h) }
 	if prev > 0 {
 		s.Line(x, yOf(prev), x+w, yOf(prev), rHair, paperRule, 1.5)
 	}
 	pts := make([][2]float64, len(vals))
 	for i, v := range vals {
-		pts[i] = [2]float64{x + float64(i)/float64(len(vals)-1)*w, yOf(v)}
+		pts[i] = [2]float64{x + float64(float64(i)/float64(len(vals)-1)*w), yOf(v)}
 	}
 	s.Polyline(pts, 0.9, col)
 }
@@ -569,7 +583,7 @@ func (r *report) storyBlock(st *Story, lead, firstInSection bool) reportBlock {
 			}
 			ty := top + pad
 			if !lead {
-				s.Text(r.left, ty+size*xAscent, SerifSemiBold, rankSize, Light.Gold, fmt.Sprintf("%d", st.Rank), AlignLeft)
+				s.Text(r.left, ty+float64(size*xAscent), SerifSemiBold, rankSize, Light.Gold, fmt.Sprintf("%d", st.Rank), AlignLeft)
 			}
 			r.drawLines(x, ty, SerifRegular, size, ld, Light.Text, lines)
 			if !meta {
@@ -684,12 +698,12 @@ func (r *report) methodBlocks() []reportBlock {
 			h += p.height()
 		}
 		labels := wrapTracked(r.s, SansSemiBold, labelSize, colLabelW-18, strings.ToUpper(label))
-		h = math.Max(h, bodySize*xAscent+float64(len(labels)-1)*labelLead+labelSize*descent)
+		h = math.Max(h, bodySize*xAscent+float64(float64(len(labels)-1)*labelLead)+labelSize*descent)
 		bs = append(bs, reportBlock{
 			h: h, gap: 20,
 			draw: func(s Surface, top float64, _ bool) {
 				for i, l := range labels {
-					trackedText(s, r.left, top+bodySize*xAscent+float64(i)*labelLead, SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
+					trackedText(s, r.left, top+bodySize*xAscent+float64(float64(i)*labelLead), SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
 				}
 				y := top
 				for i, p := range paras {
@@ -789,14 +803,14 @@ func (r *report) sourceBlocks(textX, textW float64) []reportBlock {
 		run := textRun{SansMedium, size, lead, Light.Text, Wrap(r.s, SansMedium, size, textW, SourceLine(r.d.Lang, i+1, src), 0)}
 		b := reportBlock{h: run.height(), gap: 5}
 		if i == 0 {
-			b.h = math.Max(b.h, bodySize*xAscent+float64(len(labels)-1)*labelLead+labelSize*descent)
+			b.h = math.Max(b.h, bodySize*xAscent+float64(float64(len(labels)-1)*labelLead)+labelSize*descent)
 			b.gap, b.keepNext = 20, len(r.d.SourceList) > 1
 		}
 		first := i == 0
 		b.draw = func(s Surface, top float64, _ bool) {
 			if first {
 				for j, l := range labels {
-					trackedText(s, r.left, top+bodySize*xAscent+float64(j)*labelLead, SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
+					trackedText(s, r.left, top+bodySize*xAscent+float64(float64(j)*labelLead), SansSemiBold, labelSize, Light.Gold, l, AlignLeft)
 				}
 			}
 			run.draw(s, textX, top)
@@ -871,7 +885,7 @@ func (r *report) drawContents() {
 		widths[i] = s.Measure(SerifSemiBold, numSize, fmt.Sprint(sec.page+1)) + numGap + s.Measure(SansMedium, nameSize, sec.name)
 		total += widths[i]
 	}
-	gap, cut := minGap, total+minGap*float64(n-1) > avail
+	gap, cut := minGap, total+float64(minGap*float64(n-1)) > avail
 	if !cut && n > 2 {
 		gap = (avail - total) / float64(n-1)
 	}
@@ -884,7 +898,7 @@ func (r *report) drawContents() {
 		name := sec.name
 		w := widths[i]
 		if cut {
-			w = (avail - minGap*float64(n-1)) / float64(n)
+			w = (avail - float64(minGap*float64(n-1))) / float64(n)
 			name = fitLine(s, nameSize, cx+w-nx, name)
 		}
 		s.Text(nx, base-1, SansMedium, nameSize, Light.Text, name, AlignLeft)
@@ -1010,8 +1024,9 @@ func (r *report) readBlock(text string) reportBlock {
 
 // narrativeBlocks are the narrative's items, its watch list and the
 // catalysts table, in reading order. listed and open are blocks()'s own: the
-// items' heading is the one the cover lists, as the stories' was.
-func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() bool) []reportBlock {
+// items' heading is the one the cover lists, as the stories' was. moversAt
+// is the index in the returned blocks of the movers heading, -1 without one.
+func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() bool) (blocks []reportBlock, moversAt int) {
 	d, str := r.d, r.str
 	var bs []reportBlock
 	n := d.Narrative
@@ -1033,6 +1048,11 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 			bs = append(bs, r.narrativeItemBlock(&n.Items[i], i == 0))
 		}
 	}
+	moversAt = -1
+	if mb := r.moversBlocks(open); len(mb) > 0 {
+		moversAt = len(bs)
+		bs = append(bs, mb...)
+	}
 	if len(n.Watch) > 0 {
 		bs = append(bs, r.heading(str.watch, str.analysisLabel, open()))
 		for i, w := range n.Watch {
@@ -1046,7 +1066,7 @@ func (r *report) narrativeBlocks(listed func(string, reportBlock), open func() b
 			bs = append(bs, r.catalystBlock(&d.Catalysts[i], i == 0, !shared))
 		}
 	}
-	return bs
+	return bs, moversAt
 }
 
 // sharedCatalystDate is the one date every catalyst carries, for the
@@ -1176,6 +1196,87 @@ func (r *report) catalystBlock(c *DocCatalyst, first, dated bool) reportBlock {
 			if c.Note != "" {
 				s.Text(r.right, base, SansRegular, crossSize, Light.Muted, c.Note, AlignRight)
 			}
+		},
+	}
+}
+
+// moversBlocks is the movers section: a heading, then Gainers and Losers
+// sub-labels with one row each. An empty side is skipped; nil Movers draws
+// nothing.
+func (r *report) moversBlocks(open func() bool) []reportBlock {
+	m := r.d.Movers
+	if m == nil || len(m.Gainers)+len(m.Losers) == 0 {
+		return nil
+	}
+	bs := []reportBlock{r.heading(r.str.movers, "", open())}
+	for _, side := range []struct {
+		label string
+		rows  []DocMover
+	}{{r.str.gainers, m.Gainers}, {r.str.losers, m.Losers}} {
+		if len(side.rows) == 0 {
+			continue
+		}
+		bs = append(bs, r.moverLabel(side.label, len(bs) > 1))
+		for i := range side.rows {
+			bs = append(bs, r.moverBlock(&side.rows[i], i == 0))
+		}
+	}
+	return bs
+}
+
+func (r *report) moverLabel(label string, spaced bool) reportBlock {
+	h := labelSize*capHeight + 9
+	gap := 0.0
+	if spaced {
+		gap = moverSideGap
+	}
+	return reportBlock{
+		h: h, gap: gap, keepNext: true,
+		draw: func(s Surface, top float64, _ bool) {
+			trackedText(s, r.left, top+labelSize*capHeight, SansSemiBold, labelSize, Light.Gold, strings.ToUpper(label), AlignLeft)
+		},
+	}
+}
+
+// Movers table columns: x offsets from the content's left edge, and the
+// right edge of the change column.
+const (
+	moverNameX   = 62.0
+	moverPriceR  = 262.0
+	moverChangeR = 322.0
+	moverCatX    = 340.0
+	moverSideGap = 16.0 // space above the Losers label
+)
+
+// moverBlock is one row: symbol, name, price, % change and the catalyst's
+// headline with its source number, or the muted "catalyst unconfirmed".
+func (r *report) moverBlock(m *DocMover, first bool) reportBlock {
+	name := fitLine(r.s, crossSize, moverPriceR-moverNameX-48, m.Name)
+	// The headline is cut to leave room for its source marker, so a long
+	// one still links to the Sources list.
+	catW := r.right - r.left - moverCatX
+	catalyst, ink := fitLine(r.s, crossSize, catW, r.str.catalystUnconfirmed), Light.Muted
+	if m.Catalyst != "" {
+		ink = Light.Text
+		if m.SourceNo > 0 {
+			marker := " [" + strconv.Itoa(m.SourceNo) + "]"
+			catalyst = fitLine(r.s, crossSize, catW-r.s.Measure(SansRegular, crossSize, marker), m.Catalyst) + marker
+		} else {
+			catalyst = fitLine(r.s, crossSize, catW, m.Catalyst)
+		}
+	}
+	return reportBlock{
+		h: crossRowH,
+		draw: func(s Surface, top float64, _ bool) {
+			if !first {
+				s.Line(r.left, top, r.right, top, rHair, paperRule, 0)
+			}
+			base := top + crossRowH/2 + crossSize*capHeight/2
+			s.Text(r.left, base, SansSemiBold, crossSize, Light.Text, m.Symbol, AlignLeft)
+			s.Text(r.left+moverNameX, base, SansRegular, crossSize, Light.Text, name, AlignLeft)
+			s.Text(r.left+moverPriceR, base, SansRegular, crossSize, Light.Text, m.Price, AlignRight)
+			s.Text(r.left+moverChangeR, base, SansSemiBold, crossSize, Light.Text, m.Change, AlignRight)
+			s.Text(r.left+moverCatX, base, SansRegular, crossSize, ink, catalyst, AlignLeft)
 		},
 	}
 }

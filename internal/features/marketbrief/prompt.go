@@ -355,8 +355,10 @@ func legacyText(headline, summary string) string {
 
 // validateDraft checks the English draft. Items are dropped, never edited;
 // an analysis field that fails is omitted and counted, and the brief still
-// publishes. earnings are the symbols of FACTS' earnings calendar.
-func validateDraft(d enDraft, slot string, grounded []float64, index *sourceIndex, earnings []string) (validatedDraft, error) {
+// publishes. earnings are the symbols of FACTS' earnings calendar and
+// movers. grounded checks regime, read, watch and whyItMatters; itemGrounded
+// (grounded plus mover figures) checks an item's headline and summary only.
+func validateDraft(d enDraft, slot string, grounded, itemGrounded []float64, index *sourceIndex, earnings []string) (validatedDraft, error) {
 	lim := limitsFor(slot)
 	out := validatedDraft{Narrative: Narrative{Items: []NarrativeItem{}}, Items: []Item{}}
 	for _, it := range d.Items {
@@ -374,7 +376,7 @@ func validateDraft(d enDraft, slot string, grounded []float64, index *sourceInde
 			out.Unlisted++
 		}
 		text := legacyText(headline, summary)
-		if source == nil && !isGrounded(text, grounded) {
+		if source == nil && !isGrounded(text, itemGrounded) {
 			out.Dropped++
 			out.Ungrounded++
 			continue

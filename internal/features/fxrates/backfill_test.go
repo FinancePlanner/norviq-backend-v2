@@ -58,8 +58,8 @@ func TestBackfillCurrencySet(t *testing.T) {
 	if _, _, err := fxrates.Backfill(ctx, app.Deps.DB, stub.srv.Client(), stub.srv.URL, from, from.AddDate(0, 0, 4), logger); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(stub.quotes(), ","); got != "GBP,USD" {
-		t.Fatalf("requested %s, want GBP,USD (once each, never EUR or GBp)", got)
+	if got := strings.Join(stub.quotes(), ","); got != strings.Join(allECB, ",") {
+		t.Fatalf("requested %s, want every supported code once each (never EUR or GBp)", got)
 	}
 }
 

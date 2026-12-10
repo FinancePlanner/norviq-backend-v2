@@ -1,5 +1,7 @@
 package fx
 
+import "sort"
+
 // supported is the set of currencies a user may pick as a display currency:
 // the euro plus every currency the ECB publishes a euro reference rate for.
 //
@@ -19,4 +21,14 @@ var supported = map[string]struct{}{
 func Supported(code string) bool {
 	_, ok := supported[code]
 	return ok
+}
+
+// SupportedCodes lists every supported code, EUR included, sorted.
+func SupportedCodes() []string {
+	out := make([]string, 0, len(supported))
+	for c := range supported {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
 }

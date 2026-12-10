@@ -67,15 +67,18 @@ func (j ECBJob) Run(ctx context.Context, d *server.Deps) {
 	}
 }
 
-// RunECBTick fetches the last ten days of EUR/<c> fixings for each distinct
-// currency in use and stores new rows. A currency with no stored rate on or
-// before the oldest portfolio snapshot day is fetched from a week before that
-// day instead, so history for a newly used currency fills in on its own. A
-// currency that fails or that ECB does not publish is logged and skipped; only
-// a failure to list currencies or a database write error is returned.
+// RunECBTick fetches EUR/<c> fixings for every currency fx.Supported (EUR
+// aside), whether or not anyone uses it yet, so a display currency picked later
+// already has rates. The window starts at the earlier of ten days back and the
+// day after the latest stored rate, which fills any gap since the last tick. A
+// currency with no stored rate on or before the oldest portfolio snapshot day
+// is fetched from a week before that day instead, so history for a newly used
+// currency fills in on its own. A currency that fails or that ECB returns
+// nothing for is logged and skipped (and asked for again next tick); only a
+// failure to read the database or a write error is returned.
 func RunECBTick(ctx context.Context, db fxdb.DBTX, client *http.Client, baseURL string, now time.Time, logger *slog.Logger) (int, error) {
 	q := fxdb.New(db)
-	currencies, err := currenciesToFetch(ctx, q)
+	currencies, err := currenciesToFetch(ctx, q, logger)
 	if err != nil {
 		return 0, err
 	}
@@ -91,13 +94,25 @@ func RunECBTick(ctx context.Context, db fxdb.DBTX, client *http.Client, baseURL 
 			return inserted, ctx.Err()
 		}
 		from := recent
+		known := false
 		if hasOldest {
-			_, known, err := ratesOnOrBefore(ctx, q, c, oldest)
+			_, known, err = ratesOnOrBefore(ctx, q, c, oldest)
 			if err != nil {
 				return inserted, err
 			}
 			if !known {
 				from = oldest.AddDate(0, 0, -rateLookbackDays)
+			}
+		}
+		if known || !hasOldest {
+			latest, held, err := latestRateDay(ctx, q, c)
+			if err != nil {
+				return inserted, err
+			}
+			if held {
+				if gap := latest.AddDate(0, 0, 1); gap.Before(from) {
+					from = gap
+				}
 			}
 		}
 		n, _, err := fetchAndStore(ctx, q, client, baseURL, c, from, now, logger)
@@ -111,26 +126,40 @@ func RunECBTick(ctx context.Context, db fxdb.DBTX, client *http.Client, baseURL 
 }
 
 // currenciesToFetch is the sorted set of ECB codes to fetch: every currency in
-// use, normalised (GBp -> GBP), without EUR, deduplicated.
-func currenciesToFetch(ctx context.Context, q *fxdb.Queries) ([]string, error) {
+// fx.Supported except EUR. A currency in use that ECB does not publish (TWD) is
+// not requested and gets a debug line. In-use codes go through fx.Normalize
+// first, so GBX/GBp count as GBP and are never logged.
+func currenciesToFetch(ctx context.Context, q *fxdb.Queries, logger *slog.Logger) ([]string, error) {
 	raw, err := q.CurrenciesInUse(ctx)
 	if err != nil {
 		return nil, err
 	}
-	set := map[string]struct{}{}
+	unpublished := map[string]struct{}{}
 	for _, c := range raw {
 		iso, _, ok := fx.Normalize(c)
-		if !ok || iso == "EUR" {
-			continue
+		if ok && !fx.Supported(iso) {
+			unpublished[iso] = struct{}{}
 		}
-		set[iso] = struct{}{}
 	}
-	currencies := make([]string, 0, len(set))
+	for _, c := range sortedKeys(unpublished) {
+		logger.Debug("fx_ecb_daily skipping unpublished currency", "currency", c)
+	}
+	set := map[string]struct{}{}
+	for _, c := range fx.SupportedCodes() {
+		if c != "EUR" {
+			set[c] = struct{}{}
+		}
+	}
+	return sortedKeys(set), nil
+}
+
+func sortedKeys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
 	for c := range set {
-		currencies = append(currencies, c)
+		out = append(out, c)
 	}
-	sort.Strings(currencies)
-	return currencies, nil
+	sort.Strings(out)
+	return out
 }
 
 // fetchAndStore fetches c over [from, to] and stores new rows, logging a
@@ -207,4 +236,15 @@ func ratesOnOrBefore(ctx context.Context, q *fxdb.Queries, c string, day time.Ti
 		return time.Time{}, false, nil
 	}
 	return rows[0].Date, true, nil
+}
+
+// latestRateDay is the date of the latest stored ECB rate for c, and false when
+// there is none.
+func latestRateDay(ctx context.Context, q *fxdb.Queries, c string) (time.Time, bool, error) {
+	v, err := q.LatestRateDay(ctx, c)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	day, ok := v.(time.Time) // max() is NULL when there are no rates
+	return day, ok, nil
 }

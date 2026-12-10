@@ -14,6 +14,8 @@ const currenciesInUse = `-- name: CurrenciesInUse :many
 SELECT currency::text AS currency FROM (
     SELECT base_currency AS currency FROM portfolio_lists
     UNION
+    SELECT base_currency FROM accounts
+    UNION
     SELECT currency FROM quote_cache
     UNION
     SELECT currency FROM positions
@@ -70,6 +72,17 @@ func (q *Queries) InsertECBRate(ctx context.Context, arg InsertECBRateParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const latestRateDay = `-- name: LatestRateDay :one
+SELECT max(date) AS day FROM fx_daily_rates WHERE base = 'EUR' AND quote = $1
+`
+
+func (q *Queries) LatestRateDay(ctx context.Context, quote string) (interface{}, error) {
+	row := q.db.QueryRow(ctx, latestRateDay, quote)
+	var day interface{}
+	err := row.Scan(&day)
+	return day, err
 }
 
 const oldestSnapshotDay = `-- name: OldestSnapshotDay :one

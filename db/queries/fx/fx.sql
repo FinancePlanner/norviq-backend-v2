@@ -4,6 +4,9 @@ FROM fx_daily_rates
 WHERE base = 'EUR' AND quote = ANY(@quotes::text[]) AND date <= @day AND date >= @from_day
 ORDER BY quote, date DESC;
 
+-- name: LatestRateDay :one
+SELECT max(date) AS day FROM fx_daily_rates WHERE base = 'EUR' AND quote = @quote;
+
 -- name: InsertECBRate :execrows
 INSERT INTO fx_daily_rates (id, date, base, quote, rate)
 VALUES (gen_random_uuid(), @date, 'EUR', @quote, CAST(@rate::text AS numeric))
@@ -12,6 +15,8 @@ ON CONFLICT DO NOTHING;
 -- name: CurrenciesInUse :many
 SELECT currency::text AS currency FROM (
     SELECT base_currency AS currency FROM portfolio_lists
+    UNION
+    SELECT base_currency FROM accounts
     UNION
     SELECT currency FROM quote_cache
     UNION

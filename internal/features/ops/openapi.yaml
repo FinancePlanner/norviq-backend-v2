@@ -7803,6 +7803,59 @@ paths:
                 $ref: '#/components/schemas/PortfolioSummaryResponse'
         '401':
           description: Unauthorized
+  /v1/public/portfolio-shares/{slug}:
+    get:
+      operationId: publicPortfolioShare
+      tags: [Portfolio]
+      summary: Public percent-only view of a shared portfolio
+      description: |
+        Unauthenticated. Only ratios are returned, never amounts. While FX
+        valuation is enabled, a share of all portfolios answers 404 as an
+        unknown slug does, and a share of a single portfolio lists in
+        fxMissing the currencies left out of the weights for want of a rate.
+        While FX valuation is disabled both kinds are served as before and
+        fxMissing is absent.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asOf, totals, holdings]
+                properties:
+                  asOf:
+                    type: string
+                  totals:
+                    type: object
+                    properties:
+                      unrealizedPnlPercent: {type: number}
+                      dayChangePercent: {type: number}
+                      ytdPercent: {type: number}
+                  holdings:
+                    type: array
+                    items:
+                      type: object
+                      required: [symbol, weightPercent]
+                      properties:
+                        symbol: {type: string}
+                        weightPercent: {type: number}
+                        unrealizedPnlPercent: {type: number}
+                        dayChangePercent: {type: number}
+                  otherWeightPercent: {type: number}
+                  fxMissing:
+                    type: array
+                    description: Present only on a single-portfolio share while FX valuation is enabled, when a currency had no rate. Sorted, unique.
+                    items: {type: string}
+        '404':
+          description: Unknown, revoked or moved slug; also any share of all portfolios while FX valuation is enabled
   /v1/portfolio/dividends:
     get:
       operationId: portfolioDividends

@@ -224,8 +224,8 @@ WHERE b.budget_currency <> r.display_currency;
 --      others fall back to their stored close. Only the latest bar counts, as in the API:
 --      it must be at most 31 days old, positive, and in a three-letter currency code. An
 --      older usable bar does not stand in for an unusable latest one.
---      Cost of an outage: each request then runs one database query per unquoted symbol
---      per portfolio, one after another.
+--      Cost of an outage: each valuation then reads the stored closes of all its
+--      unquoted symbols in one database query.
 WITH held AS (
   SELECT DISTINCT upper(btrim(s.symbol)) AS symbol
   FROM stocks s JOIN portfolio_lists pl ON pl.id = s.portfolio_list_id
@@ -411,7 +411,8 @@ Resolve these before the production flip.
 1. Resolved by this release: cash in a currency other than its portfolio's base was counted
    1:1. Cash now converts per currency with the flag on, in net worth and its `cash`
    component, the all-portfolios summary, the single-portfolio summary, daily snapshots and
-   net-worth history, and the insights `cashBuffer`. A currency with no rate is left out of
+   net-worth history, the insights `cashBuffer`, sector exposure and the planning prefill (the
+   last two go through the shared cross-portfolio valuation). A currency with no rate is left out of
    the total and listed in `fxMissing`, never counted 1:1. The decisions behind it:
    - (a) Manual ledger accounts always carried the label `USD`, whatever the portfolio's
      base. Their cash counts as the portfolio's base currency, and migration `00013` fixes the
@@ -419,8 +420,9 @@ Resolve these before the production flip.
    - (b) Broker rows with the code `BASE` are ignored whenever the account has per-currency
      rows. The IBKR gateway no longer stores them.
 
-   This is resolved only for the readers named above. The share pages and portfolio compare
-   (items 2 and 3) still add cash unconverted. Snapshots taken with the flag on before this
+   This is resolved only for the readers named above. The all-portfolios share page and
+   portfolio compare (items 2 and 3) still add cash unconverted, and the single-portfolio
+   share page leaves an unrated cash currency out silently. Snapshots taken with the flag on before this
    release was deployed hold the old cash amounts (`fx_converted = true`) and a rollback does
    not rewrite them: if staging was flipped earlier, delete its snapshots with
    `portfolio_value_snapshots.fx_converted = true` after this release is deployed.
@@ -429,8 +431,9 @@ Resolve these before the production flip.
      on, with no conversion, so it disagrees with the owner's own summary
      (`internal/features/sharing/feature.go`, the all-portfolios summary and performance it
      renders).
-   - The single-portfolio share page drops a cash currency that has no rate without listing
-     it, because its response has no `fxMissing`.
+   - The single-portfolio share page converts its cash, but a cash currency with no rate drops
+     out of its total without being listed, because the share response has no `fxMissing`.
+     A silent omission breaks the never-silent rule, so it stays a blocker.
 
    Convert them, or decide to hide them.
 3. Portfolio compare (`GET /v1/portfolios/compare`) returns raw holdings and raw cash,
@@ -445,8 +448,11 @@ Resolve these before the production flip.
 
 ### Before the flip: follow-up work
 
-Not blockers. A gap in any of these leaves something out or unlabelled, never a wrong value
-presented as converted:
+Not blockers. These are known limits. Most leave something out or unlabelled, but three can
+show a figure that mixes currencies: a lone IBKR `BASE` row (keyed by the configured default
+currency, not the account's real base), the scenario capture 1:1 fallback (it carries a
+`stale_fx` warning), and the `financialHealth` cash-coverage ratio (display-currency cash
+over spending in the expense domain's own currency):
 
 - A cash-only list whose only cash has no rate writes no snapshot row that day. That leaves a
   gap in history, never a wrong value.
@@ -549,12 +555,12 @@ It also feeds `financialHealth`'s cash coverage.
   is computed in `USD`.
 - Each request to the dashboard, statistics, why-moved and the reports overview makes one
   live quote batch.
-- **A newly chosen display currency can show a total near zero.** The setter makes no ECB
-  call, so a currency the daily ECB job has not fetched yet has no rate until the next tick.
-  Until then, holdings and cash already in that currency still count (they need no rate),
-  and everything in any other currency, `EUR` included, is left out, never converted 1:1.
-  `fxMissing` names the new display currency beside the currencies left out. A user with
-  nothing in the new currency sees a total of zero. The next successful tick corrects it.
+- **A newly chosen display currency has rates from the next ECB tick.** The setter makes no
+  ECB call, but the job fetches every supported currency on each tick, so the lag is at most
+  one tick (6 hours). Until then, holdings and cash already in the new currency still count
+  (they need no rate), and everything in any other currency, `EUR` included, is left out,
+  never converted 1:1. `fxMissing` names the new display currency beside the currencies left
+  out, and a user with nothing in the new currency sees a total near zero for that window.
 - The assistant, Telegram and `GET /v1/reports/overview` resolve the display currency
   without the locale step: choice, then default portfolio, then `EUR`. The first two have no
   request locale; the reports overview is an HTTP route, but its source interface carries no

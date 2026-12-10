@@ -43,7 +43,8 @@ type LedgerTrade struct {
 	// StockID sells from this exact row; nil is the row for Symbol.
 	StockID *uuid.UUID
 	// Currency is the trade's own currency, as quoted (GBX: price in pence).
-	// Blank books the cash in the portfolio's base currency and stores the
+	// Blank books the cash in portfolios.ManualAccountCurrency (the
+	// portfolio's base when it is a currency code, else USD) and stores the
 	// account's base currency on the transaction.
 	Currency string
 	// Fees is stored on the transaction as is; nil stores none.

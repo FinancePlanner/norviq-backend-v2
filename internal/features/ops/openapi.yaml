@@ -1331,9 +1331,10 @@ paths:
       tags: [Stocks]
       summary: Sell shares from a stock holding and credit cash
       description: >-
-        The proceeds are credited to the portfolio's cash in the sale's currency: the holding's stored currency,
-        else the portfolio's base currency. A minor-unit currency is credited in its major unit (a GBX sale adds
-        pounds to GBP cash).
+        The proceeds are credited to the portfolio's cash in the sale's currency, the one the holding is valued
+        in: its stored currency, else the currency of its latest cached quote, else the portfolio's base currency
+        (`USD` when that is not a three-letter code). A minor-unit currency is credited in its major unit (a GBX or
+        GBp sale adds pounds to GBP cash).
       security:
         - bearerAuth: []
       requestBody:
@@ -14826,11 +14827,14 @@ components:
             It also lists the currencies only the calendar in
             `portfolioStatistics` lacked a rate for: a holding whose stored
             closes are quoted (per its cached quote) in a currency with no rate
-            is counted in every amount but left out of the calendar P&L,
-            including the single fallback point when no holding has a usable
-            close. A holding with no cached quote, whose closes' currency is
-            unknown, is also left out of the calendar P&L but is listed in
-            neither `fxMissing` nor `unpriced`.
+            is counted in every amount, but its closes are left out of the
+            calendar P&L and that currency is listed. Such a holding with no
+            stored closes loses nothing and is not listed: when no holding has
+            a usable close, the single fallback point is every holding's
+            market value, already converted. A holding with no cached quote,
+            whose closes' currency is unknown, has its closes left out of the
+            calendar P&L too and is listed in neither `fxMissing` nor
+            `unpriced`.
             Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
@@ -18326,7 +18330,8 @@ components:
             currency converts on its own (every account's balance in it floored
             at zero first), and a currency with no FX rate is left out and
             listed in `fxMissing`. While it is disabled the balances are summed
-            as stored, whatever their currency.
+            as stored, whatever their currency, except that an account's `BASE`
+            row is skipped when that account has a row in any other currency.
         allocation:
           type: array
           items:
@@ -18557,8 +18562,10 @@ components:
           type: string
           description: >-
             The trade's own currency, as quoted: `price` is in it (`GBX` means a price in pence). A manual sale carries
-            the holding's stored currency, else the portfolio's base currency. A hand-logged trade without a currency
-            carries its manual account's currency, which is the portfolio's base currency.
+            the holding's stored currency, else the currency of its latest cached quote, else the portfolio's base
+            currency (`USD` when that is not a three-letter code). A hand-logged trade without a currency carries the
+            manual account's currency (the portfolio's base currency for accounts opened or relabelled from this
+            release).
         tradeDate:
           type: string
           format: date
@@ -18944,9 +18951,10 @@ components:
             While FX valuation is disabled it is every cash balance row of every
             account the user has, summed as stored, whatever its currency, date
             or portfolio. While it is enabled it is the latest cash of the
-            user's actual, non-archived portfolios, each row floored at zero,
-            converted into the display currency (`currency`) and floored at
-            zero: the net-worth `cash` component for the same user and day.
+            user's actual, non-archived portfolios plus their manual cash
+            positions, each row floored at zero, converted into the display
+            currency (`currency`) and floored at zero: the net-worth `cash`
+            component for the same user and day.
         financialHealth:
           $ref: '#/components/schemas/DashboardFinancialHealthDTO'
         currency:
@@ -20342,12 +20350,15 @@ components:
             While the response carries `calendarPerformance`, it also lists
             the currencies only the calendar lacked a rate for: a holding whose
             stored closes are quoted (per its cached quote) in a currency with
-            no rate is counted in every amount but left out of the calendar
-            P&L, including the single fallback point when no holding has a
-            usable close. A response trimmed of the calendar does not list
-            those. A holding with no cached quote, whose closes' currency is
-            unknown, is also left out of the calendar P&L but is listed in
-            neither `fxMissing` nor `unpriced`.
+            no rate is counted in every amount, but its closes are left out of
+            the calendar P&L and that currency is listed. Such a holding with
+            no stored closes loses nothing and is not listed: when no holding
+            has a usable close, the single fallback point is every holding's
+            market value, already converted. A response trimmed of the
+            calendar does not list those. A holding with no cached quote, whose
+            closes' currency is unknown, has its closes left out of the
+            calendar P&L too and is listed in neither `fxMissing` nor
+            `unpriced`.
             Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
@@ -20372,11 +20383,12 @@ components:
         rate into it or with neither a live quote nor a stored close is left
         out, and the daily change percent is the live quote's. The calendar
         P&L takes each holding's stored closes in the currency its cached
-        quote names; a holding whose quoted currency has no rate (listed in
-        the enclosing object's `fxMissing` while it carries the calendar) or
-        with no cached quote (listed in neither `fxMissing` nor `unpriced`)
-        is left out of the calendar only, including its single fallback point
-        when no holding has a usable close.
+        quote names; the closes of a holding whose quoted currency has no
+        rate (listed in the enclosing object's `fxMissing` while it carries
+        the calendar) or with no cached quote (listed in neither `fxMissing`
+        nor `unpriced`) are left out of the calendar only. When no holding has
+        a usable close the calendar is a single fallback point over every
+        holding's market value, these holdings included.
         Percentages
         keep their meaning. On /v1/statistics/* and /v1/reports/overview the
         enclosing object's `currency` names the display currency while FX

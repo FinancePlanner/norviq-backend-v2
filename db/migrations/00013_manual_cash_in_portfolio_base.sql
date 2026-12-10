@@ -13,8 +13,9 @@
 -- Broker accounts, pilot accounts, portfolio-less manual accounts, USD-base
 -- portfolios and portfolios without a three-letter base code are not touched.
 --
--- Goose-only (no Fluent counterpart). Running it twice changes nothing: after
--- the first run no matching USD rows remain.
+-- Goose-only (no Fluent counterpart). Goose runs it once. Re-running it by
+-- hand after new sales would relabel honest USD rows (proceeds of USD sales)
+-- to the base currency.
 
 -- +goose Up
 -- +goose StatementBegin

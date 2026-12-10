@@ -127,6 +127,53 @@ func (q *Queries) AdjustedCloses(ctx context.Context, arg AdjustedClosesParams) 
 	return items, nil
 }
 
+const adjustedClosesForKeys = `-- name: AdjustedClosesForKeys :many
+SELECT instrument_key, date, adjusted_close, currency FROM market_price_bars
+WHERE instrument_key = ANY($1::text[])
+  AND date BETWEEN $2::date AND $3::date
+ORDER BY instrument_key ASC, date ASC
+`
+
+type AdjustedClosesForKeysParams struct {
+	InstrumentKeys []string
+	FromDay        time.Time
+	ToDay          time.Time
+}
+
+type AdjustedClosesForKeysRow struct {
+	InstrumentKey string
+	Date          time.Time
+	AdjustedClose float64
+	Currency      string
+}
+
+// AdjustedCloses for many instruments in one query: rows ordered by key, then
+// date ascending, so a caller groups them by instrument_key.
+func (q *Queries) AdjustedClosesForKeys(ctx context.Context, arg AdjustedClosesForKeysParams) ([]AdjustedClosesForKeysRow, error) {
+	rows, err := q.db.Query(ctx, adjustedClosesForKeys, arg.InstrumentKeys, arg.FromDay, arg.ToDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AdjustedClosesForKeysRow{}
+	for rows.Next() {
+		var i AdjustedClosesForKeysRow
+		if err := rows.Scan(
+			&i.InstrumentKey,
+			&i.Date,
+			&i.AdjustedClose,
+			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const brokerConnectionsForList = `-- name: BrokerConnectionsForList :many
 
 SELECT id FROM broker_connections

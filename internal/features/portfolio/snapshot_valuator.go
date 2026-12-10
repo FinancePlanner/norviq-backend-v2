@@ -542,13 +542,25 @@ func (v SnapshotValuator) latestQuotes(ctx context.Context, symbols []string) ([
 func (v SnapshotValuator) LastCloses(ctx context.Context, symbols []string, day time.Time) (map[string]Price, error) {
 	day = StartOfDay(day)
 	out := map[string]Price{}
-	q := portfoliodb.New(v.DB)
-	for _, sym := range UniqueSymbols(symbols) {
-		rows, err := q.AdjustedCloses(ctx, portfoliodb.AdjustedClosesParams{InstrumentKey: strings.ToUpper(sym), FromDay: AddDays(day, -maxCloseAgeDays), ToDay: day})
-		if err != nil {
-			return nil, err
-		}
-		if p, ok := lastClose(rows, day); ok {
+	syms := UniqueSymbols(symbols)
+	if len(syms) == 0 {
+		return out, nil
+	}
+	keys := make([]string, len(syms))
+	for i, sym := range syms {
+		keys[i] = strings.ToUpper(sym)
+	}
+	rows, err := portfoliodb.New(v.DB).AdjustedClosesForKeys(ctx, portfoliodb.AdjustedClosesForKeysParams{InstrumentKeys: keys, FromDay: AddDays(day, -maxCloseAgeDays), ToDay: day})
+	if err != nil {
+		return nil, err
+	}
+	// Rows arrive ordered by key then date, so each key's bars are contiguous.
+	byKey := map[string][]portfoliodb.AdjustedClosesRow{}
+	for _, r := range rows {
+		byKey[r.InstrumentKey] = append(byKey[r.InstrumentKey], portfoliodb.AdjustedClosesRow{Date: r.Date, AdjustedClose: r.AdjustedClose, Currency: r.Currency})
+	}
+	for i, sym := range syms {
+		if p, ok := lastClose(byKey[keys[i]], day); ok {
 			out[sym] = p
 		}
 	}

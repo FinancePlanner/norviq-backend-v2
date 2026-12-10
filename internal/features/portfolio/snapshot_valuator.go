@@ -2,6 +2,7 @@ package portfolio
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +19,8 @@ import (
 type SnapshotValuation struct {
 	// MarketValue sums shares × price over priced positions only.
 	MarketValue float64
-	// CostBasis sums shares × buy price over every position.
+	// CostBasis sums shares × buy price over every position; while converting,
+	// over the priced positions only, as the live valuation's TotalCost.
 	CostBasis      float64
 	CashBalance    float64
 	PositionCount  int
@@ -35,6 +37,9 @@ type SnapshotValuation struct {
 	// ListingMismatches are the symbols left out because their quote is in a
 	// different currency than the holding. The caller logs them.
 	ListingMismatches []ListingMismatch
+	// Unpriced lists the symbols (sorted) left out for want of a usable
+	// price, the live valuation's Unpriced; converting only, else nil.
+	Unpriced []string
 }
 
 // ListingMismatch is a symbol whose quote currency differs from the currency
@@ -110,6 +115,10 @@ func (v SnapshotValuator) rates() fx.Rates {
 // closeLookbackDays covers weekends and holiday runs.
 const closeLookbackDays = 10
 
+// maxCloseAgeDays is how old a stored close may be, while converting, and
+// still price a holding with no live quote; an older one leaves it unpriced.
+const maxCloseAgeDays = 31
+
 // Value is value(userId:portfolioListId:asOf:pricing:on:), in the list's base
 // currency.
 func (v SnapshotValuator) Value(ctx context.Context, userID, listID uuid.UUID, asOf time.Time, pricing SnapshotPricing, base string) (SnapshotValuation, error) {
@@ -129,11 +138,11 @@ func (v SnapshotValuator) Value(ctx context.Context, userID, listID uuid.UUID, a
 	if len(stocks) == 0 {
 		return SnapshotValuation{CashBalance: round2(cash), Currency: base}, nil
 	}
-	prices, err := v.Prices(ctx, stockSymbols(stocks), day, pricing)
+	prices, closes, err := v.prices(ctx, stockSymbols(stocks), day, pricing)
 	if err != nil {
 		return SnapshotValuation{}, err
 	}
-	return Valuate(ctx, stocks, prices, cash, base, v.rates(), day)
+	return valuate(ctx, stocks, prices, closes, cash, base, v.rates(), day)
 }
 
 // HistoricalSeries is historicalSeries(userId:portfolioListId:from:to:on:):
@@ -156,7 +165,11 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 		return nil, err
 	}
 	symbols := UniqueSymbols(stockSymbols(stocks))
+	converting := fx.Converting(v.rates())
 	lookback := AddDays(start, -closeLookbackDays)
+	if converting {
+		lookback = AddDays(start, -maxCloseAgeDays)
+	}
 	q := portfoliodb.New(v.DB)
 	series := map[string][]portfoliodb.AdjustedClosesRow{}
 	for _, sym := range symbols {
@@ -199,6 +212,12 @@ func (v SnapshotValuator) HistoricalSeries(ctx context.Context, userID, listID u
 		}
 		prices := map[string]Price{}
 		for sym, rows := range series {
+			if converting {
+				if p, ok := lastClose(rows, day); ok {
+					prices[sym] = p
+				}
+				continue
+			}
 			for i := len(rows) - 1; i >= 0; i-- {
 				if !StartOfDay(rows[i].Date).After(day) {
 					prices[sym] = newPrice(rows[i].AdjustedClose, rows[i].Currency)
@@ -249,12 +268,21 @@ func seriesQuotes(stocks []portfoliodb.Stock, series map[string][]portfoliodb.Ad
 //
 // Converting, rows are merged per symbol and the holding currency is the first
 // non-null stocks.currency among them. A symbol counts as missing when it has
-// no price, when its quote is for another listing (a currency mismatch), or
-// when no rate exists; otherwise its value is shares x price x factor x rate.
-// Cost basis still covers every position, converted at the same day's rate
-// when one exists and left out when not. Only fx.ErrMissing is absorbed; any
-// other error from rates is returned.
+// no price or its price is for another listing (a currency mismatch), both
+// listed in Unpriced with no rate looked up, or when no rate exists; otherwise
+// its value is shares x price x factor x rate. Cost basis covers the priced
+// positions only, at the same rate, so a left-out holding counts in neither,
+// as in the live valuation. Only fx.ErrMissing is absorbed; any other error
+// from rates is returned.
 func Valuate(ctx context.Context, stocks []portfoliodb.Stock, prices map[string]Price, cash float64, base string, rates fx.Rates, day time.Time) (SnapshotValuation, error) {
+	return valuate(ctx, stocks, prices, nil, cash, base, rates, day)
+}
+
+// valuate is Valuate with closes, the stored closes alone, behind prices:
+// converting, a symbol whose price is missing or for another listing takes
+// its close when that close is in the holding's currency, as the live
+// valuation does. Not converting, closes is ignored.
+func valuate(ctx context.Context, stocks []portfoliodb.Stock, prices, closes map[string]Price, cash float64, base string, rates fx.Rates, day time.Time) (SnapshotValuation, error) {
 	if !fx.Converting(rates) {
 		return valuateRaw(stocks, prices, cash, base), nil
 	}
@@ -294,23 +322,26 @@ func Valuate(ctx context.Context, stocks []portfoliodb.Stock, prices map[string]
 			quoteCcy = price.Currency
 		}
 		holding, mismatch := HoldingCurrency(stockCcy, quoteCcy, base)
-		rate, haveRate, err := book.lookup(ctx, holding)
-		if err != nil {
-			return SnapshotValuation{}, err
-		}
-		for _, i := range h.rows {
-			st := &stocks[i]
-			if haveRate {
-				// A stored minor-unit currency (GBX) means buy_price is in minor
-				// units too; scale it to the ISO unit like a quote.
-				costFactor := storedCostFactor(st.Currency)
-				costBasis += float64(st.Shares * st.BuyPrice * costFactor * rate.Value)
+		if !hasPrice || mismatch {
+			if c, ok := closes[h.symbol]; ok && c.Value > 0 {
+				if ccy, mm := HoldingCurrency(stockCcy, c.Currency, base); !mm {
+					price, hasPrice, holding, mismatch = c, true, ccy, false
+				}
 			}
 		}
 		if mismatch && hasPrice {
 			out.ListingMismatches = append(out.ListingMismatches, ListingMismatch{Symbol: h.symbol, HoldingCurrency: holding, QuoteCurrency: quoteCcy})
 		}
-		if !hasPrice || mismatch || !haveRate {
+		if !hasPrice || mismatch {
+			out.MissingSymbols += len(h.rows)
+			out.Unpriced = append(out.Unpriced, h.symbol)
+			continue
+		}
+		rate, haveRate, err := book.lookup(ctx, holding)
+		if err != nil {
+			return SnapshotValuation{}, err
+		}
+		if !haveRate {
 			out.MissingSymbols += len(h.rows)
 			continue
 		}
@@ -319,10 +350,15 @@ func Valuate(ctx context.Context, stocks []portfoliodb.Stock, prices map[string]
 			factor = 1
 		}
 		for _, i := range h.rows {
-			marketValue += float64(stocks[i].Shares * price.Value * factor * rate.Value)
+			st := &stocks[i]
+			// A stored minor-unit currency (GBX) means buy_price is in minor
+			// units too; scale it to the ISO unit like a quote.
+			costBasis += float64(st.Shares * st.BuyPrice * storedCostFactor(st.Currency) * rate.Value)
+			marketValue += float64(st.Shares * price.Value * factor * rate.Value)
 		}
 		out.PricedSymbols += len(h.rows)
 	}
+	sort.Strings(out.Unpriced)
 	out.FxMissing = book.fxMissing()
 	out.MarketValue = round2(marketValue)
 	out.CostBasis = round2(costBasis)
@@ -362,23 +398,31 @@ func valuateRaw(stocks []portfoliodb.Stock, prices map[string]Price, cash float6
 // carries its currency and minor-unit factor, applied by Valuate only when
 // converting.
 func (v SnapshotValuator) Prices(ctx context.Context, symbols []string, asOf time.Time, pricing SnapshotPricing) (map[string]Price, error) {
+	prices, _, err := v.prices(ctx, symbols, asOf, pricing)
+	return prices, err
+}
+
+// prices is Prices plus the closes alone (before quotes replace them), which
+// back a quote for another listing while converting.
+func (v SnapshotValuator) prices(ctx context.Context, symbols []string, asOf time.Time, pricing SnapshotPricing) (prices, closes map[string]Price, err error) {
 	day := StartOfDay(asOf)
 	normalized := UniqueSymbols(symbols)
-	resolved, err := v.closes(ctx, normalized, day)
+	closes, err = v.closes(ctx, normalized, day)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if pricing != PricingLive {
-		return resolved, nil
+		return closes, closes, nil
 	}
 	quotes, err := v.latestQuotes(ctx, normalized)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	resolved := maps.Clone(closes)
 	for _, q := range quotes {
 		resolved[q.symbol] = newPrice(q.price, q.currency)
 	}
-	return resolved, nil
+	return resolved, closes, nil
 }
 
 // CashBalance is cashBalance(userId:portfolioListId:on:): the same rule as
@@ -432,8 +476,52 @@ func (v SnapshotValuator) latestQuotes(ctx context.Context, symbols []string) ([
 	return out, nil
 }
 
-// closes is the adjusted close on or before day, per symbol.
+// LastCloses is the converting close rule, shared by the snapshot and the live
+// valuation (CloseSource): per symbol, the latest stored adjusted close on or
+// before day, if it is at most maxCloseAgeDays old, positive, and in a
+// currency fx.Normalize accepts (a minor unit such as GBp carries its factor).
+// Otherwise the symbol has no close.
+func (v SnapshotValuator) LastCloses(ctx context.Context, symbols []string, day time.Time) (map[string]Price, error) {
+	day = StartOfDay(day)
+	out := map[string]Price{}
+	q := portfoliodb.New(v.DB)
+	for _, sym := range UniqueSymbols(symbols) {
+		rows, err := q.AdjustedCloses(ctx, portfoliodb.AdjustedClosesParams{InstrumentKey: strings.ToUpper(sym), FromDay: AddDays(day, -maxCloseAgeDays), ToDay: day})
+		if err != nil {
+			return nil, err
+		}
+		if p, ok := lastClose(rows, day); ok {
+			out[sym] = p
+		}
+	}
+	return out, nil
+}
+
+// lastClose applies the LastCloses rule to one symbol's bars (ascending).
+func lastClose(rows []portfoliodb.AdjustedClosesRow, day time.Time) (Price, bool) {
+	for i := len(rows) - 1; i >= 0; i-- {
+		d := StartOfDay(rows[i].Date)
+		if d.After(day) {
+			continue
+		}
+		if d.Before(AddDays(day, -maxCloseAgeDays)) {
+			return Price{}, false
+		}
+		p := newPrice(rows[i].AdjustedClose, rows[i].Currency)
+		if p.Currency == "" || p.Value <= 0 {
+			return Price{}, false
+		}
+		return p, true
+	}
+	return Price{}, false
+}
+
+// closes is the adjusted close on or before day, per symbol; while converting,
+// the LastCloses rule.
 func (v SnapshotValuator) closes(ctx context.Context, symbols []string, day time.Time) (map[string]Price, error) {
+	if fx.Converting(v.rates()) {
+		return v.LastCloses(ctx, symbols, day)
+	}
 	out := map[string]Price{}
 	from := AddDays(day, -closeLookbackDays)
 	q := portfoliodb.New(v.DB)

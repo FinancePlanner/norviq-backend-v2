@@ -52,6 +52,7 @@ import (
 	"norviq-api/internal/features/macro"
 	"norviq-api/internal/features/market"
 	"norviq-api/internal/features/marketbrief"
+	"norviq-api/internal/features/networth"
 	"norviq-api/internal/features/news"
 	"norviq-api/internal/features/notifications"
 	"norviq-api/internal/features/ops"
@@ -139,8 +140,8 @@ func All(ctx context.Context) []server.Feature {
 		// did; the reports overview reads the statistics overview.
 		expenses.Feature{
 			Drift: budgetDrift,
-			Overview: func(*server.Deps) expenses.OverviewSource {
-				return expenses.StatisticsOverview{}
+			Overview: func(d *server.Deps) expenses.OverviewSource {
+				return expenses.StatisticsOverview{Cross: statistics.SharedCross(d)}
 			},
 		},
 		// Spreadsheet import and receipts (throttled groups in routes.swift).
@@ -188,6 +189,8 @@ func All(ctx context.Context) []server.Feature {
 		news.Feature{},
 		// DashboardController (dashboard, insights, why-moved).
 		dashboard.Feature{},
+		// /v1/net-worth (404 while FX valuation is disabled).
+		networth.Feature{},
 		// CryptoController (/v1/crypto/*, incl. the markets view).
 		crypto.Feature{},
 		// AI assistant, memos, action catalog, AI chat/insights/view

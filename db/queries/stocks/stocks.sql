@@ -57,6 +57,25 @@ UPDATE stocks SET
 WHERE id = $1
 RETURNING *;
 
+-- name: InsertManualStock :one
+-- A manually entered holding: like InsertStock, plus the user-declared currency.
+INSERT INTO stocks (
+    id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, notes,
+    category, source_provider, source_account_id, currency, created_at, updated_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, sqlc.arg(now), sqlc.arg(now)
+)
+RETURNING *;
+
+-- name: UpdateManualStock :one
+-- Like UpdateStock, plus the user-declared currency (the caller passes the
+-- final value, NULL clears it).
+UPDATE stocks SET
+    symbol = $2, shares = $3, buy_price = $4, buy_date = $5, notes = $6,
+    category = $7, portfolio_list_id = $8, updated_at = $9, currency = $10
+WHERE id = $1
+RETURNING *;
+
 -- name: SetStockShares :exec
 UPDATE stocks SET shares = $2, updated_at = $3 WHERE id = $1;
 

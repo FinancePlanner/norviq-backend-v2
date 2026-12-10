@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
 )
 
 // StatisticsDTO is StockPlanShared.StatisticsDTO (also StatisticsResponse).
@@ -14,6 +15,13 @@ type StatisticsDTO struct {
 	Watchlist      WatchlistStatisticsDTO      `json:"watchlist"`
 	Looklist       LooklistStatisticsDTO       `json:"looklist"`
 	Market         MarketStatisticsDTO         `json:"market"`
+	// While FX valuation is enabled: the display currency every amount is in,
+	// the currencies with no rate (their holdings left out) and the symbols
+	// left out unpriced. All absent while it is disabled; the lists also when
+	// empty.
+	Currency  *string  `json:"currency,omitempty"`
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 // ImportedStocksStatisticsDTO is StockPlanShared.ImportedStocksStatisticsDTO.
@@ -38,6 +46,10 @@ type StockStatisticsSummaryDTO struct {
 	WeeklyChangePercent  *float64 `json:"weeklyChangePercent,omitempty"`
 	MonthlyChangePercent *float64 `json:"monthlyChangePercent,omitempty"`
 	UnrealizedPnl        float64  `json:"unrealizedPnl"`
+	// DailyChange is the holding's absolute day change, unrounded, set only
+	// while FX valuation is enabled (the dashboard and why-moved read it
+	// instead of deriving the change from the rounded percent). Never encoded.
+	DailyChange *float64 `json:"-"`
 }
 
 // StockAllocationDTO is StockPlanShared.StockAllocationDTO.
@@ -124,6 +136,11 @@ type SectorGainsResponse struct {
 	TotalCostBasis     float64          `json:"totalCostBasis"`
 	TotalUnrealizedPnl float64          `json:"totalUnrealizedPnl"`
 	Sectors            []SectorGainItem `json:"sectors"`
+	// As on StatisticsDTO: set only while FX valuation is enabled (Currency
+	// then equals BaseCurrency).
+	Currency  *string  `json:"currency,omitempty"`
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 // ViewModel is StatisticsViewModel: what the repository builds, before
@@ -135,6 +152,17 @@ type ViewModel struct {
 	Watchlist      WatchlistStatisticsDTO
 	Looklist       LooklistStatisticsDTO
 	Market         MarketStatisticsDTO
+
+	// While FX valuation is enabled every amount is in Currency, the display
+	// currency, from one cross-portfolio run; these say where it came from.
+	// All nil while it is disabled.
+	Currency              *string
+	Fx                    *portfolio.Provenance
+	FxMissing             []string // currencies with no rate; their holdings are left out
+	DisplayCurrencySource *string
+	// Unpriced lists the symbols (sorted, unique) the run left out with no
+	// live quote and no usable stored close; empty, not nil, when none.
+	Unpriced []string
 }
 
 // ImportedStocksView is ImportedStocksStatisticsView.
@@ -203,6 +231,9 @@ func (m ViewModel) DTO() StatisticsDTO {
 			BenchmarkChangeYtd: m.Market.BenchmarkChangeYtd,
 			Heatmap:            nonNil(m.Market.Heatmap),
 		},
+		Currency:  m.Currency,
+		FxMissing: m.FxMissing,
+		Unpriced:  m.Unpriced,
 	}
 }
 

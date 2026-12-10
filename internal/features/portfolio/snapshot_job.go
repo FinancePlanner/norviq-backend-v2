@@ -204,6 +204,8 @@ func CaptureSnapshot(ctx context.Context, db portfoliodb.DBTX, rates fx.Rates, l
 		CreatedAt:      portfolios.Now(),
 		FxAsOf:         v.FxAsOf,
 		FxMissing:      v.FxMissing,
+		// Converted rates wrote the amounts in the base; Passthrough wrote raw sums.
+		FxConverted: fx.Converting(rates),
 	})
 	if err != nil {
 		// Another replica may have won the race; the row exists either way.

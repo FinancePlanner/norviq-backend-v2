@@ -58,6 +58,30 @@ func newECBStub(t *testing.T) *ecbStub {
 	return s
 }
 
+// newRangeECBStub serves the listed TARGET days per quote, whatever the
+// requested window.
+func newRangeECBStub(t *testing.T, days map[string][]string) *ecbStub {
+	t.Helper()
+	s := &ecbStub{last: map[string]string{}}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(r.URL.Path, "/")
+		key := parts[len(parts)-1]
+		quote := strings.Split(key, ".")[1]
+		s.mu.Lock()
+		s.hits = append(s.hits, r.URL.Path)
+		s.last[quote] = r.URL.RawQuery
+		s.mu.Unlock()
+		var b strings.Builder
+		b.WriteString("OBS_STATUS,OBS_VALUE,KEY,TIME_PERIOD\n")
+		for _, d := range days[quote] {
+			b.WriteString("A,7.4600,EXR." + key + "," + d + "\n")
+		}
+		_, _ = w.Write([]byte(b.String()))
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
 func (s *ecbStub) quotes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -253,5 +277,69 @@ func TestCurrenciesInUseIncludesStocks(t *testing.T) {
 	}
 	if got := strings.Join(stub.quotes(), ","); !strings.Contains(got, "CHF") {
 		t.Fatalf("CHF not requested: %s", got)
+	}
+}
+
+func TestCurrenciesInUseIncludesBudgetCurrency(t *testing.T) {
+	app := testutil.NewApp(t, nil)
+	seed(t, app)
+	ctx := context.Background()
+	uid := app.CreateUser("fx-budget@example.com")
+	if _, err := app.Deps.DB.Exec(ctx,
+		`INSERT INTO budget_snapshots (id, user_id, month_start, net_salary, target_shares, currency_code)
+		 VALUES ($1,$2,'2026-09-01',3000,'{}','SEK')`, uuid.New(), uid); err != nil {
+		t.Fatal(err)
+	}
+	stub := newECBStub(t)
+	logger, _ := logs()
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	if _, err := fxrates.RunECBTick(ctx, app.Deps.DB, stub.srv.Client(), stub.srv.URL, now, logger); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(stub.quotes(), ","); !strings.Contains(got, "SEK") {
+		t.Fatalf("SEK not requested: %s", got)
+	}
+}
+
+func TestTickExtendsWindowForNewCurrency(t *testing.T) {
+	app := testutil.NewApp(t, nil)
+	ctx := context.Background()
+	seed(t, app, "DKK") // list base USD + a DKK quote
+	var uid, lid uuid.UUID
+	if err := app.Deps.DB.QueryRow(ctx, `SELECT user_id, id FROM portfolio_lists LIMIT 1`).Scan(&uid, &lid); err != nil {
+		t.Fatal(err)
+	}
+	// Oldest snapshot day: Saturday 2026-07-04.
+	if _, err := app.Deps.DB.Exec(ctx,
+		`INSERT INTO portfolio_value_snapshots (id, user_id, portfolio_list_id, captured_on, currency, market_value, cost_basis, cash_balance, position_count, source, priced_symbols, missing_symbols, created_at)
+		 VALUES ($1,$2,$3,'2026-07-04','USD',0,0,0,0,'t',0,0,now())`, uuid.New(), uid, lid); err != nil {
+		t.Fatal(err)
+	}
+	// USD already has a row on or before the oldest snapshot day.
+	if _, err := app.Deps.DB.Exec(ctx,
+		`INSERT INTO fx_daily_rates (id, date, base, quote, rate) VALUES ($1,'2026-07-03','EUR','USD',1.17)`, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	stub := newRangeECBStub(t, map[string][]string{
+		"USD": {"2026-11-24"},
+		"DKK": {"2026-06-29", "2026-06-30", "2026-07-01", "2026-07-02", "2026-07-03", "2026-11-24"},
+	})
+	logger, _ := logs()
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+
+	if _, err := fxrates.RunECBTick(ctx, app.Deps.DB, stub.srv.Client(), stub.srv.URL, now, logger); err != nil {
+		t.Fatal(err)
+	}
+	if q := stub.last["DKK"]; !strings.Contains(q, "startPeriod=2026-06-27") {
+		t.Fatalf("DKK window %q, want startPeriod=2026-06-27", q)
+	}
+	if q := stub.last["USD"]; !strings.Contains(q, "startPeriod=2026-11-15") {
+		t.Fatalf("USD window %q, want startPeriod=2026-11-15", q)
+	}
+	if _, err := fxrates.RunECBTick(ctx, app.Deps.DB, stub.srv.Client(), stub.srv.URL, now, logger); err != nil {
+		t.Fatal(err)
+	}
+	if q := stub.last["DKK"]; !strings.Contains(q, "startPeriod=2026-11-15") {
+		t.Fatalf("second tick DKK window %q, want startPeriod=2026-11-15", q)
 	}
 }

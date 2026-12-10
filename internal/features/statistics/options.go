@@ -46,6 +46,9 @@ type QueryOptions struct {
 	BenchmarkSymbol string
 	// AsOfDate is UTC midnight of `?asOf=`, nil when absent.
 	AsOfDate *time.Time
+	// AcceptLanguage is the request's header, the display currency's locale
+	// fallback while FX valuation is enabled; empty skips that step.
+	AcceptLanguage string
 }
 
 // DefaultOptions are the options an empty query resolves to.

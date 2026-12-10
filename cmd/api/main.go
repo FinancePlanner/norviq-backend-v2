@@ -3,6 +3,7 @@
 //	norviq-api serve [--env production] [--port 8080]
 //	norviq-api migrate [--yes] | migrate status
 //	norviq-api routes
+//	norviq-api fx-backfill --from YYYY-MM-DD [--to YYYY-MM-DD]
 //
 // The flags mirror the Vapor binary's so the Helm chart's command and the
 // migrate job's `["migrate", "--yes"]` work unchanged.
@@ -27,8 +28,10 @@ import (
 	"norviq-api/internal/config"
 	"norviq-api/internal/features"
 	"norviq-api/internal/features/assistant"
+	"norviq-api/internal/features/fxrates"
 	"norviq-api/internal/middleware"
 	"norviq-api/internal/migrate"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/platform/metrics"
 	"norviq-api/internal/platform/pprof"
@@ -61,11 +64,21 @@ func run(args []string) error {
 	envName := fs.String("env", "", "environment (production, staging, development, testing)")
 	port := fs.Int("port", 0, "listen port")
 	_ = fs.String("hostname", "0.0.0.0", "accepted for Vapor compatibility; always binds all interfaces")
+	fxFrom := fs.String("from", "", "fx-backfill: first day to load, YYYY-MM-DD")
+	fxTo := fs.String("to", "", "fx-backfill: last day to load, YYYY-MM-DD (default today, UTC)")
 	yes := fs.Bool("yes", false, "accepted for Vapor compatibility; migrations never prompt")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	_ = yes
+
+	var backfillFrom, backfillTo time.Time
+	if cmd == "fx-backfill" {
+		var err error
+		if backfillFrom, backfillTo, err = parseBackfillRange(*fxFrom, *fxTo, time.Now()); err != nil {
+			return err
+		}
+	}
 
 	cfg, err := config.Load[config.Base]()
 	if err != nil {
@@ -92,6 +105,8 @@ func run(args []string) error {
 		return runMigrate(ctx, cfg, logger, fs.Args())
 	case "routes":
 		return printRoutes(cfg, logger)
+	case "fx-backfill":
+		return runFxBackfill(ctx, cfg, logger, backfillFrom, backfillTo)
 	}
 	return fmt.Errorf("unknown command %q", cmd)
 }
@@ -319,6 +334,50 @@ func runMigrate(ctx context.Context, cfg config.Base, logger *slog.Logger, args 
 		return migrate.Status(ctx, conn, logger)
 	}
 	return migrate.Up(ctx, conn, logger)
+}
+
+// parseBackfillRange reads the fx-backfill flags; to defaults to today (UTC).
+func parseBackfillRange(from, to string, now time.Time) (time.Time, time.Time, error) {
+	const usage = "usage: norviq-api fx-backfill --from YYYY-MM-DD [--to YYYY-MM-DD]"
+	if from == "" {
+		return time.Time{}, time.Time{}, fmt.Errorf("fx-backfill: --from is required; %s", usage)
+	}
+	f, err := time.Parse(time.DateOnly, from)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("fx-backfill: invalid --from %q; %s", from, usage)
+	}
+	t := now.UTC().Truncate(24 * time.Hour)
+	if to != "" {
+		if t, err = time.Parse(time.DateOnly, to); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("fx-backfill: invalid --to %q; %s", to, usage)
+		}
+	}
+	if t.Before(f) {
+		return time.Time{}, time.Time{}, fmt.Errorf("fx-backfill: --to is before --from; %s", usage)
+	}
+	return f, t, nil
+}
+
+func runFxBackfill(ctx context.Context, cfg config.Base, logger *slog.Logger, from, to time.Time) error {
+	pool, err := openDB(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	client := &http.Client{Timeout: 30 * time.Second}
+	n, failed, err := fxrates.Backfill(ctx, pool, client, fx.ECBBaseURL, from, to, logger)
+	if err != nil {
+		return err
+	}
+	list := "none"
+	if len(failed) > 0 {
+		list = strings.Join(failed, ",")
+	}
+	fmt.Printf("inserted=%d failed=%s\n", n, list)
+	if len(failed) > 0 {
+		return fmt.Errorf("fx-backfill: fetch failed for %s", list)
+	}
+	return nil
 }
 
 func printRoutes(cfg config.Base, _ *slog.Logger) error {

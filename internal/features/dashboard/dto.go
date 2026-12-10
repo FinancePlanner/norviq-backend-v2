@@ -1,5 +1,7 @@
 package dashboard
 
+import "norviq-api/internal/features/portfolio"
+
 // Response is StockPlanShared.DashboardResponse.
 type Response struct {
 	TotalValue         float64         `json:"totalValue"`
@@ -8,6 +10,17 @@ type Response struct {
 	TopPerformers      []PerformerDTO  `json:"topPerformers"`
 	BottomPerformers   []PerformerDTO  `json:"bottomPerformers"`
 	SectorAllocation   []AllocationDTO `json:"sectorAllocation"`
+	// While FX valuation is enabled: the display currency every amount is
+	// in, the conversion provenance, the currencies with no rate and the
+	// symbols with no price (their holdings left out; each absent when none)
+	// and where the display currency came from, all from the statistics
+	// overview's run. While it is disabled Currency and DisplayCurrencySource
+	// are null, the others absent.
+	Currency              *string               `json:"currency"`
+	Fx                    *portfolio.Provenance `json:"fx,omitempty"`
+	FxMissing             []string              `json:"fxMissing,omitempty"`
+	Unpriced              []string              `json:"unpriced,omitempty"`
+	DisplayCurrencySource *string               `json:"displayCurrencySource"`
 }
 
 // PerformerDTO is StockPlanShared.DashboardPerformerDTO.
@@ -62,6 +75,10 @@ type WhyMovedResponse struct {
 	Context                WhyMovedContext          `json:"context"`
 	AISummary              *WhyMovedAISummary       `json:"aiSummary,omitempty"`
 	SentimentSource        *WhyMovedSentimentSource `json:"sentimentSource,omitempty"`
+	// Currency is the display currency portfolioChangeValue and the
+	// contributions are in while FX valuation is enabled; null while it is
+	// disabled.
+	Currency *string `json:"currency"`
 }
 
 // WhyMovedSentimentSource is WhyMovedSentimentSource.

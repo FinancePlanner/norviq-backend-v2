@@ -271,9 +271,10 @@ func TestValuateMultiCurrency(t *testing.T) {
 	if len(v.ListingMismatches) != 1 || v.ListingMismatches[0] != (ListingMismatch{Symbol: "SHOP", HoldingCurrency: "USD", QuoteCurrency: "CAD"}) {
 		t.Errorf("mismatches %+v", v.ListingMismatches)
 	}
-	// Cost: AAPL 1000, both NOVO rows (5000 DKK, the merged holding currency)
-	// converted, SHOP 50; VOD.L has no rate, so its cost is left out.
-	wantCost := 1000 + 5000*(1.05/7.46) + 50
+	// Cost covers the priced positions only: AAPL 1000 and both NOVO rows
+	// (5000 DKK, the merged holding currency) converted. SHOP (listing
+	// mismatch) and VOD.L (no rate) are left out.
+	wantCost := 1000 + 5000*(1.05/7.46)
 	if v.CostBasis != round2(wantCost) {
 		t.Errorf("cost basis %v want %v", v.CostBasis, round2(wantCost))
 	}
@@ -445,9 +446,10 @@ func TestValuateRateErrors(t *testing.T) {
 	if _, err := Valuate(ctx, stocks, prices, 0, "USD", errRates{boom}, day); !errors.Is(err, boom) {
 		t.Fatalf("non-ErrMissing error must abort, got %v", err)
 	}
-	// An unpriced foreign holding's cost also needs a rate; a hard error aborts there too.
-	if _, err := Valuate(ctx, stocks, map[string]Price{}, 0, "USD", errRates{boom}, day); !errors.Is(err, boom) {
-		t.Fatalf("cost-side error must abort, got %v", err)
+	// An unpriced holding is left out whole, cost included, so it looks no
+	// rate up and a failing rate source cannot fail it.
+	if v, err := Valuate(ctx, stocks, map[string]Price{}, 0, "USD", errRates{boom}, day); err != nil || v.CostBasis != 0 || len(v.Unpriced) != 1 || v.Unpriced[0] != "NOVO" {
+		t.Fatalf("unpriced: %+v %v", v, err)
 	}
 	v, err := Valuate(ctx, stocks, prices, 0, "USD", errRates{fx.ErrMissing}, day)
 	if err != nil || v.MissingSymbols != 1 || v.MarketValue != 0 || v.CostBasis != 0 ||
@@ -504,9 +506,36 @@ func TestValuateCostScalesMinorUnitStockCurrency(t *testing.T) {
 		base string
 		want float64
 	}{{"USD", 100 * 250 * 0.01 * (1.25 / 0.85)}, {"GBP", 100 * 250 * 0.01}} {
-		v, err := Valuate(ctx, stocks, map[string]Price{}, 0, tc.base, rates, day)
+		// Priced (cost covers priced positions only while converting).
+		v, err := Valuate(ctx, stocks, map[string]Price{"VOD.L": {260, "GBP", 0.01}}, 0, tc.base, rates, day)
 		if err != nil || v.CostBasis != round2(tc.want) {
 			t.Errorf("%s: cost %v want %v (%v)", tc.base, v.CostBasis, round2(tc.want), err)
 		}
+	}
+}
+
+// A merged row takes its price fields from a live-quoted lot when any lot has
+// one; amounts add up either way.
+func TestMergeHoldingTakesLivePrice(t *testing.T) {
+	closePrice, livePrice, pct, dc := 50.0, 52.0, 1.5, 4.0
+	closeLot := func() HoldingValuation {
+		return HoldingValuation{Symbol: "B", Currency: "USD", Shares: 2, CostBasis: 80, MarketValue: 100, CurrentPrice: &closePrice}
+	}
+	liveLot := func() HoldingValuation {
+		return HoldingValuation{
+			Symbol: "B", Currency: "USD", Shares: 1, CostBasis: 40, MarketValue: 52, CurrentPrice: &livePrice,
+			HasLiveQuote: true, DayChange: &dc, DayChangePercent: &pct,
+		}
+	}
+	into, h := closeLot(), liveLot()
+	mergeHolding(&into, &h)
+	if !into.HasLiveQuote || into.CurrentPrice == nil || *into.CurrentPrice != 52 || into.DayChangePercent == nil || *into.DayChangePercent != 1.5 ||
+		into.Shares != 3 || into.MarketValue != 152 || into.CostBasis != 120 || into.DayChange == nil || *into.DayChange != 4 {
+		t.Fatalf("close into live: %+v", into)
+	}
+	into, h = liveLot(), closeLot()
+	mergeHolding(&into, &h)
+	if !into.HasLiveQuote || *into.CurrentPrice != 52 || *into.DayChangePercent != 1.5 || into.Shares != 3 || into.MarketValue != 152 {
+		t.Fatalf("live into close: %+v", into)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"norviq-api/internal/features/portfolio"
+	"norviq-api/internal/store/portfoliodb"
 	"norviq-api/internal/store/statisticsdb"
 
 	"github.com/google/uuid"
@@ -16,14 +18,19 @@ import (
 // Repository is DatabaseStatisticsRepository. Every method rebuilds the
 // whole overview from the user's holdings, watchlist, notes and targets plus
 // the quote, profile and price-history caches, then trims it per endpoint.
+// While FX valuation is enabled the holdings and every amount come from one
+// cross-portfolio run instead, in the display currency.
 type Repository struct {
-	q   *statisticsdb.Queries
-	now func() time.Time
+	q     *statisticsdb.Queries
+	db    portfoliodb.DBTX
+	cross CrossValuer
+	now   func() time.Time
 }
 
-// NewRepository builds a repository over db (a pool or a transaction).
-func NewRepository(db statisticsdb.DBTX) *Repository {
-	return &Repository{q: statisticsdb.New(db), now: time.Now}
+// NewRepository builds a repository over db (a pool or a transaction), whose
+// overview reads cross while FX valuation is enabled.
+func NewRepository(db statisticsdb.DBTX, cross CrossValuer) *Repository {
+	return &Repository{q: statisticsdb.New(db), db: db, cross: cross, now: time.Now}
 }
 
 // WithClock returns a copy that reads the time from now (tests).
@@ -161,6 +168,14 @@ type snapshotRow struct {
 	weeklyChangePercent  *float64
 	monthlyChangePercent *float64
 	unrealizedPnl        float64
+	// The converted path only (all zero on the legacy path):
+	// dailyChange is the holding's absolute day change in the display
+	// currency. rate converts its stored closes into the display currency,
+	// and calendarOut leaves it out of the calendar when there is no such
+	// rate.
+	dailyChange *float64
+	rate        *float64
+	calendarOut bool
 }
 
 type quote struct {
@@ -177,7 +192,85 @@ type note = statisticsdb.ListResearchNotesRow
 
 type target = statisticsdb.ListTargetsRow
 
+// buildOverview is the overview every endpoint trims: the cross-portfolio
+// run's while FX valuation is enabled, otherwise overviewLegacy.
 func (r *Repository) buildOverview(ctx context.Context, userID uuid.UUID, opts QueryOptions) (ViewModel, error) {
+	if portfolio.FxValuationEnabled() {
+		return r.overviewConverted(ctx, userID, opts)
+	}
+	return r.overviewLegacy(ctx, userID, opts)
+}
+
+// overviewConverted is the overview over the user's actual portfolios, from
+// one cross-portfolio run: every amount in the display currency, holdings in
+// what-if or archived lists left out, and the run's unpriced-holding rule.
+func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, opts QueryOptions) (ViewModel, error) {
+	generatedAt := r.now()
+	asOf := startOfDay(generatedAt)
+	if opts.AsOfDate != nil {
+		asOf = startOfDay(*opts.AsOfDate)
+	}
+
+	cv, err := r.crossRun(ctx, userID, opts.AcceptLanguage, generatedAt)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	watchlist, err := r.q.ListActiveWatchlistSymbols(ctx, userID)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	notes, err := r.q.ListResearchNotes(ctx, userID)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	targets, err := r.q.ListTargets(ctx, userID)
+	if err != nil {
+		return ViewModel{}, err
+	}
+
+	stockSymbols := heldSymbols(cv)
+	watchlistSymbols := uniqueSymbols(watchlist)
+	noteSymbols := uniqueSymbols(mapSlice(notes, func(n note) string { return n.Symbol }))
+	targetSymbols := uniqueSymbols(mapSlice(targets, func(t target) string { return t.Symbol }))
+
+	combined := uniqueSymbols(concat(stockSymbols, watchlistSymbols, noteSymbols, targetSymbols, []string{opts.BenchmarkSymbol}))
+	quotes, err := r.loadLatestQuotes(ctx, combined)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	history, err := r.loadPriceHistory(ctx, combined, opts.Period, asOf)
+	if err != nil {
+		return ViewModel{}, err
+	}
+
+	notesBySymbol := map[string][]note{}
+	for _, n := range notes {
+		k := normalizeSymbol(n.Symbol)
+		notesBySymbol[k] = append(notesBySymbol[k], n)
+	}
+	targetsBySymbol := map[string][]target{}
+	for _, t := range targets {
+		k := normalizeSymbol(t.Symbol)
+		targetsBySymbol[k] = append(targetsBySymbol[k], t)
+	}
+
+	snapshots, err := convertedSnapshots(ctx, cv, quotes, history, asOf)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	return ViewModel{
+		GeneratedAt:    generatedAt,
+		ImportedStocks: buildImportedStocks(snapshots, notesBySymbol, history, asOf),
+		Watchlist:      buildWatchlist(watchlistSymbols, notesBySymbol, targetsBySymbol, opts.Top),
+		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
+		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
+			quotes, history, asOf, opts.Top),
+	}.withRun(cv), nil
+}
+
+// overviewLegacy is the overview while FX valuation is disabled: every stock
+// row of the user, native amounts summed as they are.
+func (r *Repository) overviewLegacy(ctx context.Context, userID uuid.UUID, opts QueryOptions) (ViewModel, error) {
 	generatedAt := r.now()
 	asOf := startOfDay(generatedAt)
 	if opts.AsOfDate != nil {
@@ -266,8 +359,48 @@ func buildStockSnapshots(stocks []statisticsdb.ListStocksRow, quotes map[string]
 }
 
 // SectorGains is sectorGains: holdings grouped by sector (profile industry
-// first, then the notes heuristic), best unrealized P&L first.
+// first, then the notes heuristic), best unrealized P&L first. While FX
+// valuation is enabled they are the cross-portfolio run's, in (and labeled
+// with) the display currency; otherwise sectorGainsLegacy.
 func (r *Repository) SectorGains(ctx context.Context, userID uuid.UUID, opts QueryOptions) (SectorGainsResponse, error) {
+	if portfolio.FxValuationEnabled() {
+		return r.sectorGainsConverted(ctx, userID, opts)
+	}
+	return r.sectorGainsLegacy(ctx, userID, opts)
+}
+
+func (r *Repository) sectorGainsConverted(ctx context.Context, userID uuid.UUID, opts QueryOptions) (SectorGainsResponse, error) {
+	cv, err := r.crossRun(ctx, userID, opts.AcceptLanguage, r.now())
+	if err != nil {
+		return SectorGainsResponse{}, err
+	}
+	notes, err := r.q.ListResearchNotes(ctx, userID)
+	if err != nil {
+		return SectorGainsResponse{}, err
+	}
+	profiles, err := r.loadProfiles(ctx, heldSymbols(cv))
+	if err != nil {
+		return SectorGainsResponse{}, err
+	}
+	notesBySymbol := map[string][]note{}
+	for _, n := range notes {
+		k := normalizeSymbol(n.Symbol)
+		notesBySymbol[k] = append(notesBySymbol[k], n)
+	}
+	rows, err := convertedSnapshots(ctx, cv, nil, nil, time.Time{})
+	if err != nil {
+		return SectorGainsResponse{}, err
+	}
+	out := sectorGains(rows, profiles, notesBySymbol, cv.BaseCurrency)
+	out.TotalMarketValue = cv.Investments()
+	currency := cv.BaseCurrency
+	out.Currency, out.FxMissing, out.Unpriced = &currency, cv.FxMissing, cv.Unpriced
+	return out, nil
+}
+
+// sectorGainsLegacy is sectorGains while FX valuation is disabled: every
+// stock row of the user, native amounts summed, labeled "USD".
+func (r *Repository) sectorGainsLegacy(ctx context.Context, userID uuid.UUID, opts QueryOptions) (SectorGainsResponse, error) {
 	asOf := startOfDay(r.now())
 	if opts.AsOfDate != nil {
 		asOf = startOfDay(*opts.AsOfDate)
@@ -299,7 +432,11 @@ func (r *Repository) SectorGains(ctx context.Context, userID uuid.UUID, opts Que
 		k := normalizeSymbol(n.Symbol)
 		notesBySymbol[k] = append(notesBySymbol[k], n)
 	}
+	return sectorGains(snapshots, profiles, notesBySymbol, "USD"), nil
+}
 
+// sectorGains groups rows by sector, with totals, labeled baseCurrency.
+func sectorGains(snapshots []snapshotRow, profiles map[string]*string, notesBySymbol map[string][]note, baseCurrency string) SectorGainsResponse {
 	var totalMV, totalCB, totalPnl float64
 	type acc struct{ mv, cb, pnl float64 }
 	bySector := map[string]*acc{}
@@ -342,12 +479,12 @@ func (r *Repository) SectorGains(ctx context.Context, userID uuid.UUID, opts Que
 		return sectors[i].UnrealizedPnl > sectors[j].UnrealizedPnl
 	})
 	return SectorGainsResponse{
-		BaseCurrency:       "USD",
+		BaseCurrency:       baseCurrency,
 		TotalMarketValue:   round2(totalMV),
 		TotalCostBasis:     round2(totalCB),
 		TotalUnrealizedPnl: round2(totalPnl),
 		Sectors:            sectors,
-	}, nil
+	}
 }
 
 func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, history map[string][]bar, asOf time.Time) ImportedStocksView {
@@ -371,6 +508,7 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 			WeeklyChangePercent:  round2Ptr(r.weeklyChangePercent),
 			MonthlyChangePercent: round2Ptr(r.monthlyChangePercent),
 			UnrealizedPnl:        round2(r.unrealizedPnl),
+			DailyChange:          r.dailyChange,
 		}
 		allocations[i] = StockAllocationDTO{
 			Symbol:        r.symbol,
@@ -412,8 +550,17 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time) []CalendarPoint {
 	byDate := map[time.Time]float64{}
 	for _, r := range rows {
+		if r.calendarOut {
+			continue
+		}
 		for _, b := range history[r.symbol] {
-			byDate[startOfDay(b.date)] += r.shares * b.close
+			if r.rate == nil {
+				// The legacy expression, verbatim: some targets (arm64) fuse
+				// the multiply-add, so any rewrite can move the last bit.
+				byDate[startOfDay(b.date)] += r.shares * b.close
+			} else {
+				byDate[startOfDay(b.date)] += r.shares * b.close * *r.rate
+			}
 		}
 	}
 	if len(byDate) == 0 {

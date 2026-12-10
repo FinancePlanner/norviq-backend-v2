@@ -216,6 +216,7 @@ var stockRequestSpec = []field{
 	optString("notes"),
 	{name: "category", kind: kindEnum, typeName: "AssetCategory", allowed: assetCategories},
 	optString("portfolioListId"),
+	optString("currency"),
 }
 
 var bulkStockRequestSpec = []field{

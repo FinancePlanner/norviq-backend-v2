@@ -47,7 +47,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		d:            d,
 		filters:      FilterResolver{Access: portfolios.NewAccess(d.DB)},
 		fx:           fx,
-		valuation:    ValuationService{Quotes: quotes, Logger: d.Logger},
+		valuation:    ValuationService{Quotes: quotes, Closes: SnapshotValuator{DB: d.DB}, Logger: d.Logger},
 		entitlements: entitlements.NewFromEnv(d.DB),
 	}
 

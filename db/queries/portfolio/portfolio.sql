@@ -110,8 +110,8 @@ SELECT EXISTS (
 INSERT INTO portfolio_value_snapshots (
     id, user_id, portfolio_list_id, captured_on, currency, market_value,
     cost_basis, cash_balance, position_count, source, priced_symbols,
-    missing_symbols, created_at, fx_as_of, fx_missing
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15);
+    missing_symbols, created_at, fx_as_of, fx_missing, fx_converted
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
 
 -- name: CountBarsOnDay :one
 SELECT count(*) FROM market_price_bars
@@ -180,3 +180,11 @@ WHERE user_id = sqlc.arg(user_id)
     portfolio_list_id = sqlc.arg(list_id)::uuid
     OR (portfolio_list_id IS NULL AND sqlc.arg(is_default_target)::boolean)
   );
+
+-- name: DefaultActualPortfolioBase :one
+-- The base currency of the user's default actual portfolio: the is_default
+-- one, else the earliest created. Same set as ActualPortfolioListIDs.
+SELECT base_currency FROM portfolio_lists
+WHERE user_id = $1 AND mode = 'actual' AND archived_at IS NULL
+ORDER BY is_default DESC, created_at ASC
+LIMIT 1;

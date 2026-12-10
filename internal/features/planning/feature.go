@@ -19,6 +19,7 @@ import (
 	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/features/retirement"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/planningdb"
@@ -46,7 +47,7 @@ func (Feature) Name() string { return "planning" }
 func (f Feature) newHandler(d *server.Deps, quotes portfolio.QuoteSource) *handler {
 	h := &handler{
 		db: d.DB, q: planningdb.New(d.DB), logger: d.Logger, now: f.Now,
-		valuation: portfolio.ValuationService{Quotes: quotes, Logger: d.Logger},
+		valuation: portfolio.ValuationService{Quotes: quotes, Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
 	}
 	if h.now == nil {
 		h.now = time.Now
@@ -307,6 +308,11 @@ type Prefill struct {
 	SuggestedRetirementAge *int               `json:"suggestedRetirementAge,omitempty"`
 	HasBudget              bool               `json:"hasBudget"`
 	HasPortfolio           bool               `json:"hasPortfolio"`
+	// FxMissing and Unpriced are what PortfolioValue left out: currencies with
+	// no rate and symbols with no price (each sorted). Set only while FX
+	// valuation is enabled, omitted when empty.
+	FxMissing []string `json:"fxMissing,omitempty"`
+	Unpriced  []string `json:"unpriced,omitempty"`
 }
 
 var housingHints = []string{"rent", "mortgage", "housing", "renda", "aluguel", "hipoteca", "alquiler", "miete"}
@@ -329,22 +335,39 @@ func (h *handler) prefill(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.prefillFor(c.Request().Context(), s.UserID)
+	out, err := h.prefillFor(c.Request().Context(), s.UserID, c.Request().Header.Get("Accept-Language"))
 	if err != nil {
 		return err
 	}
 	return httpx.OK(c, out)
 }
 
-// prefillFor is the body of GET /v1/planning/prefill.
-func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID) (Prefill, error) {
-	value, err := h.portfolioValue(ctx, userID)
+// prefillFor is the body of GET /v1/planning/prefill. acceptLanguage is the
+// request's header; callers outside a request pass "".
+//
+// While FX valuation is enabled every amount is in the display currency:
+// clients feed the portfolio value and the budget amounts into one
+// calculation under one currency, so the budget converts from its own
+// currency at the same day's rates.
+func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID, acceptLanguage string) (Prefill, error) {
+	asOf := h.now()
+	rates := portfolio.RatesFor(h.db)
+	pv, err := h.portfolioValue(ctx, userID, acceptLanguage, rates, asOf)
 	if err != nil {
 		return Prefill{}, err
 	}
-	out := Prefill{Currency: "EUR", PortfolioValue: value, MonthlyByPillar: map[string]float64{}, HasPortfolio: value > 0}
+	out := Prefill{
+		Currency: "EUR", PortfolioValue: pv.value, MonthlyByPillar: map[string]float64{}, HasPortfolio: pv.value > 0,
+		FxMissing: pv.fxMissing, Unpriced: pv.unpriced,
+	}
 	if err := h.budgetPrefill(ctx, userID, &out); err != nil {
 		return Prefill{}, err
+	}
+	if pv.currency != "" {
+		if err := h.budgetInto(ctx, &out, pv.currency, rates, asOf); err != nil {
+			return Prefill{}, err
+		}
+		out.Currency = pv.currency
 	}
 	if out.SuggestedRetirementAge, err = h.existingRetirementAge(ctx, userID); err != nil {
 		return Prefill{}, err
@@ -353,7 +376,32 @@ func (h *handler) prefillFor(ctx context.Context, userID uuid.UUID) (Prefill, er
 	return out, nil
 }
 
-func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID) (float64, error) {
+// portfolioWorth is what the user's portfolios are worth, in currency, and
+// what that value left out.
+type portfolioWorth struct {
+	value     float64
+	currency  string
+	fxMissing []string
+	unpriced  []string
+}
+
+// portfolioValue is what the user's portfolios are worth. While FX valuation
+// is enabled it is the cross-portfolio run's total, with what the run left
+// out, and currency is the display currency; otherwise it is the legacy sum
+// and currency is "" (the prefill keeps its existing label).
+func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID, acceptLanguage string, rates fx.Rates, asOf time.Time) (portfolioWorth, error) {
+	if portfolio.FxValuationEnabled() {
+		cv, err := h.valuation.ValueAcross(ctx, h.db, userID, acceptLanguage, rates, asOf)
+		if err != nil {
+			return portfolioWorth{}, err
+		}
+		return portfolioWorth{value: math.Max(0, cv.TotalValue), currency: cv.BaseCurrency, fxMissing: cv.FxMissing, unpriced: cv.Unpriced}, nil
+	}
+	value, err := h.legacyPortfolioValue(ctx, userID)
+	return portfolioWorth{value: value}, err
+}
+
+func (h *handler) legacyPortfolioValue(ctx context.Context, userID uuid.UUID) (float64, error) {
 	rows, err := h.q.PlanningStocks(ctx, userID)
 	if err != nil {
 		return 0, err
@@ -381,6 +429,45 @@ func (h *handler) portfolioValue(ctx context.Context, userID uuid.UUID) (float64
 		return 0, err
 	}
 	return math.Max(0, v.TotalValue), nil
+}
+
+// budgetInto converts the budget amounts budgetPrefill set (in out.Currency)
+// into display at asOf. A currency that is not ECB-published or has no rate
+// leaves the budget out (amounts null, so hasBudget false), never 1:1.
+func (h *handler) budgetInto(ctx context.Context, out *Prefill, display string, rates fx.Rates, asOf time.Time) error {
+	if out.MonthlyCostOfLife == nil && out.MonthlyHousing == nil && len(out.MonthlyByPillar) == 0 {
+		return nil
+	}
+	from, factor, ok := fx.Normalize(out.Currency)
+	rate := 0.0
+	if ok && fx.Supported(from) {
+		r, err := rates.Rate(ctx, from, display, asOf)
+		switch {
+		case err == nil:
+			rate = r.Value * factor
+		case !errors.Is(err, fx.ErrMissing):
+			return err
+		}
+	}
+	if rate == 0 {
+		if h.logger != nil {
+			h.logger.Warn("planning-prefill: no rate for the budget currency; budget left out", "from", out.Currency, "to", display)
+		}
+		out.MonthlyCostOfLife, out.MonthlyHousing, out.MonthlyByPillar = nil, nil, map[string]float64{}
+		return nil
+	}
+	scale := func(p *float64) *float64 {
+		if p == nil {
+			return nil
+		}
+		v := *p * rate
+		return &v
+	}
+	out.MonthlyCostOfLife, out.MonthlyHousing = scale(out.MonthlyCostOfLife), scale(out.MonthlyHousing)
+	for k, v := range out.MonthlyByPillar {
+		out.MonthlyByPillar[k] = v * rate
+	}
+	return nil
 }
 
 func (h *handler) budgetPrefill(ctx context.Context, userID uuid.UUID, out *Prefill) error {

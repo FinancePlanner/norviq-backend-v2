@@ -84,11 +84,11 @@ func TestCalendarLeftOutRowsListed(t *testing.T) {
 }
 
 // When no row adds a stored close, the calendar is one fallback point over
-// the rows' market value. A row out of the calendar for want of a rate is
-// left out of that point too, never counted, so its currency is listed even
-// with no closes. Here the only holding, NESN, is priced from its EUR live
-// quote but its closes' unit (cached quote CHF) has no rate.
-func TestCalendarFallbackPointLeavesMissingRateOut(t *testing.T) {
+// every row's market value, which is already converted. A row out of the
+// calendar for want of a rate for its closes' unit loses nothing then, so
+// its currency is not listed. Here the only holding, NESN, is priced from its
+// EUR live quote but its closes' unit (cached quote CHF) has no rate.
+func TestCalendarFallbackPointCountsConvertedValue(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "true")
 	e := newFxEnv(t)
 	list := uuid.New()
@@ -105,7 +105,7 @@ func TestCalendarFallbackPointLeavesMissingRateOut(t *testing.T) {
 	if cal := m.ImportedStocks.CalendarPerformance; len(cal) != 1 || cal[0].Pnl != 0 {
 		t.Fatalf("calendar %+v", cal)
 	}
-	if dto := m.DTO(); !slices.Equal(dto.FxMissing, []string{"CHF"}) {
-		t.Fatalf("fxMissing %v", dto.FxMissing)
+	if dto := m.DTO(); len(dto.FxMissing) != 0 || len(m.CalendarFxMissing) != 0 {
+		t.Fatalf("fxMissing %v, calendar %v", dto.FxMissing, m.CalendarFxMissing)
 	}
 }

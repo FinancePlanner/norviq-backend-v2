@@ -556,15 +556,13 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 }
 
 // calendarFallback is the calendar's one point when no row adds a stored
-// close: the rows' market value, less any row out of the calendar for want
-// of a rate (calendarMissing), which is never counted. On the legacy path no
-// row has calendarMissing, so it is every row's, as before.
+// close: every row's market value, as before. On the converting path a row's
+// market value is already in the display currency (a holding with no rate
+// into it is not a row), so a row out of the calendar for want of a rate for
+// its closes' unit still counts here.
 func calendarFallback(rows []snapshotRow) float64 {
 	var fallback float64
 	for _, r := range rows {
-		if r.calendarMissing != "" {
-			continue
-		}
 		fallback += r.marketValue
 	}
 	return fallback

@@ -112,8 +112,9 @@ func (r LedgerTradeRecorder) now() time.Time {
 
 // Record is LedgerTradeRecorder.record. A nil resolver is
 // ManualAccountResolver.findOrCreate. Cash moves in the row for cashLeg of
-// the trade's currency (blank: the portfolio's base currency, else the
-// account's), so a GBX trade moves pounds in the GBP row. The transaction row
+// the trade's currency (blank: portfolios.ManualAccountCurrency, the
+// portfolio's base when it is a currency code), so a GBX trade moves pounds
+// in the GBP row. The transaction row
 // keeps the trade's own currency, blank still being the account's.
 func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trades []LedgerTrade, userID, portfolioID uuid.UUID, sourceProvider *string, resolve AccountResolver) ([]LedgerTradeResult, error) {
 	if resolve == nil {
@@ -139,11 +140,8 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 		currency := t.Currency
 		if currency == "" {
 			if base == "" {
-				if base, err = portfolios.PortfolioBaseCurrency(ctx, db, portfolioID); err != nil {
+				if base, err = portfolios.ManualAccountCurrency(ctx, db, portfolioID); err != nil {
 					return nil, 0, err
-				}
-				if base == "" {
-					base = account.BaseCurrency
 				}
 			}
 			currency = base

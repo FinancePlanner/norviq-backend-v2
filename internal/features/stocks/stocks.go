@@ -13,11 +13,13 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
 	"norviq-api/internal/features/activity"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/portfolios"
+	"norviq-api/internal/store/portfoliodb"
 	"norviq-api/internal/store/stocksdb"
 
 	"github.com/google/uuid"
@@ -764,18 +766,10 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		return StockResponse{}, httpx.BadRequest("Cannot sell more shares than owned.")
 	}
 	proceeds := p.SharesToSell * p.SellPrice
-	// The sale is in the holding's stored currency, else the portfolio's base;
-	// Record books the proceeds in that currency's cash row.
-	saleCurrency := ""
-	if stock.Currency != nil {
-		if _, _, ok := fx.Normalize(*stock.Currency); ok {
-			saleCurrency = strings.TrimSpace(*stock.Currency)
-		}
-	}
-	if saleCurrency == "" {
-		if saleCurrency, err = portfolios.PortfolioBaseCurrency(ctx, h.db, stock.PortfolioListID); err != nil {
-			return StockResponse{}, err
-		}
+	// Record books the proceeds in the sale currency's cash row.
+	saleCurrency, err := saleCurrencyOf(ctx, h.db, stock)
+	if err != nil {
+		return StockResponse{}, err
 	}
 
 	// Resolved before the transaction opens: a failure here must not abort
@@ -811,6 +805,37 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		return StockResponse{}, ledgerHTTPError(err)
 	}
 	return stockResponse(*stock), nil
+}
+
+// saleCurrencyOf is the currency a sale of the holding is in, by the rule the
+// valuation prices it with (portfolio.HoldingCurrency): its stored currency,
+// else its latest cached quote's, else the currency of the portfolio's manual
+// account. The quote is read from the quote cache only, never the provider.
+// The winning code is kept as written, so a minor unit (GBp, GBX) reaches the
+// ledger, which scales the proceeds into the major unit's cash row.
+func saleCurrencyOf(ctx context.Context, db stocksdb.DBTX, stock *stocksdb.Stock) (string, error) {
+	if stock.Currency != nil {
+		if _, _, ok := fx.Normalize(*stock.Currency); ok {
+			return strings.TrimSpace(*stock.Currency), nil
+		}
+	}
+	quoted := ""
+	rows, err := portfoliodb.New(db).LatestCachedQuotes(ctx, []string{portfolio.NormalizeSymbol(stock.Symbol)})
+	if err != nil {
+		return "", err
+	}
+	if len(rows) > 0 && rows[0].Price > 0 {
+		quoted = strings.TrimSpace(rows[0].Currency)
+	}
+	base, err := portfolios.ManualAccountCurrency(ctx, db, stock.PortfolioListID)
+	if err != nil {
+		return "", err
+	}
+	currency, _ := portfolio.HoldingCurrency(stock.Currency, quoted, base)
+	if iso, _, ok := fx.Normalize(quoted); ok && iso == currency {
+		return quoted, nil
+	}
+	return currency, nil
 }
 
 // emptyNotFound is `Response(status: .notFound)`: a 404 with no body.

@@ -2,12 +2,22 @@ package stocks_test
 
 import (
 	"context"
+	"errors"
+	"math"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/features/stocks"
+	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/portfolios"
+	"norviq-api/internal/server"
+	"norviq-api/internal/testutil"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestCashLegMinorUnits(t *testing.T) {
@@ -32,8 +42,8 @@ func TestCashLegMinorUnits(t *testing.T) {
 }
 
 // Sale proceeds land in a cash row in the sale's own currency: the holding's
-// stored currency (minor units scaled to the major one), else the portfolio
-// base. The account's old USD row is left alone.
+// stored currency (minor units scaled to the major one), else (with no cached
+// quote) the portfolio base. The account's old USD row is left alone.
 func TestSellProceedsLandInSaleCurrency(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -87,6 +97,217 @@ func TestSellProceedsLandInSaleCurrency(t *testing.T) {
 	}
 	if c := row("USD"); c != 50 {
 		t.Fatalf("USD row = %v, want 50 untouched", c)
+	}
+	// Each sale's transaction carries the sale's currency, as quoted.
+	for symbol, want := range map[string]string{"EURX": "EUR", "GBXX": "GBX", "NULX": "EUR"} {
+		if got := saleTxCurrency(t, e, account.ID, symbol); got != want {
+			t.Errorf("%s sale transaction currency %q, want %q", symbol, got, want)
+		}
+	}
+}
+
+// A holding with no stored currency is sold in the currency the valuation
+// gives it: its latest cached quote's (read from the quote cache, never the
+// provider), kept as quoted so a GBp sale lands scaled in GBP, else the
+// portfolio's base. The sale's transaction carries the same code.
+func TestSellNullCurrencyFollowsCachedQuote(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	db := e.app.Deps.DB
+	userID, token := e.user(uniqueEmail("sell-quote-currency"))
+	usdStock := e.createStock(t, token, stockBody("USQX", 4, 20, "2024-05-06"))
+	gbpStock := e.createStock(t, token, stockBody("LSEX", 300, 180, "2024-05-06"))
+	bareStock := e.createStock(t, token, stockBody("BARX", 2, 5, "2024-05-06"))
+	listID := uuid.MustParse(*usdStock.PortfolioListID)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`UPDATE portfolio_lists SET base_currency = 'EUR' WHERE id = $1`, listID)
+	quote := func(provider, symbol, currency string, price float64, asOf string) {
+		t.Helper()
+		exec(`INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES ($1, $2, $3, $4, $5, $6, now())`,
+			uuid.New(), provider, symbol, currency, price, asOf)
+	}
+	// The latest quote wins, whichever provider wrote it.
+	quote("old", "USQX", "EUR", 19, "2026-04-01T10:00:00Z")
+	quote("new", "USQX", "USD", 21, "2026-04-09T10:00:00Z")
+	quote("new", "LSEX", "GBp", 240, "2026-04-09T10:00:00Z")
+	account, err := portfolios.FindOrCreateManualAccount(ctx, db, userID, listID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sell := func(id string, shares, price float64) {
+		t.Helper()
+		if r := e.app.Do("POST", "/v1/stocks/id/"+id+"/sell", token, sellBody(shares, price, "2026-04-10")); r.Status != 200 {
+			t.Fatalf("sell %s: %d %s", id, r.Status, r.Body)
+		}
+	}
+	row := func(currency string) float64 {
+		t.Helper()
+		return e.float(t, `SELECT coalesce(sum(balance), 0) FROM cash_balances WHERE account_id = $1 AND currency = $2`, account.ID, currency)
+	}
+
+	sell(usdStock.ID, 2, 25)
+	if c := row("USD"); c != 50 {
+		t.Fatalf("USD row after the USD-quoted sale = %v, want 50", c)
+	}
+	sell(gbpStock.ID, 100, 250)
+	if c := row("GBP"); c != 250 {
+		t.Fatalf("GBP row after the GBp-quoted sale = %v, want 250", c)
+	}
+	sell(bareStock.ID, 1, 6)
+	if c := row("EUR"); c != 6 {
+		t.Fatalf("EUR row after the unquoted sale = %v, want 6", c)
+	}
+	if n := e.count(t, `SELECT count(*) FROM cash_balances WHERE account_id = $1 AND currency NOT IN ('USD', 'GBP', 'EUR')`, account.ID); n != 0 {
+		t.Fatalf("%d cash rows in another currency", n)
+	}
+	for symbol, want := range map[string]string{"USQX": "USD", "LSEX": "GBp", "BARX": "EUR"} {
+		if got := saleTxCurrency(t, e, account.ID, symbol); got != want {
+			t.Errorf("%s sale transaction currency %q, want %q", symbol, got, want)
+		}
+	}
+}
+
+// When the portfolio's base is not a currency code, a sale with no currency
+// of its own lands in the manual account's currency (USD), from the sell
+// route and from the ledger alike, never in a row named after that base.
+func TestSaleBaseFallbackIsManualAccountCurrency(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	db := e.app.Deps.DB
+	userID, token := e.user(uniqueEmail("sell-odd-base"))
+	held := e.createStock(t, token, stockBody("ODDX", 3, 10, "2024-05-06"))
+	listID := uuid.MustParse(*held.PortfolioListID)
+	if _, err := db.Exec(ctx, `UPDATE portfolio_lists SET base_currency = 'EURO' WHERE id = $1`, listID); err != nil {
+		t.Fatal(err)
+	}
+	account, err := portfolios.FindOrCreateManualAccount(ctx, db, userID, listID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := e.app.Do("POST", "/v1/stocks/id/"+held.ID+"/sell", token, sellBody(1, 12, "2026-04-10")); r.Status != 200 {
+		t.Fatalf("sell: %d %s", r.Status, r.Body)
+	}
+	if got := saleTxCurrency(t, e, account.ID, "ODDX"); got != "USD" {
+		t.Fatalf("sale transaction currency %q, want USD", got)
+	}
+
+	// The ledger's own fallback, for a trade that names no currency.
+	instrument := uuid.New()
+	if _, err := db.Exec(ctx, `INSERT INTO instruments (id, conid, symbol, exchange, currency, created_at) VALUES ($1, $2, 'ODDY', 'NASDAQ', 'USD', now())`,
+		instrument, "test-"+instrument.String()); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Unix(1_790_812_800, 0)
+	record := func(rec stocks.LedgerTradeRecorder, trade stocks.LedgerTrade) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			_, err := rec.Record(ctx, tx, []stocks.LedgerTrade{trade}, userID, listID, nil, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(stocks.LedgerTradeRecorder{SkipCash: true}, stocks.LedgerTrade{
+		Symbol: "ODDY", Side: stocks.LedgerBuy, Quantity: 2, Price: 5,
+		TradeDate: day, InstrumentID: &instrument, ExternalID: "manual:odd-buy",
+	})
+	record(stocks.LedgerTradeRecorder{}, stocks.LedgerTrade{
+		Symbol: "ODDY", Side: stocks.LedgerSell, Quantity: 1, Price: 8,
+		TradeDate: day, InstrumentID: &instrument, ExternalID: "manual:odd-sell",
+	})
+
+	if c := e.float(t, `SELECT coalesce(sum(balance), 0) FROM cash_balances WHERE account_id = $1 AND currency = 'USD'`, account.ID); c != 20 {
+		t.Fatalf("USD cash = %v, want 20 (12 from the route, 8 from the ledger)", c)
+	}
+	if n := e.count(t, `SELECT count(*) FROM cash_balances WHERE account_id = $1 AND currency <> 'USD'`, account.ID); n != 0 {
+		t.Fatalf("%d cash rows not in USD", n)
+	}
+}
+
+// saleTxCurrency is the currency of the account's one sell transaction of symbol.
+func saleTxCurrency(t *testing.T, e *env, accountID uuid.UUID, symbol string) string {
+	t.Helper()
+	var currency string
+	if err := e.app.Deps.DB.QueryRow(context.Background(), `SELECT t.currency FROM transactions t
+		JOIN instruments i ON i.id = t.instrument_id
+		WHERE t.account_id = $1 AND t.type = 'sell' AND i.symbol = $2`, accountID, symbol).Scan(&currency); err != nil {
+		t.Fatalf("%s sale transaction: %v", symbol, err)
+	}
+	return currency
+}
+
+type noQuotes struct{}
+
+func (noQuotes) QuoteBatch(context.Context, []string) (marketdata.QuoteBatchResponse, error) {
+	return marketdata.QuoteBatchResponse{}, errors.New("no quotes in this test")
+}
+
+// recordingFx answers the legacy realized-P&L conversion from a fixed table
+// and records the pairs asked for.
+type recordingFx struct {
+	rates map[string]float64
+	mu    sync.Mutex
+	asked []string
+}
+
+func (f *recordingFx) Fx(_ context.Context, pair string) (marketdata.FxRateResponse, error) {
+	f.mu.Lock()
+	f.asked = append(f.asked, pair)
+	f.mu.Unlock()
+	rate, ok := f.rates[pair]
+	if !ok {
+		return marketdata.FxRateResponse{}, errors.New("no rate")
+	}
+	return marketdata.FxRateResponse{Base: pair[:3], Quote: pair[3:], Rate: rate}, nil
+}
+
+// With FX valuation disabled, a manual sale's realized P&L converts from the
+// sale's transaction currency through the legacy FX source: a USD-base
+// portfolio selling an EUR-stored holding counts EUR->USD, not 1:1.
+func TestRealizedPnlFlagOffConvertsSaleCurrency(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "")
+	t.Setenv("BILLING_PREMIUM_EMAILS", "")
+	t.Setenv("BYPASS_BILLING", "")
+	fxSrc := &recordingFx{rates: map[string]float64{"EURUSD": 1.1}}
+	e := &env{app: testutil.NewApp(t, []server.Feature{
+		stocks.Feature{Market: &fakeMarket{}},
+		portfolio.Feature{Quotes: noQuotes{}, Fx: fxSrc},
+	})}
+	_, token := e.user(uniqueEmail("realized-flag-off"))
+	held := e.createStock(t, token, stockBody("EURX", 5, 8, "2024-05-06"))
+	listID := uuid.MustParse(*held.PortfolioListID)
+	ctx := context.Background()
+	if _, err := e.app.Deps.DB.Exec(ctx, `UPDATE portfolio_lists SET base_currency = 'USD' WHERE id = $1`, listID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Deps.DB.Exec(ctx, `UPDATE stocks SET currency = 'EUR' WHERE id = $1`, held.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.app.Do("POST", "/v1/stocks/id/"+held.ID+"/sell", token, sellBody(2, 10, "2026-04-10")); r.Status != 200 {
+		t.Fatalf("sell: %d %s", r.Status, r.Body)
+	}
+
+	r := e.app.Do("GET", "/v1/portfolio/summary?portfolioId="+listID.String(), token, nil)
+	if r.Status != 200 {
+		t.Fatalf("summary: %d %s", r.Status, r.Body)
+	}
+	var s struct {
+		RealizedPnl float64 `json:"realizedPnl"`
+	}
+	r.JSON(t, &s)
+	// (10 - 8) x 2 = 4 EUR, at 1.1.
+	if math.Abs(s.RealizedPnl-4.4) > 1e-9 {
+		t.Fatalf("realizedPnl = %v, want 4.4: %s", s.RealizedPnl, r.Body)
+	}
+	fxSrc.mu.Lock()
+	defer fxSrc.mu.Unlock()
+	if !slices.Contains(fxSrc.asked, "EURUSD") {
+		t.Fatalf("legacy FX pairs asked: %v", fxSrc.asked)
 	}
 }
 

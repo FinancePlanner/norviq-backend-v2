@@ -298,9 +298,12 @@ func adoptLegacyManualAccount(ctx context.Context, db portfoliocoredb.DBTX, acco
 	if b, ok := db.(interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}); ok {
-		return adopted, pgx.BeginFunc(ctx, b, func(tx pgx.Tx) error { return run(tx) })
+		// adopted is read after the call returns: run assigns it.
+		err := pgx.BeginFunc(ctx, b, func(tx pgx.Tx) error { return run(tx) })
+		return adopted, err
 	}
-	return adopted, run(db)
+	err := run(db)
+	return adopted, err
 }
 
 // PeekManualAccount makes FindOrCreateManualAccount's lookups and writes

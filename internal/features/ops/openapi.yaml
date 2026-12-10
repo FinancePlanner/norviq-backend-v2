@@ -1273,11 +1273,11 @@ paths:
       summary: Update a stock holding
       description: >-
         An update that moves or renames a holding onto a symbol the target
-        portfolio already holds merges the two into one. When `currency` is omitted the merged holding keeps
+        portfolio already holds merges the two into one. When `currency` is omitted or null the merged holding keeps
         the first stored currency, the target's before the moved holding's, and
-        two different stored currencies are a 400 with nothing changed. A
-        `currency` that is sent (null included) is stored on the merged
-        holding.
+        two different stored currencies are a 400 with nothing changed (a null
+        cannot choose between them). A non-null `currency` that is sent is
+        stored on the merged holding.
       security:
         - bearerAuth: []
       requestBody:
@@ -8048,7 +8048,11 @@ paths:
       operationId: deletePortfolioList
       tags: [Portfolio]
       summary: Delete a portfolio list
-      description: Deletes a non-default portfolio list and moves its holdings to the default portfolio list.
+      description: >-
+        Deletes a non-default portfolio list and moves its holdings to the default portfolio list.
+        A holding of a symbol the default list already holds in the same currency (or where either
+        has none) merges into it, keeping the stored currency; one in a different currency is moved
+        as a separate holding and is never averaged with it.
       security:
         - bearerAuth: []
       responses:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -351,4 +352,55 @@ func TestPreviewWithoutAccountUsesPortfolioBase(t *testing.T) {
 		t.Fatalf("after the save: base %q, want EUR", p.BaseCurrency)
 	}
 	check("after the save", p)
+}
+
+// One portfolio holding the same symbol in two currencies (reachable by a
+// deletion merge that keeps them apart) is two rows. A sale is addressed by
+// stock id: it reduces that row only and books its proceeds in that row's
+// currency. An edit is addressed by id too, but any edit in the same list
+// meets the other row as a duplicate, so it is the same 400 as a merge unless
+// the request names the currency.
+func TestTwoCurrencyRowsOfOneSymbolAreAddressedById(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	db := e.app.Deps.DB
+	userID, token := e.user(uniqueEmail("two-currency-rows"))
+	seed := e.createStock(t, token, stockBody("AAA", 5, 10, "2024-05-06"))
+	listID := uuid.MustParse(*seed.PortfolioListID)
+	sek := uuid.New()
+	if _, err := db.Exec(ctx, `UPDATE stocks SET currency = 'DKK' WHERE id = $1`, seed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id, currency)
+		VALUES ($1, $2, 'AAA', 8, 20, '2024-05-07', now(), $3, 'SEK')`, sek, userID, listID); err != nil {
+		t.Fatal(err)
+	}
+	account, err := portfolios.FindOrCreateManualAccount(ctx, db, userID, listID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r := e.app.Do("POST", "/v1/stocks/id/"+sek.String()+"/sell", token, sellBody(3, 30, "2026-04-10")); r.Status != 200 {
+		t.Fatalf("sell: %d %s", r.Status, r.Body)
+	}
+	rows := e.storedRows(t, userID, "AAA")
+	if len(rows) != 2 || !strings.Contains(strings.Join(rows, " "), "|5|10|DKK|") || !strings.Contains(strings.Join(rows, " "), "|5|20|SEK|") {
+		t.Fatalf("rows after the SEK sale: %v", rows)
+	}
+	if c := e.float(t, `SELECT balance FROM cash_balances WHERE account_id = $1 AND currency = 'SEK'`, account.ID); c != 90 {
+		t.Fatalf("SEK row = %v, want 90", c)
+	}
+	if n := e.count(t, `SELECT count(*) FROM cash_balances WHERE account_id = $1 AND currency = 'DKK'`, account.ID); n != 0 {
+		t.Fatalf("DKK cash row written by a SEK sale")
+	}
+
+	before := e.storedRows(t, userID, "AAA")
+	body := stockBody("AAA", 5, 10, "2024-05-06")
+	body["portfolioListId"] = listID.String()
+	if r := e.app.Do("PUT", "/v1/stocks/id/"+seed.ID, token, body); r.Status != 400 {
+		t.Fatalf("edit without a currency: %d %s", r.Status, r.Body)
+	}
+	if after := e.storedRows(t, userID, "AAA"); !slices.Equal(before, after) {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
 }

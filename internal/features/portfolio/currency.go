@@ -21,3 +21,17 @@ func HoldingCurrency(stockCurrency *string, quoteCurrency, base string) (currenc
 	}
 	return base, false
 }
+
+// MergeCurrency is the currency of one row made from two: the first that is
+// set, held before incoming. ok is false for two different stored codes,
+// since their costs cannot be averaged; that includes GBP and GBp, whose
+// costs are in different units. Every merge of two holding rows uses it.
+func MergeCurrency(held, incoming *string) (merged *string, ok bool) {
+	if held == nil {
+		return incoming, true
+	}
+	if incoming != nil && *incoming != *held {
+		return nil, false
+	}
+	return held, true
+}

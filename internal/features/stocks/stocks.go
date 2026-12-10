@@ -132,13 +132,11 @@ func validateCurrency(c jsonx.OptionalString) error {
 // costs cannot be averaged; that includes GBP and GBp, whose costs are in
 // different units.
 func mergedCurrency(held, incoming *string) (*string, error) {
-	if held == nil {
-		return incoming, nil
-	}
-	if incoming != nil && *incoming != *held {
+	merged, ok := portfolio.MergeCurrency(held, incoming)
+	if !ok {
 		return nil, errInvalidCurrency()
 	}
-	return held, nil
+	return merged, nil
 }
 
 // validateSymbol is StockServiceImpl.validateSymbol.
@@ -636,13 +634,20 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 	}
 	if len(dups) > 0 {
 		d := dups[0]
-		// A currency the request sends (null included) is the user's
-		// correction; otherwise the two rows must agree. Checked before any
-		// write.
-		if p.Currency.Set {
+		// A currency the request sends is the user's correction, so it wins
+		// over two different stored ones; an explicit null is not a currency
+		// and cannot choose between them. Otherwise the two rows must agree.
+		// Checked before any write.
+		merged, err := mergedCurrency(d.Currency, stock.Currency)
+		switch {
+		case p.Currency.Set && p.Currency.Value != nil:
 			d.Currency = p.Currency.Value
-		} else if d.Currency, err = mergedCurrency(d.Currency, stock.Currency); err != nil {
+		case err != nil:
 			return nil, err
+		case p.Currency.Set:
+			d.Currency = nil
+		default:
+			d.Currency = merged
 		}
 		mergedShares := d.Shares + p.Shares
 		mergedCost := d.Shares*d.BuyPrice + p.Shares*p.BuyPrice

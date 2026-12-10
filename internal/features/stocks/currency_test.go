@@ -298,3 +298,42 @@ func TestUpdateMergeSentCurrencyWins(t *testing.T) {
 		t.Fatalf("stored %v", got)
 	}
 }
+
+// An explicit null is the user's correction of the currency, but it cannot
+// pick between two different stored ones: the same 400 as sending none, and
+// nothing is written.
+func TestUpdateMergeExplicitNullRejectsTwoCurrencies(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	_, movedID, destList := e.mergePair(t, user, token, "AAA", "DKK", "SEK")
+	before := e.storedRows(t, user, "AAA")
+	omitted := stockBody("AAA", 3, 50, "2025-01-03")
+	omitted["portfolioListId"] = destList
+	want := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, omitted)
+
+	body := stockBody("AAA", 3, 50, "2025-01-03")
+	body["portfolioListId"], body["currency"] = destList, nil
+	r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body)
+	if r.Status != 400 || want.Status != 400 || reason(t, r) != reason(t, want) {
+		t.Fatalf("null %d %s, omitted %d %s", r.Status, r.Body, want.Status, want.Body)
+	}
+	if after := e.storedRows(t, user, "AAA"); len(before) != 2 || !slices.Equal(before, after) {
+		t.Fatalf("rows changed\nbefore %v\n after %v", before, after)
+	}
+}
+
+// Equal currencies, or one NULL, still merge under an explicit null, which
+// clears the merged row's currency.
+func TestUpdateMergeExplicitNullClearsWhenRowsAgree(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	_, movedID, destList := e.mergePair(t, user, token, "AAA", "DKK", "DKK")
+	body := stockBody("AAA", 3, 50, "2025-01-03")
+	body["portfolioListId"], body["currency"] = destList, nil
+	if r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body); r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	if got := e.storedRows(t, user, "AAA"); len(got) != 1 || !strings.Contains(got[0], "|4|40|NULL|") {
+		t.Fatalf("stored %v", got)
+	}
+}

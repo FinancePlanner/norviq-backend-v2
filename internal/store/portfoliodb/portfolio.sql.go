@@ -998,7 +998,7 @@ func (q *Queries) StocksForUserLists(ctx context.Context, arg StocksForUserLists
 
 const updateMergedStock = `-- name: UpdateMergedStock :exec
 UPDATE stocks
-SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7
+SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7, currency = $8
 WHERE id = $1
 `
 
@@ -1010,6 +1010,7 @@ type UpdateMergedStockParams struct {
 	Notes     *string
 	Category  AssetCategory
 	UpdatedAt *time.Time
+	Currency  *string
 }
 
 func (q *Queries) UpdateMergedStock(ctx context.Context, arg UpdateMergedStockParams) error {
@@ -1021,6 +1022,7 @@ func (q *Queries) UpdateMergedStock(ctx context.Context, arg UpdateMergedStockPa
 		arg.Notes,
 		arg.Category,
 		arg.UpdatedAt,
+		arg.Currency,
 	)
 	return err
 }

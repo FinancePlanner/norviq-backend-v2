@@ -852,8 +852,18 @@ func deleteListTx(c *echo.Context, tx pgx.Tx, userID, listID uuid.UUID) error {
 			return err
 		}
 		now := portfolios.Now()
-		if len(dups) > 0 {
-			dup := dups[0]
+		// Only a row of the same currency (or either unset) takes the
+		// holding in; two currencies have no common cost to average, so
+		// they stay two rows.
+		var dup *portfoliodb.Stock
+		var mergedCurrency *string
+		for i := range dups {
+			if c, ok := MergeCurrency(dups[i].Currency, st.Currency); ok {
+				dup, mergedCurrency = &dups[i], c
+				break
+			}
+		}
+		if dup != nil {
 			mergedShares := dup.Shares + st.Shares
 			mergedCost := float64(dup.Shares*dup.BuyPrice) + float64(st.Shares*st.BuyPrice)
 			buyPrice := 0.0
@@ -870,7 +880,7 @@ func deleteListTx(c *echo.Context, tx pgx.Tx, userID, listID uuid.UUID) error {
 			}
 			if err := q.UpdateMergedStock(ctx, portfoliodb.UpdateMergedStockParams{
 				ID: dup.ID, Shares: mergedShares, BuyPrice: buyPrice, BuyDate: buyDate,
-				Notes: notes, Category: st.Category, UpdatedAt: &now,
+				Notes: notes, Category: st.Category, UpdatedAt: &now, Currency: mergedCurrency,
 			}); err != nil {
 				return err
 			}

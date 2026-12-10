@@ -62,7 +62,7 @@ LIMIT 1;
 
 -- name: UpdateMergedStock :exec
 UPDATE stocks
-SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7
+SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7, currency = $8
 WHERE id = $1;
 
 -- name: DeleteStock :exec

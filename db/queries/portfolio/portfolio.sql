@@ -58,7 +58,7 @@ WHERE portfolio_id = $1 AND broker <> sqlc.arg(pilot_broker)::text;
 -- name: DuplicateStockInList :many
 SELECT * FROM stocks
 WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 AND id <> sqlc.arg(exclude_id)::uuid
-LIMIT 1;
+ORDER BY created_at, id;
 
 -- name: UpdateMergedStock :exec
 UPDATE stocks

@@ -99,3 +99,27 @@ func TestSummaryGroupsTwoCurrencyRowsBySymbol(t *testing.T) {
 		t.Fatalf("%s", r.Body)
 	}
 }
+
+// The default list already holds the symbol in two currencies: the deleted
+// portfolio's row merges into the one of its own currency, whichever the
+// database would return first, and no third row appears.
+func TestDeletePortfolioMergesIntoTheMatchingCurrencyRow(t *testing.T) {
+	s := func(v string) *string { return &v }
+	for _, moved := range []string{"USD", "EUR"} {
+		t.Run(moved, func(t *testing.T) {
+			h := newHarness(t)
+			user := h.CreateUser("match@example.com")
+			tok := h.Token(user)
+			main := h.list(user, "Main", true)
+			side := h.list(user, "Side", false)
+			h.ccyStock(user, main, 100, s("USD"))
+			h.ccyStock(user, main, 300, s("EUR"))
+			h.ccyStock(user, side, 200, s(moved))
+			ok(t, h.Do(http.MethodDelete, "/v1/portfolio/lists/"+side.String(), tok, nil), 204)
+			want := map[string]string{"USD": "AAA:10@300:EUR,AAA:20@150:USD", "EUR": "AAA:10@100:USD,AAA:20@250:EUR"}[moved]
+			if got := strings.Join(h.mainRows(main), ","); got != want {
+				t.Fatalf("rows %s, want %s", got, want)
+			}
+		})
+	}
+}

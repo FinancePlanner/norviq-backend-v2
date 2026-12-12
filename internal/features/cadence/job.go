@@ -32,6 +32,8 @@ const (
 type ZonesJobSettings struct {
 	Enabled         string `env:"CADENCE_ENABLED"`
 	IntervalSeconds string `env:"CADENCE_ZONES_INTERVAL_SECONDS"`
+	// UserAllowlist limits the routes to these user IDs; see parseAllowlist.
+	UserAllowlist string `env:"CADENCE_USER_ALLOWLIST"`
 }
 
 // ZonesJob computes the contribution zone of every held, watched, autobuy and

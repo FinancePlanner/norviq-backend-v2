@@ -152,6 +152,33 @@ func TestCadenceRoutesAbsentWhenFlagOff(t *testing.T) {
 	}
 }
 
+func TestCadenceRoutesHiddenOutsideAllowlist(t *testing.T) {
+	listed := uuid.New()
+	t.Setenv("CADENCE_USER_ALLOWLIST", listed.String())
+	app := routesApp(t, true)
+	created := app.CreateUser(uuid.NewString() + "@example.com")
+	mustExec(t, app, `UPDATE users SET id = $1 WHERE id = $2`, listed, created)
+	outsider := app.CreateUser(uuid.NewString() + "@example.com")
+	scoped := auth.PATPrefix + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, app, `INSERT INTO personal_access_tokens (id, user_id, name, token_hash, scopes, expires_at, created_at)
+		VALUES ($1, $2, 'test', $3, $4, now() + interval '1 day', now())`,
+		uuid.New(), outsider, auth.SHA256Hex(scoped), []string{"watchlist:read"})
+
+	for name, token := range map[string]string{"session": app.Token(outsider), "scoped token": scoped} {
+		for _, path := range []string{"/v1/cadence/status", "/v1/cadence/zones", "/v1/cadence/zones/AAPL", "/v1/cadence/plan"} {
+			if r := app.Do("GET", path, token, nil); r.Status != http.StatusNotFound {
+				t.Errorf("%s with the outsider's %s: status %d, want 404", path, name, r.Status)
+			}
+		}
+	}
+	if r := app.Do("GET", "/v1/cadence/status", app.Token(listed), nil); r.Status != http.StatusOK {
+		t.Errorf("listed user: status %d, want 200: %s", r.Status, r.Body)
+	}
+	if r := app.Do("GET", "/v1/cadence/status", "", nil); r.Status != http.StatusUnauthorized {
+		t.Errorf("anonymous: status %d, want 401", r.Status)
+	}
+}
+
 func TestCadenceStatus(t *testing.T) {
 	app := routesApp(t, true)
 	tok := app.Token(app.CreateUser(uuid.NewString() + "@example.com"))

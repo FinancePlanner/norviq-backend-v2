@@ -239,7 +239,11 @@ func (a *NewsArchive) News(ctx context.Context, rawSymbol string, rawLimit *int)
 	return fresh, nil
 }
 
-// GeneralNews is generalNews(limit:): FMP first, then the news chain.
+// GeneralNews is generalNews(limit:): the news chain (Finnhub and the feeds
+// service) first, FMP only when the chain fails or brings nothing, then the
+// stale archive. Vapor asked FMP first; the news job calls this every 15
+// minutes in both environments, which alone spent about 190 of the shared
+// FMP key's 250 daily calls (norviq-backend-v2#62).
 func (a *NewsArchive) GeneralNews(ctx context.Context, rawLimit *int) ([]StockNews, error) {
 	const symbol = "GENERAL"
 	limit := a.resolveLimit(rawLimit)
@@ -251,25 +255,29 @@ func (a *NewsArchive) GeneralNews(ctx context.Context, rawLimit *int) ([]StockNe
 		return stockNewsList(archived), nil
 	}
 	fetchedAt := a.now()
-	if a.FMP != nil {
-		if out, err := a.generalFromFMP(ctx, symbol, limit, fetchedAt); err == nil {
+	var providerErr error
+	if a.Provider != nil {
+		out, stored, err := a.generalFromProvider(ctx, symbol, limit, fetchedAt)
+		if err == nil && stored > 0 {
 			return out, nil
-		} else {
-			a.Logger.Error("market.generalNews FMP failed", "error", err)
+		}
+		if err != nil {
+			providerErr = err
+			a.Logger.Warn("market.generalNews provider failed", "error", err)
 		}
 	}
-	if a.Provider == nil {
-		return stockNewsList(archived), nil
-	}
-	out, err := a.generalFromProvider(ctx, symbol, limit, fetchedAt)
-	if err != nil {
-		if len(archived) > 0 {
-			a.Logger.Warn("market.generalNews legacy stale fallback", "error", err)
-			return stockNewsList(archived), nil
+	if a.FMP != nil {
+		out, err := a.generalFromFMP(ctx, symbol, limit, fetchedAt)
+		if err == nil {
+			return out, nil
 		}
-		return nil, mapProviderError(err)
+		a.Logger.Error("market.generalNews FMP failed", "error", err)
 	}
-	return out, nil
+	// As before: only a failed chain with nothing archived is an error.
+	if providerErr != nil && len(archived) == 0 {
+		return nil, mapProviderError(providerErr)
+	}
+	return stockNewsList(archived), nil
 }
 
 func (a *NewsArchive) generalFromFMP(ctx context.Context, symbol string, limit int, fetchedAt time.Time) ([]StockNews, error) {
@@ -297,28 +305,31 @@ func (a *NewsArchive) generalFromFMP(ctx context.Context, symbol string, limit i
 	return stockNewsList(rows), nil
 }
 
-func (a *NewsArchive) generalFromProvider(ctx context.Context, symbol string, limit int, fetchedAt time.Time) ([]StockNews, error) {
+// generalFromProvider stores the chain's general stories; stored is how many
+// it upserted, so a chain that answers with nothing usable falls through.
+func (a *NewsArchive) generalFromProvider(ctx context.Context, symbol string, limit int, fetchedAt time.Time) (out []StockNews, stored int, err error) {
 	articles, err := a.Provider.FetchGeneral(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, raw := range articles {
 		n, err := normalizeArchive(raw, symbol, a.Provider.Name())
 		if err != nil {
-			return nil, err
+			return nil, stored, err
 		}
 		if n == nil {
 			continue
 		}
 		if err := a.upsert(ctx, *n, fetchedAt); err != nil {
-			return nil, err
+			return nil, stored, err
 		}
+		stored++
 	}
 	rows, err := a.archivedRows(ctx, symbol, limit)
 	if err != nil {
-		return nil, err
+		return nil, stored, err
 	}
-	return stockNewsList(rows), nil
+	return stockNewsList(rows), stored, nil
 }
 
 // ArchivedNews is archivedNews(symbol:limit:): the archive only.

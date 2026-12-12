@@ -36,7 +36,7 @@ SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = 
 -- name: DuplicateStockInList :many
 SELECT * FROM stocks
 WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 AND id <> sqlc.arg(excluded_id)
-LIMIT 1;
+ORDER BY created_at, id;
 
 -- name: CountUserStocks :one
 SELECT count(*) FROM stocks WHERE user_id = $1;

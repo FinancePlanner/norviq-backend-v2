@@ -633,7 +633,20 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 		return nil, err
 	}
 	if len(dups) > 0 {
+		// The row to merge into is the first whose currency fits the one the
+		// update carries (the sent code, else the holding's own); with none,
+		// the first, so the rules below give their usual outcome.
+		carried := stock.Currency
+		if p.Currency.Set && p.Currency.Value != nil {
+			carried = p.Currency.Value
+		}
 		d := dups[0]
+		for i := range dups {
+			if _, ok := portfolio.MergeCurrency(dups[i].Currency, carried); ok {
+				d = dups[i]
+				break
+			}
+		}
 		// A currency the request sends is the user's correction, so it wins
 		// over two different stored ones; an explicit null is not a currency
 		// and cannot choose between them. Otherwise the two rows must agree.

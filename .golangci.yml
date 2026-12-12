@@ -3,9 +3,11 @@ linters:
   default: none
   enable:
     - bodyclose
+    - depguard
     - dogsled
     - errcheck
     - errorlint
+    - forbidigo
     - gocheckcompilerdirectives
     - gocritic
     - goprintffuncname
@@ -28,6 +30,21 @@ linters:
     # reporting anything (same reason as norviq-web). Re-enable once a
     # staticcheck release supports 1.27.
   settings:
+    # The runtime sizes GOMAXPROCS from the container's CPU limit and keeps it
+    # current. depguard and forbidigo stop code from switching that off.
+    depguard:
+      rules:
+        runtime-owns-gomaxprocs:
+          list-mode: lax
+          deny:
+            - pkg: go.uber.org/automaxprocs
+              desc: the runtime reads the container CPU limit itself since Go 1.25; this turns its updates off
+    forbidigo:
+      forbid:
+        # forbidigo sees the function, not its arguments, so the one call that
+        # only reads the value, GOMAXPROCS(0), carries a nolint.
+        - pattern: ^runtime\.GOMAXPROCS$
+          msg: setting GOMAXPROCS turns off the runtime's container-aware updates
     errorlint:
       asserts: false
     gocritic:

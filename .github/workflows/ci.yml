@@ -138,6 +138,18 @@ jobs:
             exit 1
           fi
 
+  # Findings are printed, not enforced; see the nilaway target.
+  nilaway:
+    name: NilAway (report only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: make nilaway
+
   # palette.go (the PDF and PNG export colours) must match the DS 2.0 tokens
   # the web and iOS generate from: norviq-web-v2/design/tokens.json on main.
   design-drift:

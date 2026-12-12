@@ -49,11 +49,27 @@ existing responses return. Everything else keeps its value:
   that currency, through the legacy Finnhub conversion while the flag is off. On a `USD`-base
   portfolio, the sale of a holding in `EUR` (or any other currency) used to count 1:1 and now
   converts, and the first request per currency pair makes one Finnhub `/forex/rates` call. A
-  sale in `GBX` finds no legacy rate, so it falls back 1:1 and logs a warning on each request
-  (the failure is not cached, so each request makes the failing call again). A sale in `GBp`
-  is read as `GBP` and converts the pence amount at the pound's rate. A hand-logged trade with
-  no currency stores its manual account's currency, now the portfolio's base, and feeds
-  `realizedPnl` the same way.
+  row labelled with a minor unit (`GBp`, `GBX`, `ZAc`, `ILA`) counts at its major currency
+  (`GBP`, `GBP`, `ZAR`, `ILS`) times 0.01, through the major currency's rate, the same scaling
+  the flag-on path applies (`af9b847`; tests `TestRealizedLegacyNormalisesMinorUnits` and
+  `TestRealizedPnlFlagOffNormalisesPenceSale`). Before, `GBp` was read as `GBP` and counted
+  the pence amount as pounds, and `GBX` found no legacy rate and fell back 1:1. Every other
+  code is unchanged, including the legacy fallback for a code with no rate: it counts 1:1 and
+  logs a warning on each request (the failure is not cached, so each request makes the failing
+  call again). A hand-logged trade with no currency stores its manual account's currency, now
+  the portfolio's base, and feeds `realizedPnl` the same way.
+- Currency merges never average two currencies (owner decision G3; rule
+  `portfolio.MergeCurrency`, `f3ebbc9`). Two stored codes are the same only when they are
+  equal, so `GBP` and `GBp` are different:
+  - Deleting a portfolio no longer averages a holding into a same-symbol holding of a
+    different currency in the default portfolio. It moves as its own row, and merges into a
+    matching-currency row when one exists (`efaa251`; test
+    `TestDeletePortfolioMergesIntoTheMatchingCurrencyRow`).
+  - An update that would merge two holdings of different stored currencies, with `currency`
+    omitted or `null`, returns 400 "Invalid currency code." and writes nothing. A `currency`
+    code that is sent still wins. When the target list holds several same-symbol rows, the
+    update merges into the oldest whose currency fits (`b4c8bbb`; test
+    `TestUpdateMergePicksTheMatchingCurrencyRow`).
 - Manual accounts take their portfolio's base currency (owner decision (a): manual ledger cash
   is in the portfolio's base currency, whatever the stored `USD` label said). Migration
   `00013` relabels existing accounts. A new manual account is opened in the portfolio's base
@@ -103,8 +119,9 @@ Plan B, with the flag off (migration `00012` runs on deploy: `users.display_curr
 - Manual holdings: `POST /v1/stocks` and the stock update accept an optional `currency`
   (an unknown code is a 400; omitted on update keeps it, null clears it), and stock
   responses carry `currency`, the stored code (null when unset). A stock update that merges
-  two holdings of the same symbol and sends no `currency` keeps the first stored currency,
-  the target's first; when the two differ it is a new 400 and nothing is written.
+  two holdings of the same symbol and sends no `currency` keeps the stored currency, the
+  target's before the moved holding's; when the two differ it is a 400 and nothing is written
+  (the merge rules are in the list above).
 - `GET /v1/net-worth` answers 404 while the flag is off (401 when unauthenticated, checked
   first). With the flag on, an unknown `range` is a 400; absent or blank is `1y`.
 
@@ -431,7 +448,8 @@ read-only checks above are recorded.
 
 ## Plan B flip blockers
 
-Resolve these before the production flip.
+Resolve these before the production flip. Owner decisions G1 (share pages) and G3 (currency
+merges) are done: see "At the flip" and the flag-off list above.
 
 1. Resolved by this release: cash in a currency other than its portfolio's base was counted
    1:1. Cash now converts per currency with the flag on, in net worth and its `cash`
@@ -445,32 +463,23 @@ Resolve these before the production flip.
    - (b) Broker rows with the code `BASE` are ignored whenever the account has per-currency
      rows. The IBKR gateway no longer stores them.
 
-   This is resolved only for the readers named above. The all-portfolios share page and
-   portfolio compare (items 2 and 3) still add cash unconverted, and the single-portfolio
-   share page leaves an unrated cash currency out silently. Snapshots taken with the flag on before this
+   This is resolved only for the readers named above. Portfolio compare (item 2) still adds
+   cash unconverted. Snapshots taken with the flag on before this
    release was deployed hold the old cash amounts (`fx_converted = true`) and a rollback does
    not rewrite them: if staging was flipped earlier, delete its snapshots with
    `portfolio_value_snapshots.fx_converted = true` after this release is deployed.
-2. Share pages (owner decision G1, open: convert or hide).
-   - The all-portfolios public share page adds the raw all-portfolios cash total with the flag
-     on, with no conversion, so it disagrees with the owner's own summary
-     (`internal/features/sharing/feature.go`, the all-portfolios summary and performance it
-     renders).
-   - The single-portfolio share page converts its cash, but a cash currency with no rate drops
-     out of its total without being listed, because the share response has no `fxMissing`.
-     A silent omission breaks the never-silent rule, so it stays a blocker.
-
-   Convert them, or decide to hide them.
-3. Portfolio compare (`GET /v1/portfolios/compare`) returns raw holdings and raw cash,
+2. Portfolio compare (`GET /v1/portfolios/compare`) returns raw holdings and raw cash,
    unconverted, with the flag on or off. With the flag on it shows mixed-currency cash as one
    number.
-4. Owner decisions still open and not yet run: G3, the deletion merge (deleting a portfolio
-   merges duplicate holdings into the default portfolio and ignores currency) and the
-   explicit-null blend (an explicit `currency: null` on an update that merges two holdings of
-   different currencies averages them). The tasks behind G1 and G3 have not been run.
-5. Owner decisions R-a and R-c (below), with the counts from checks (8) and (9) recorded
+3. Logged trades with a blank currency (an import, or the assistant's trade logging). The
+   cash books in the portfolio's base currency, while the holding the trade creates has no
+   stored currency and is valued in its quote currency. A holding quoted in another currency
+   then has its sale book in one currency and its value count in another. Owner decision
+   pending: give the holding the instrument's currency (but an unknown CSV symbol gets a
+   hard-coded `USD` instrument, so that would label it `USD`), or reject a blank currency.
+4. Owner decisions R-a and R-c (below), with the counts from checks (8) and (9) recorded
    (decision G2 is the owner's sign-off on both at the flip).
-6. A blank cash-position currency. A manual cash position may be saved with a blank currency,
+5. A blank cash-position currency. A manual cash position may be saved with a blank currency,
    which is keyed `""`: it finds no rate, so it is never counted 1:1, but `""` then appears
    in `fxMissing` (net worth, the summaries, the snapshot's `fx_missing`, insights), a
    confusing notice. Reject a blank cash-position currency on write, or key it as the list's
@@ -478,11 +487,21 @@ Resolve these before the production flip.
 
 ### Before the flip: follow-up work
 
-Not blockers. These are known limits. Most leave something out or unlabelled, but three can
+Not blockers. These are known limits. Most leave something out or unlabelled, but some can
 show a figure that mixes currencies: a lone IBKR `BASE` row (keyed by the configured default
 currency, not the account's real base), the scenario capture 1:1 fallback (it carries a
-`stale_fx` warning), and the `financialHealth` cash-coverage ratio (display-currency cash
-over spending in the expense domain's own currency):
+`stale_fx` warning), the `financialHealth` cash-coverage ratio (display-currency cash over
+spending in the expense domain's own currency), and two same-symbol rows of different
+currencies in one list (first item below):
+
+- Two same-symbol rows of different currencies in one list, which a portfolio deletion can now
+  leave (G3), are not separated everywhere. Valuation (`valueWith`) and the daily snapshot
+  group rows by symbol, so the pair is valued under one row's currency label. That is no
+  worse than the old averaging. `applyBuy` and `findStockBySymbol` take the first same-symbol
+  row, and realized P&L is keyed by symbol.
+- A holding with no stored currency and no cached quote, but with stored closes, is valued in
+  the closes' currency (flag on), while its sale books in the portfolio's base currency (the
+  fallback of the sale-currency rule above).
 
 - A cash-only list whose only cash has no rate writes no snapshot row that day. That leaves a
   gap in history, never a wrong value.
@@ -545,6 +564,12 @@ over spending in the expense domain's own currency):
 
 ## At the flip
 
+- Share pages (owner decision G1, `fb290c4`; route `GET /v1/public/portfolio-shares/:slug`).
+  The all-portfolios share page answers 404, as an unknown slug does, because one page across
+  portfolios has no single currency to weigh in. A single-portfolio share page lists in
+  `fxMissing` the currencies left out of its weights for want of a rate; the field is absent
+  with the flag off, when both kinds are served as before. Tests
+  `TestShareAllPortfoliosHiddenWhenFlagOn` and `TestShareSingleListsFxMissing`.
 - Realized P&L moves from the Finnhub conversion to ECB rates. A sale with no rate is left
   out of the total and its currency appears in `fxMissing`. Expect realized totals to shift
   slightly.

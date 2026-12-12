@@ -1273,10 +1273,12 @@ paths:
       summary: Update a stock holding
       description: >-
         An update that moves or renames a holding onto a symbol the target
-        portfolio already holds merges the two into one. When `currency` is omitted
-        the merged holding keeps the first stored currency, the target's before
-        the moved holding's, and two different stored currencies are a 400 with
-        nothing changed. When `currency` is null the merged holding's currency is
+        portfolio already holds merges the two into one. When the target holds
+        several rows of the symbol, the holding merges into the oldest whose
+        currency fits (equal, or either unset). When `currency` is omitted
+        the merged holding keeps the stored currency, the target's before
+        the moved holding's, and two different stored currencies (no row fits)
+        are a 400 with nothing changed. When `currency` is null the merged holding's currency is
         cleared if the two holdings agree (or one has none), and two different
         stored currencies are the same 400. A `currency` code that is sent is
         stored on the merged holding.

@@ -42,8 +42,9 @@ type RealizedPnl struct {
 //
 // With conversion on, rates are the day's: a currency without one leaves its
 // rows out and is reported in FxMissing, never counted 1:1. With it off, the
-// legacy FxSource path runs unchanged (R28): a missing rate falls back to 1:1,
-// logged, rather than failing the summary.
+// legacy FxSource path runs (R28): a missing rate falls back to 1:1, logged,
+// rather than failing the summary. A minor-unit row is first scaled into its
+// major currency, as the flag-on path does.
 func (r ResolvedFilter) realizedPnl(ctx context.Context, db portfoliodb.DBTX, rates fx.Rates, legacy FxSource, day time.Time, logger *slog.Logger) (RealizedPnl, error) {
 	out := RealizedPnl{BySymbol: map[string]float64{}}
 	q := portfoliodb.New(db)
@@ -89,8 +90,10 @@ func (r ResolvedFilter) realizedPnl(ctx context.Context, db portfoliodb.DBTX, ra
 	return out, nil
 }
 
-// realizedLegacy is the flag-off conversion, as it always was: Finnhub FX via
-// the market data service, 1:1 (logged) when unavailable.
+// realizedLegacy is the flag-off conversion: Finnhub FX via the market data
+// service, 1:1 (logged) when unavailable. A minor-unit row (GBp, GBX, ZAc,
+// ILA) is scaled to its major currency first and takes that currency's rate;
+// every other code takes the legacy path unchanged.
 func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, rows []portfoliodb.RealizedPnlBySymbolRow, src FxSource, logger *slog.Logger) RealizedPnl {
 	base := strings.ToUpper(strings.TrimSpace(r.BaseCurrency))
 	rates := map[string]float64{base: 1}

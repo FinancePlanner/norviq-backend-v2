@@ -77,9 +77,10 @@ existing responses return. Everything else keeps its value:
     `TestDeletePortfolioMergesIntoTheMatchingCurrencyRow`).
   - An update that moves or renames a holding onto a symbol the target list already holds
     merges into the oldest row (by creation) whose currency fits the one the update carries:
-    the sent code, else the holding's own (an explicit `null` carries none). When no row fits
-    and `currency` is omitted or `null`, two different stored codes are a 400 "Invalid
-    currency code." and nothing is written. A `currency` code that is sent still wins and
+    the sent code, else the holding's own. With `null`, the row is chosen by the holding's own
+    code, and the merged row's code clears when the two agree. When no row fits and `currency`
+    is omitted or `null`, two different stored codes are a 400 "Invalid currency code." and
+    nothing is written. A `currency` code that is sent still wins and
     relabels the merged row (`b4c8bbb`; tests `TestUpdateMergePicksTheMatchingCurrencyRow`,
     `TestUpdateMergeSentCurrencyWins`).
   - An in-place edit (same list, same symbol) of one row of a two-currency pair edits that row
@@ -88,16 +89,19 @@ existing responses return. Everything else keeps its value:
     id. Before, such an edit was a 400 without `currency`, and with the row's own code sent it
     averaged both rows into the other one, which kept the other row's id. When another row
     does fit, the edit merges into it as before (test
-    `TestInPlaceEditOfAPairRowEditsOnlyThatRow`).
+    `TestInPlaceEditOfAPairRowEditsOnlyThatRow`). An explicit `null` carries no currency and
+    fits every row, so on a two-currency pair it is the 400 of the merge rules (test
+    `TestPairCurrencyEdgeCases`).
   - Create (`POST /v1/stocks`, bulk create and the assistant's stock creation) keeps a
     two-currency pair apart. A symbol the list already holds merges the new lot only into rows
     that fit: the oldest by buy date that fits the sent currency (none sent: the oldest), then
     each other row that fits the running merged currency. Rows that do not fit are left as
     they are. A code that fits no row is a 400 "Invalid currency code." with nothing written,
     as before. Before, create averaged every same-symbol row of the list into one, whatever its
-    currency. One case that was a 400 now succeeds: with an older row with no currency and a
-    `DKK` row, a sent `SEK` merges into the row with none, which gains `SEK`, and the `DKK` row
-    stays (test `TestCreateKeepsATwoCurrencyPairApart`).
+    currency. One case that was a 400 now succeeds: with a row with no currency (older or
+    newer) and a `DKK` row, a sent `SEK` merges into the row with none, which takes the lot and
+    gains `SEK`, and the `DKK` row stays (tests `TestCreateKeepsATwoCurrencyPairApart`,
+    `TestPairCurrencyEdgeCases`).
 - Manual accounts take their portfolio's base currency (owner decision (a): manual ledger cash
   is in the portfolio's base currency, whatever the stored `USD` label said). Migration
   `00013` relabels existing accounts. A new manual account is opened in the portfolio's base

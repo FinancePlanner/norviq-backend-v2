@@ -1290,12 +1290,16 @@ paths:
         are a 400 with nothing changed. When `currency` is null the merged holding's currency is
         cleared if the two holdings agree (or one has none), and two different
         stored currencies are the same 400. A `currency` code that is sent is
-        stored on the merged holding. An edit that neither moves nor renames
+        stored on the merged holding. With `null`, the row is chosen by the
+        holding's own code, and the merged row's code clears when the two
+        agree. An edit that neither moves nor renames
         the holding (same portfolio, same symbol) merges only into a row of
         the symbol whose currency fits the one the edit carries (the sent
         code, none for null, else the holding's own); with no such row it
         edits this holding in place and returns it with its own id, leaving
-        a row of another currency untouched.
+        a row of another currency untouched. An explicit `null` carries no
+        currency and fits every row, so on a two-currency pair it is the 400
+        of the merge rules.
       security:
         - bearerAuth: []
       requestBody:

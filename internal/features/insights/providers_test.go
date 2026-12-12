@@ -63,7 +63,24 @@ func directFor(srv *httptest.Server, now time.Time) DirectProvider {
 		StocktwitsBaseURL: srv.URL + "/st", RedditAuthURL: srv.URL + "/reddit/token", RedditSearchBase: srv.URL + "/reddit",
 		RedditClientID: &id, RedditClientSecret: &secret, RedditUserAgent: "test",
 		HTTP: srv.Client(), Logger: slog.New(slog.DiscardHandler), Now: func() time.Time { return now },
+		StocktwitsEnabled: true,
 	}
+}
+
+// withNews gives d a Finnhub news client against a stub that answers every
+// company-news call with one article.
+func withNews(t *testing.T, d DirectProvider, now time.Time) DirectProvider {
+	t.Helper()
+	news := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/company-news" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"datetime":1790000000,"headline":"Tesla headline","source":"Wire","summary":"sum","url":"https://n.test/`+r.URL.Query().Get("symbol")+`"}]`)
+	}))
+	t.Cleanup(news.Close)
+	d.News = &FinnhubNews{BaseURL: news.URL, APIKey: "k", HTTP: news.Client(), Now: func() time.Time { return now }}
+	return d
 }
 
 // StockTwits and Reddit are decoded with their own key spellings. Vapor's
@@ -149,14 +166,19 @@ func TestFallbackSymbolPostsDispatch(t *testing.T) {
 		t.Fatalf("sp500 sources %+v hermes=%d", batches[0].Posts, hermesCalls)
 	}
 
-	// user tier: Hermes has posts, so Direct is not asked.
+	// user tier: Hermes serves x, and Direct is still asked for the sources
+	// Hermes does not serve (the old first-wins rule let Hermes's stale x
+	// posts starve Direct). Each source comes from one provider only.
 	before := hits()["/st/streams/symbol/TSLA.json"]
 	batches, err = fetchSymbolPosts(context.Background(), chain, log, []string{"TSLA"}, tierSources(TierUser), 7, 100, clock)
-	if err != nil || len(batches) != 1 || len(batches[0].Posts) != 1 || batches[0].Posts[0].Source != SourceX || hermesCalls != 1 {
+	if err != nil || len(batches) != 1 || len(batches[0].Posts) != 3 || hermesCalls != 1 {
 		t.Fatalf("user %+v %v hermes=%d", batches, err, hermesCalls)
 	}
-	if hits()["/st/streams/symbol/TSLA.json"] != before {
-		t.Fatal("direct asked although Hermes answered")
+	if got := []string{batches[0].Posts[0].Source, batches[0].Posts[1].Source, batches[0].Posts[2].Source}; strings.Join(got, ",") != "x,stocktwits,reddit" {
+		t.Fatalf("user sources %v", got)
+	}
+	if hits()["/st/streams/symbol/TSLA.json"] != before+1 {
+		t.Fatal("direct must be asked once for the sources Hermes does not serve")
 	}
 
 	// A Hermes that answers with nothing falls through to Direct.
@@ -242,5 +264,222 @@ func TestDeepAPIPollingAndCredits(t *testing.T) {
 	var ce *creditsExhaustedError
 	if !errors.As(err, &ce) || ce.err.Status != http.StatusBadGateway {
 		t.Fatalf("credits %v", err)
+	}
+}
+
+// srcStub is a provider with its own sources and canned symbol posts, so the
+// merge can be observed per (symbol, source).
+type srcStub struct {
+	DisabledProvider
+	label   string
+	sources []string
+	// have maps symbol -> source -> number of posts returned.
+	have  map[string]map[string]int
+	err   error
+	asked *[][]string
+}
+
+func (srcStub) Enabled() bool                { return true }
+func (p srcStub) Label() string              { return p.label }
+func (p srcStub) sentimentSources() []string { return p.sources }
+func (p srcStub) symbolPosts(_ context.Context, _ *slog.Logger, symbols, sources []string, _, _ int, _ func() time.Time) ([]symbolPostBatch, error) {
+	if p.asked != nil {
+		*p.asked = append(*p.asked, append([]string(nil), symbols...))
+	}
+	if p.err != nil {
+		return nil, p.err
+	}
+	out := []symbolPostBatch{}
+	for _, sym := range symbols {
+		b := symbolPostBatch{Symbol: sym}
+		// Deliberately also emit sources that were not asked for.
+		for _, src := range p.sources {
+			for i := 0; i < p.have[sym][src]; i++ {
+				b.Posts = append(b.Posts, ingestedPost{Symbol: sym, Source: src, DedupeKey: p.label + ":" + sym + ":" + src + ":" + string(rune('a'+i))})
+			}
+		}
+		out = append(out, b)
+	}
+	_ = sources
+	return out, nil
+}
+
+func mergeChain(ps ...Provider) FallbackProvider {
+	return FallbackProvider{Providers: ps, Logger: slog.New(slog.DiscardHandler), Cooldowns: NewCooldownRegistry(time.Hour)}
+}
+
+func keysOf(posts []ingestedPost) string {
+	out := make([]string, 0, len(posts))
+	for i := range posts {
+		p := &posts[i]
+		out = append(out, p.DedupeKey)
+	}
+	return strings.Join(out, ",")
+}
+
+// Stale Hermes x posts used to win the first-wins chain, so Direct was never
+// asked and Finnhub news was skipped for the user tier.
+func TestFallbackSymbolPostsMergesStaleHermesWithNews(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	srv, _ := stocktwitsRedditStub(t)
+	var hermesCalls int
+	id, text, label, at := "h1", "old", "positive", "2026-12-09T10:00:00Z"
+	hermes := xOnly{posts: []hermesTickerPost{{EventID: &id, Text: &text, Sentiment: &label, PostedAt: &at}}, calls: &hermesCalls}
+	direct := withNews(t, directFor(srv, now), now)
+	direct.StocktwitsEnabled = false
+	chain := mergeChain(hermes, direct)
+
+	batches, err := fetchSymbolPosts(context.Background(), chain, chain.Logger, []string{"TSLA"}, []string{SourceX, SourceNews}, 7, 100, func() time.Time { return now })
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("%+v %v", batches, err)
+	}
+	posts := batches[0].Posts
+	if len(posts) != 2 || posts[0].Source != SourceX || posts[1].Source != SourceNews || hermesCalls != 1 {
+		t.Fatalf("posts %+v hermes=%d", posts, hermesCalls)
+	}
+}
+
+func TestFallbackSymbolPostsTierWithoutXUnchanged(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	srv, _ := stocktwitsRedditStub(t)
+	var hermesCalls int
+	id, text := "h1", "old"
+	hermes := xOnly{posts: []hermesTickerPost{{EventID: &id, Text: &text}}, calls: &hermesCalls}
+	direct := directFor(srv, now)
+	chain := mergeChain(hermes, direct)
+
+	got, err := fetchSymbolPosts(context.Background(), chain, chain.Logger, []string{"TSLA"}, tierSources(TierSP500), 7, 100, func() time.Time { return now })
+	if err != nil || hermesCalls != 0 || len(got) != 1 {
+		t.Fatalf("%+v %v hermes=%d", got, err, hermesCalls)
+	}
+	want := direct.fetchSymbolPosts(context.Background(), []string{"TSLA"}, tierSources(TierSP500), 100)
+	if keysOf(got[0].Posts) != keysOf(want[0].Posts) || len(got[0].Posts) != 2 {
+		t.Fatalf("got %s want %s", keysOf(got[0].Posts), keysOf(want[0].Posts))
+	}
+}
+
+func TestFallbackSymbolPostsSkipsCoolingProvider(t *testing.T) {
+	var aAsked, bAsked [][]string
+	a := srcStub{label: "A", sources: []string{SourceNews}, have: map[string]map[string]int{"AAA": {SourceNews: 1}}, asked: &aAsked}
+	b := srcStub{label: "B", sources: []string{SourceNews}, have: map[string]map[string]int{"AAA": {SourceNews: 1}}, asked: &bAsked}
+	chain := mergeChain(a, b)
+	chain.Cooldowns.BeginCooldown("A")
+	clock := time.Now
+
+	got, err := chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA"}, []string{SourceNews}, 7, 100, clock)
+	if err != nil || len(aAsked) != 0 || len(bAsked) != 1 || keysOf(got[0].Posts) != "B:AAA:news:a" {
+		t.Fatalf("%+v %v a=%v b=%v", got, err, aAsked, bAsked)
+	}
+
+	chain.Cooldowns.BeginCooldown("B")
+	_, err = chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA"}, []string{SourceNews}, 7, 100, clock)
+	var he *httpx.Error
+	if !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable || he.Reason != "Every insights provider is in credit cooldown." {
+		t.Fatalf("all cooling %v", err)
+	}
+	empty := mergeChain()
+	if _, err := empty.symbolPosts(context.Background(), empty.Logger, []string{"AAA"}, []string{SourceNews}, 7, 100, clock); !errors.As(err, &he) || he.Reason != "No insights provider configured." {
+		t.Fatalf("no providers %v", err)
+	}
+}
+
+func TestFallbackSymbolPostsErrorKeepsOtherPosts(t *testing.T) {
+	clock := time.Now
+	have := map[string]map[string]int{"AAA": {SourceNews: 1}}
+	good := srcStub{label: "Good", sources: []string{SourceNews}, have: have}
+
+	for name, order := range map[string]func(bad Provider) []Provider{
+		"error first": func(bad Provider) []Provider { return []Provider{bad, good} },
+		"error last":  func(bad Provider) []Provider { return []Provider{good, bad} },
+	} {
+		bad := srcStub{label: "Bad", sources: []string{SourceNews, SourceReddit}, err: errors.New("boom")}
+		chain := mergeChain(order(bad)...)
+		got, err := chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA"}, []string{SourceNews, SourceReddit}, 7, 100, clock)
+		if err != nil || len(got) != 1 || keysOf(got[0].Posts) != "Good:AAA:news:a" {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
+	}
+
+	credits := srcStub{label: "Credits", sources: []string{SourceNews}, err: newCreditsExhausted("Credits", "empty")}
+	chain := mergeChain(credits, good)
+	if _, err := chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA"}, []string{SourceNews}, 7, 100, clock); err != nil {
+		t.Fatal(err)
+	}
+	if !chain.Cooldowns.IsCoolingDown("Credits") {
+		t.Fatal("credit exhaustion must start the cooldown")
+	}
+}
+
+func TestFallbackSymbolPostsPerSymbolGranularity(t *testing.T) {
+	var bAsked [][]string
+	a := srcStub{label: "A", sources: []string{SourceNews}, have: map[string]map[string]int{"AAA": {SourceNews: 1}}}
+	b := srcStub{label: "B", sources: []string{SourceNews}, have: map[string]map[string]int{"AAA": {SourceNews: 1}, "BBB": {SourceNews: 1}}, asked: &bAsked}
+	chain := mergeChain(a, b)
+
+	got, err := chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA", "BBB"}, []string{SourceNews}, 7, 100, time.Now)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if len(bAsked) != 1 || strings.Join(bAsked[0], ",") != "BBB" {
+		t.Fatalf("B asked %v", bAsked)
+	}
+	if got[0].Symbol != "AAA" || keysOf(got[0].Posts) != "A:AAA:news:a" || got[1].Symbol != "BBB" || keysOf(got[1].Posts) != "B:BBB:news:a" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestFallbackSymbolPostsNoOverrideOfServedSource(t *testing.T) {
+	a := srcStub{label: "A", sources: []string{SourceNews}, have: map[string]map[string]int{"AAA": {SourceNews: 2}}}
+	// B also serves reddit but is only asked for news here; its news must be
+	// dropped even though it answers with extra posts.
+	b := srcStub{label: "B", sources: []string{SourceNews, SourceReddit}, have: map[string]map[string]int{"AAA": {SourceNews: 3, SourceReddit: 1}}}
+	chain := mergeChain(a, b)
+
+	got, err := chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA"}, []string{SourceNews, SourceReddit}, 7, 100, time.Now)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if keysOf(got[0].Posts) != "A:AAA:news:a,A:AAA:news:b,B:AAA:reddit:a" {
+		t.Fatalf("%s", keysOf(got[0].Posts))
+	}
+}
+
+func TestDirectStocktwitsOffByDefault(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	srv, hits := stocktwitsRedditStub(t)
+	d := directFor(srv, now)
+	d.StocktwitsEnabled = false
+	if got := strings.Join(d.sentimentSources(), ","); got != "reddit" {
+		t.Fatalf("off sources %s", got)
+	}
+	if _, err := fetchSymbolPosts(context.Background(), d, d.Logger, []string{"TSLA"}, tierSources(TierTrending), 7, 100, func() time.Time { return now }); err != nil {
+		t.Fatal(err)
+	}
+	if n := hits()["/st/streams/symbol/TSLA.json"]; n != 0 {
+		t.Fatalf("stocktwits hit %d times while off", n)
+	}
+	if (DirectProvider{}).Enabled() {
+		t.Fatal("a Direct with nothing configured must be disabled")
+	}
+
+	d.StocktwitsEnabled = true
+	if got := strings.Join(d.sentimentSources(), ","); got != "stocktwits,reddit" {
+		t.Fatalf("on sources %s", got)
+	}
+	if _, err := fetchSymbolPosts(context.Background(), d, d.Logger, []string{"TSLA"}, tierSources(TierTrending), 7, 100, func() time.Time { return now }); err != nil {
+		t.Fatal(err)
+	}
+	if n := hits()["/st/streams/symbol/TSLA.json"]; n != 1 {
+		t.Fatalf("stocktwits hit %d times while on", n)
+	}
+}
+
+func TestFallbackSymbolPostsAllFailedReturnsRealError(t *testing.T) {
+	real := srcStub{label: "Real", sources: []string{SourceNews}, err: errors.New("hermes down")}
+	notImpl := srcStub{label: "NotImpl", sources: []string{SourceNews}, err: httpx.Abort(http.StatusNotImplemented, "nope")}
+	chain := mergeChain(real, notImpl)
+	_, err := chain.symbolPosts(context.Background(), chain.Logger, []string{"AAA"}, []string{SourceNews}, 7, 100, time.Now)
+	if err == nil || err.Error() != "hermes down" {
+		t.Fatalf("got %v", err)
 	}
 }

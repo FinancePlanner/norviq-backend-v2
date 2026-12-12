@@ -46,6 +46,7 @@ type Settings struct {
 	DeepAPIBaseURL     string
 	DeepAPIMaxCostUSD  string
 	DeepAPISocial      bool
+	StocktwitsDirect   bool // STOCKTWITS_DIRECT_INGEST_ENABLED
 	RedditClientID     *string
 	RedditClientSecret *string
 	RedditUserAgent    string
@@ -137,6 +138,12 @@ func LoadSettings() Settings {
 	}
 	// Bool(String): only the exact spellings "true" and "false".
 	s.DeepAPISocial = os.Getenv("DEEPAPI_SOCIAL_SCRAPING_ENABLED") == "true"
+	// Direct's StockTwits fetch is off unless the value parses true.
+	if v, ok := os.LookupEnv("STOCKTWITS_DIRECT_INGEST_ENABLED"); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			s.StocktwitsDirect = b
+		}
+	}
 	if v, ok := os.LookupEnv("FINNHUB_API_KEY"); ok {
 		s.FinnhubAPIKey = &v
 	}
@@ -207,6 +214,7 @@ func MakeProvider(d *server.Deps, s Settings, httpc *http.Client, cooldowns *Coo
 		HTTP:               httpc,
 		Logger:             d.Logger,
 		Now:                now,
+		StocktwitsEnabled:  s.StocktwitsDirect,
 	}
 	if s.FinnhubAPIKey != nil && *s.FinnhubAPIKey != "" {
 		direct.News = &FinnhubNews{BaseURL: "https://finnhub.io/api/v1", APIKey: *s.FinnhubAPIKey, HTTP: httpc, Now: now}

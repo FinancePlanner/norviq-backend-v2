@@ -37,6 +37,10 @@ type DirectProvider struct {
 	HTTP               *http.Client
 	Logger             *slog.Logger
 	Now                func() time.Time
+	// StocktwitsEnabled turns the StockTwits fetch on. Off by default:
+	// StockTwits answers every non-browser client with a Cloudflare 403
+	// challenge, so asking is a futile request per symbol.
+	StocktwitsEnabled bool
 }
 
 func (d DirectProvider) now() time.Time {
@@ -52,7 +56,10 @@ func (d DirectProvider) Enabled() bool { return len(d.supportedSources()) > 0 }
 func (DirectProvider) Label() string   { return "DirectAPIInsightsProvider" }
 
 func (d DirectProvider) supportedSources() []string {
-	sources := []string{SourceStocktwits}
+	sources := []string{}
+	if d.StocktwitsEnabled {
+		sources = append(sources, SourceStocktwits)
+	}
 	if d.News != nil {
 		sources = append(sources, SourceNews)
 	}

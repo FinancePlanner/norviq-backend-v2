@@ -52,24 +52,52 @@ existing responses return. Everything else keeps its value:
   row labelled with a minor unit (`GBp`, `GBX`, `ZAc`, `ILA`) counts at its major currency
   (`GBP`, `GBP`, `ZAR`, `ILS`) times 0.01, through the major currency's rate, the same scaling
   the flag-on path applies (`af9b847`; tests `TestRealizedLegacyNormalisesMinorUnits` and
-  `TestRealizedPnlFlagOffNormalisesPenceSale`). Before, `GBp` was read as `GBP` and counted
-  the pence amount as pounds, and `GBX` found no legacy rate and fell back 1:1. Every other
+  `TestRealizedPnlFlagOffNormalisesPenceSale`). A holding with no stored currency whose cached
+  quote is `GBp` books its sale as `GBp`, so its proceeds and realized P&L are read as pence
+  (× 0.01). If the prices were typed in pounds, both come out 100 times too small. Older sales
+  keep the label they were stored with (migration `00013` does not touch transactions); test
+  `TestRealizedPnlFlagOffNormalisesCachedQuotePenceSale`. Before, `GBp` was read as `GBP` and
+  counted the pence amount as pounds, and `GBX` found no legacy rate and fell back 1:1. Every other
   code is unchanged, including the legacy fallback for a code with no rate: it counts 1:1 and
   logs a warning on each request (the failure is not cached, so each request makes the failing
   call again). A hand-logged trade with no currency stores its manual account's currency, now
   the portfolio's base, and feeds `realizedPnl` the same way.
-- Currency merges never average two currencies (owner decision G3; rule
-  `portfolio.MergeCurrency`, `f3ebbc9`). Two stored codes are the same only when they are
-  equal, so `GBP` and `GBp` are different:
+- Currency merges never average two different stored currencies (owner decision G3; rule
+  `portfolio.MergeCurrency`, `f3ebbc9`; row choice `portfolio.FirstFit`). Two rows fit when
+  their stored codes are equal or either has none; the merged row keeps the code that is set
+  (so a destination row with none gains the moved row's code, or the new lot's). That gained
+  code is itself a stored change with the flag off: before, a merge into a row with no
+  currency left it with none, so a holding valued in its quote currency can now be stored in
+  another code. The comparison is exact, so `GBP` and `GBp` do not fit. Where several rows
+  fit, the oldest wins (an unset row can win over an exact match). The rule covers all three
+  merges: deletion, update and create.
   - Deleting a portfolio no longer averages a holding into a same-symbol holding of a
-    different currency in the default portfolio. It moves as its own row, and merges into a
-    matching-currency row when one exists (`efaa251`; test
+    different currency in the default portfolio. It moves as its own row, and merges into the
+    oldest (by creation) same-symbol row that fits when one exists (`efaa251`; test
     `TestDeletePortfolioMergesIntoTheMatchingCurrencyRow`).
-  - An update that would merge two holdings of different stored currencies, with `currency`
-    omitted or `null`, returns 400 "Invalid currency code." and writes nothing. A `currency`
-    code that is sent still wins. When the target list holds several same-symbol rows, the
-    update merges into the oldest whose currency fits (`b4c8bbb`; test
-    `TestUpdateMergePicksTheMatchingCurrencyRow`).
+  - An update that moves or renames a holding onto a symbol the target list already holds
+    merges into the oldest row (by creation) whose currency fits the one the update carries:
+    the sent code, else the holding's own (an explicit `null` carries none). When no row fits
+    and `currency` is omitted or `null`, two different stored codes are a 400 "Invalid
+    currency code." and nothing is written. A `currency` code that is sent still wins and
+    relabels the merged row (`b4c8bbb`; tests `TestUpdateMergePicksTheMatchingCurrencyRow`,
+    `TestUpdateMergeSentCurrencyWins`).
+  - An in-place edit (same list, same symbol) of one row of a two-currency pair edits that row
+    only. When no other same-symbol row of the list fits the currency the edit carries, the
+    row is edited in place under the usual `currency` rules, and the response carries its own
+    id. Before, such an edit was a 400 without `currency`, and with the row's own code sent it
+    averaged both rows into the other one, which kept the other row's id. When another row
+    does fit, the edit merges into it as before (test
+    `TestInPlaceEditOfAPairRowEditsOnlyThatRow`).
+  - Create (`POST /v1/stocks`, bulk create and the assistant's stock creation) keeps a
+    two-currency pair apart. A symbol the list already holds merges the new lot only into rows
+    that fit: the oldest by buy date that fits the sent currency (none sent: the oldest), then
+    each other row that fits the running merged currency. Rows that do not fit are left as
+    they are. A code that fits no row is a 400 "Invalid currency code." with nothing written,
+    as before. Before, create averaged every same-symbol row of the list into one, whatever its
+    currency. One case that was a 400 now succeeds: with an older row with no currency and a
+    `DKK` row, a sent `SEK` merges into the row with none, which gains `SEK`, and the `DKK` row
+    stays (test `TestCreateKeepsATwoCurrencyPairApart`).
 - Manual accounts take their portfolio's base currency (owner decision (a): manual ledger cash
   is in the portfolio's base currency, whatever the stored `USD` label said). Migration
   `00013` relabels existing accounts. A new manual account is opened in the portfolio's base
@@ -118,10 +146,11 @@ Plan B, with the flag off (migration `00012` runs on deploy: `users.display_curr
   `displayCurrencySource`. Setting it changes no total while the flag is off.
 - Manual holdings: `POST /v1/stocks` and the stock update accept an optional `currency`
   (an unknown code is a 400; omitted on update keeps it, null clears it), and stock
-  responses carry `currency`, the stored code (null when unset). A stock update that merges
-  two holdings of the same symbol and sends no `currency` keeps the stored currency, the
-  target's before the moved holding's; when the two differ it is a 400 and nothing is written
-  (the merge rules are in the list above).
+  responses carry `currency`, the stored code (null when unset). A stock update that moves or
+  renames a holding onto a same-symbol holding and sends no `currency` keeps the stored
+  currency, the target's before the moved holding's; when the two differ it is a 400 and
+  nothing is written (the merge rules, including create and in-place edits, are in the list
+  above).
 - `GET /v1/net-worth` answers 404 while the flag is off (401 when unauthenticated, checked
   first). With the flag on, an unknown `range` is a 400; absent or blank is `1y`.
 
@@ -471,12 +500,14 @@ merges) are done: see "At the flip" and the flag-off list above.
 2. Portfolio compare (`GET /v1/portfolios/compare`) returns raw holdings and raw cash,
    unconverted, with the flag on or off. With the flag on it shows mixed-currency cash as one
    number.
-3. Logged trades with a blank currency (an import, or the assistant's trade logging). The
-   cash books in the portfolio's base currency, while the holding the trade creates has no
-   stored currency and is valued in its quote currency. A holding quoted in another currency
-   then has its sale book in one currency and its value count in another. Owner decision
-   pending: give the holding the instrument's currency (but an unknown CSV symbol gets a
-   hard-coded `USD` instrument, so that would label it `USD`), or reject a blank currency.
+3. Logged trades (an import, or the assistant's trade logging) never store a currency on the
+   holding they create, whatever the trade carries: the holding is valued in its quote
+   currency, while the cash moves in the trade's currency (blank: the portfolio's base). A buy
+   into an existing same-symbol row averages into it without a currency check, and the trade
+   code is upper-cased, so `GBp` is read as `GBP`. Owner decision pending: store the trade's
+   (or the instrument's) currency on the holding and refuse a buy into a row of another
+   currency, or reject a trade whose currency differs from the instrument's (an unknown CSV
+   symbol gets a hard-coded `USD` instrument, `internal/features/stocks/transactions.go:102`).
 4. Owner decisions R-a and R-c (below), with the counts from checks (8) and (9) recorded
    (decision G2 is the owner's sign-off on both at the flip).
 5. A blank cash-position currency. A manual cash position may be saved with a blank currency,
@@ -496,12 +527,20 @@ currencies in one list (first item below):
 
 - Two same-symbol rows of different currencies in one list, which a portfolio deletion can now
   leave (G3), are not separated everywhere. Valuation (`valueWith`) and the daily snapshot
-  group rows by symbol, so the pair is valued under one row's currency label. That is no
-  worse than the old averaging. `applyBuy` and `findStockBySymbol` take the first same-symbol
-  row, and realized P&L is keyed by symbol.
+  group them by symbol under the currency of whichever row the unordered query returns first,
+  so the label can change from one request to the next. With the flag on, a label that
+  differs from the quote currency makes the whole symbol a listing mismatch. Logged trades
+  (import, the assistant) find their row by symbol and take the oldest same-symbol row
+  (`StockInList` orders by creation): a buy averages into that row whatever its currency, and
+  a sale reduces it but books in the trade's currency (or the base). The sell route addresses
+  the row by id and books in that row's currency. Realized P&L is keyed by symbol.
 - A holding with no stored currency and no cached quote, but with stored closes, is valued in
   the closes' currency (flag on), while its sale books in the portfolio's base currency (the
   fallback of the sale-currency rule above).
+- Tax is outside this flag: the tax dashboard sums lots in their own currency without
+  conversion, and the filing pack upper-cases the code, so `GBp` counts as pounds and
+  `GBX`/`ZAc`/`ILA` find no fixing (an error). Tax lots come only from broker sync and CSV
+  import.
 
 - A cash-only list whose only cash has no rate writes no snapshot row that day. That leaves a
   gap in history, never a wrong value.
@@ -570,6 +609,9 @@ currencies in one list (first item below):
   `fxMissing` the currencies left out of its weights for want of a rate; the field is absent
   with the flag off, when both kinds are served as before. Tests
   `TestShareAllPortfoliosHiddenWhenFlagOn` and `TestShareSingleListsFxMissing`.
+  - An all-portfolios share link can still be created while the flag is on
+    (`POST /v1/portfolio/share-links/:scope`), and the URL it hands out answers 404.
+  - Existing all-portfolios links go dead at the flip and come back on rollback.
 - Realized P&L moves from the Finnhub conversion to ECB rates. A sale with no rate is left
   out of the total and its currency appears in `fxMissing`. Expect realized totals to shift
   slightly.

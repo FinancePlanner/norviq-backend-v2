@@ -1095,6 +1095,15 @@ paths:
       operationId: createStock
       tags: [Stocks]
       summary: Create a stock holding
+      description: >-
+        A symbol the portfolio already holds merges the new lot into the
+        rows of that symbol whose currency fits the one sent (equal, or
+        either unset; none sent fits every row). Rows are taken oldest buy
+        date first: the first that fits takes the lot, each other row that
+        fits the merged currency is folded into it, and rows of another
+        currency are left untouched, so two holdings of one symbol in two
+        currencies stay apart. A `currency` that fits no row is a 400 with
+        nothing changed.
       security:
         - bearerAuth: []
       requestBody:
@@ -1281,7 +1290,12 @@ paths:
         are a 400 with nothing changed. When `currency` is null the merged holding's currency is
         cleared if the two holdings agree (or one has none), and two different
         stored currencies are the same 400. A `currency` code that is sent is
-        stored on the merged holding.
+        stored on the merged holding. An edit that neither moves nor renames
+        the holding (same portfolio, same symbol) merges only into a row of
+        the symbol whose currency fits the one the edit carries (the sent
+        code, none for null, else the holding's own); with no such row it
+        edits this holding in place and returns it with its own id, leaving
+        a row of another currency untouched.
       security:
         - bearerAuth: []
       requestBody:

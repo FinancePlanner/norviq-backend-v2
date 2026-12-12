@@ -951,7 +951,9 @@ func (q *Queries) StockBySymbol(ctx context.Context, arg StockBySymbolParams) ([
 }
 
 const stockInList = `-- name: StockInList :many
-SELECT id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 LIMIT 1
+SELECT id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3
+ORDER BY created_at, id
+LIMIT 1
 `
 
 type StockInListParams struct {

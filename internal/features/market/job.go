@@ -23,6 +23,8 @@ type HistoryJobSettings struct {
 	ScenarioPlanningEnabled string `env:"SCENARIO_PLANNING_ENABLED"`
 	CadenceEnabled          string `env:"CADENCE_ENABLED"`
 	RefreshSeconds          string `env:"SCENARIO_HISTORY_REFRESH_SECONDS"`
+	// HistorySource is read by ParseHistorySource.
+	HistorySource string `env:"CADENCE_HISTORY_SOURCE"`
 }
 
 // HistoryIngestionJob is MarketHistoryIngestionJob: keeps market_price_bars

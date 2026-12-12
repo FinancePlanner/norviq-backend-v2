@@ -166,6 +166,25 @@ ORDER BY date ASC;
 SELECT anchor_date, anchor_close FROM market_history_anchors
 WHERE instrument_key = $1;
 
+-- name: AnchoredSymbols :many
+SELECT instrument_key FROM market_history_anchors;
+
+-- name: LatestBarProvider :many
+-- Zero rows means no bars are stored.
+SELECT provider FROM market_price_bars
+WHERE instrument_key = $1
+ORDER BY date DESC
+LIMIT 1;
+
+-- name: DeleteStaleBars :exec
+-- For the end of a transaction that rewrote the whole history: removes every
+-- bar it did not write. The upsert stamps an inserted bar's created_at and an
+-- updated bar's updated_at with the transaction's time, so an older stamp is a
+-- bar the new history no longer has.
+DELETE FROM market_price_bars
+WHERE instrument_key = $1
+  AND COALESCE(updated_at, created_at, '-infinity'::timestamptz) < now();
+
 -- name: DeleteMarketHistoryAnchor :exec
 DELETE FROM market_history_anchors WHERE instrument_key = $1;
 

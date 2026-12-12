@@ -31,7 +31,9 @@ type Service struct {
 	// 503 "FMP_API_KEY is not configured." (or degrade, where Vapor did).
 	FMP *FMP
 	// Spark is Yahoo's spark endpoint, for the large-cap heatmap.
-	Spark  SparkSource
+	Spark SparkSource
+	// Daily is Yahoo's daily history, for the history ingestion job.
+	Daily  DailySource
 	Config CacheConfig
 	Tier   FMPAccessTier
 	Q      marketdatadb.Querier
@@ -41,6 +43,12 @@ type Service struct {
 	Now func() time.Time
 
 	basicFinancialsFlight singleflight.Group
+}
+
+// DailySource is a provider of daily closes by date range
+// (yahoochart.Client).
+type DailySource interface {
+	DailyHistory(ctx context.Context, symbol string, from, to time.Time) (*yahoochart.Series, error)
 }
 
 // baseURLOr returns raw trimmed, or def when it is blank.
@@ -72,10 +80,12 @@ func NewFromSettings(s Settings, q marketdatadb.Querier, rdb redis.UniversalClie
 	if key := strings.TrimSpace(s.FMPAPIKey); key != "" {
 		fmp = &FMP{BaseURL: baseURLOr(s.FMPBaseURL, DefaultFMPBaseURL), APIKey: key, Cache: redisCache, EODTTL: cfg.EODTTL, Client: client, Logger: logger}
 	}
+	yahoo := yahoochart.New(yahoochart.Settings{BaseURL: s.YahooBaseURL}.ResolveBaseURL(), client, logger)
 	return &Service{
 		Provider: provider,
 		FMP:      fmp,
-		Spark:    yahoochart.New(yahoochart.Settings{BaseURL: s.YahooBaseURL}.ResolveBaseURL(), client, logger),
+		Spark:    yahoo,
+		Daily:    yahoo,
 		Config:   cfg,
 		Tier:     ParseTier(s.FMPSymbolTier),
 		Q:        q,
@@ -542,10 +552,16 @@ func (s *Service) upsertPriceHistory(ctx context.Context, symbol string, bars []
 // currency is used instead when there is one, and an existing bar's currency
 // is never replaced by it.
 func (s *Service) UpsertMarketPriceBars(ctx context.Context, instrumentKey, currency, provider string, currencyKnown bool, bars []PriceBarResponse) error {
+	return UpsertMarketPriceBars(ctx, s.Q, instrumentKey, currency, provider, currencyKnown, bars)
+}
+
+// UpsertMarketPriceBars is Service.UpsertMarketPriceBars on q, for callers
+// that store bars inside their own transaction.
+func UpsertMarketPriceBars(ctx context.Context, q marketdatadb.Querier, instrumentKey, currency, provider string, currencyKnown bool, bars []PriceBarResponse) error {
 	if !currencyKnown && len(bars) > 0 {
 		// A defaulted currency inherits the instrument's newest known bar
 		// currency, so a new date never lands with a mixed label.
-		stored, err := s.Q.LatestKnownBarCurrency(ctx, strings.ToUpper(instrumentKey))
+		stored, err := q.LatestKnownBarCurrency(ctx, strings.ToUpper(instrumentKey))
 		switch {
 		case err == nil:
 			currency = stored
@@ -562,7 +578,7 @@ func (s *Service) UpsertMarketPriceBars(ctx context.Context, instrumentKey, curr
 		if b.Volume != nil {
 			vol = ptr(float64(*b.Volume))
 		}
-		if err := s.Q.UpsertMarketPriceBar(ctx, marketdatadb.UpsertMarketPriceBarParams{
+		if err := q.UpsertMarketPriceBar(ctx, marketdatadb.UpsertMarketPriceBarParams{
 			InstrumentKey: strings.ToUpper(instrumentKey), Date: day,
 			Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: vol,
 			Currency: strings.ToUpper(currency), CurrencyKnown: currencyKnown, Provider: provider,

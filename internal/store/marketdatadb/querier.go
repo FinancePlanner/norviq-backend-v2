@@ -10,7 +10,13 @@ import (
 )
 
 type Querier interface {
+	AnchoredSymbols(ctx context.Context) ([]string, error)
 	DeleteMarketHistoryAnchor(ctx context.Context, instrumentKey string) error
+	// For the end of a transaction that rewrote the whole history: removes every
+	// bar it did not write. The upsert stamps an inserted bar's created_at and an
+	// updated bar's updated_at with the transaction's time, so an older stamp is a
+	// bar the new history no longer has.
+	DeleteStaleBars(ctx context.Context, instrumentKey string) error
 	GetAnalystEstimatesCache(ctx context.Context, arg GetAnalystEstimatesCacheParams) (GetAnalystEstimatesCacheRow, error)
 	GetBasicFinancialsCache(ctx context.Context, arg GetBasicFinancialsCacheParams) (GetBasicFinancialsCacheRow, error)
 	GetFinancialGrowthCache(ctx context.Context, arg GetFinancialGrowthCacheParams) (GetFinancialGrowthCacheRow, error)
@@ -26,6 +32,8 @@ type Querier interface {
 	// Watchlist symbols and active autobuy tickers join only when
 	// include_watchlist is set (Cadence on).
 	HistoryIngestionSymbols(ctx context.Context, includeWatchlist bool) ([]string, error)
+	// Zero rows means no bars are stored.
+	LatestBarProvider(ctx context.Context, instrumentKey string) ([]string, error)
 	LatestFxRate(ctx context.Context, arg LatestFxRateParams) (LatestFxRateRow, error)
 	// Currency of the newest stored bar with a non-empty currency; no rows when none.
 	LatestKnownBarCurrency(ctx context.Context, instrumentKey string) (string, error)

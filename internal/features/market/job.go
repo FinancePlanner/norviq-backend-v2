@@ -3,7 +3,6 @@ package market
 import (
 	"context"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +24,9 @@ type HistoryJobSettings struct {
 	RefreshSeconds          string `env:"SCENARIO_HISTORY_REFRESH_SECONDS"`
 	// HistorySource is read by ParseHistorySource.
 	HistorySource string `env:"CADENCE_HISTORY_SOURCE"`
+	// YahooPauseMS is the wait between two Yahoo requests. A burst is what
+	// gets an address throttled.
+	YahooPauseMS string `env:"CADENCE_YAHOO_PAUSE_MS"`
 }
 
 // HistoryIngestionJob is MarketHistoryIngestionJob: keeps market_price_bars
@@ -85,43 +87,6 @@ func (j HistoryIngestionJob) Run(ctx context.Context, d *server.Deps) {
 func parseInt(raw string) (int, bool) {
 	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	return n, err == nil
-}
-
-// Sweep is one pass over every held and benchmark symbol, plus the active
-// watchlist symbols when CADENCE_ENABLED is true. A rate-limited provider
-// stops the sweep; any other per-symbol failure is logged and skipped.
-func Sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service) {
-	q := marketdatadb.New(d.DB)
-	includeWatchlist := false
-	if s, err := config.Load[HistoryJobSettings](); err == nil {
-		includeWatchlist = config.Bool(s.CadenceEnabled, false)
-	}
-	raw, err := q.HistoryIngestionSymbols(ctx, includeWatchlist)
-	if err != nil {
-		d.Logger.Warn("scenario_history_ingestion failed", "error", err)
-		return
-	}
-	set := map[string]bool{}
-	for _, s := range raw {
-		set[s] = true
-	}
-	symbols := make([]string, 0, len(set))
-	for s := range set {
-		symbols = append(symbols, s)
-	}
-	sort.Strings(symbols)
-	for _, symbol := range symbols {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := ingest(ctx, d, q, svc, symbol, time.Now()); err != nil {
-			if rl, ok := marketdata.AsRateLimited(err); ok {
-				d.Logger.Warn("scenario_history_ingestion stopped: provider rate limited", "symbol", symbol, "retry_after", rl.RetryAfterSeconds)
-				return
-			}
-			d.Logger.Warn("scenario_history_ingestion failed", "symbol", symbol, "error", err)
-		}
-	}
 }
 
 // FetchStart is MarketHistoryIngestionJob.fetchStart: the day after the
@@ -192,6 +157,8 @@ func fetchBars(ctx context.Context, svc *marketdata.Service, symbol string, star
 	return out, nil
 }
 
+// ingest updates symbol from the FMP path. It returns errNoBars when the path
+// has nothing for the symbol, which then keeps what is stored.
 func ingest(ctx context.Context, d *server.Deps, q *marketdatadb.Queries, svc *marketdata.Service, symbol string, now time.Time) error {
 	today := marketdata.StartOfDay(now)
 	fallbackStart := today.AddDate(-30, 0, 0)
@@ -210,8 +177,7 @@ func ingest(ctx context.Context, d *server.Deps, q *marketdatadb.Queries, svc *m
 	}
 	if len(got.bars) == 0 {
 		// Nothing to compare or store; the provider may be failing quietly.
-		d.Logger.Warn("scenario_history_ingestion returned no bars", "symbol", symbol)
-		return nil
+		return errNoBars
 	}
 	if len(anchors) > 0 && start.After(fallbackStart) {
 		key := marketdata.FormatDateOnly(start)
@@ -235,19 +201,23 @@ func ingest(ctx context.Context, d *server.Deps, q *marketdatadb.Queries, svc *m
 		}
 	}
 	if len(got.bars) == 0 {
-		d.Logger.Warn("scenario_history_ingestion returned no bars", "symbol", symbol)
-		return nil
+		return errNoBars
 	}
 	if got.fallback != "" {
 		if err := svc.UpsertMarketPriceBars(ctx, symbol, got.currency, got.fallback, got.currencyKnown, got.bars); err != nil {
 			return err
 		}
 	}
-	// Anchor on the newest completed day: today's bar may be a partial one.
+	return storeAnchor(ctx, q, symbol, got.bars, today)
+}
+
+// storeAnchor anchors symbol on the newest completed day of bars: today's bar
+// may be a partial one. It does nothing when today's is the only bar.
+func storeAnchor(ctx context.Context, q marketdatadb.Querier, symbol string, bars []marketdata.PriceBarResponse, today time.Time) error {
 	var anchorDay string
 	var anchorClose float64
 	todayKey := marketdata.FormatDateOnly(today)
-	for _, b := range got.bars {
+	for _, b := range bars {
 		if b.Date < todayKey && b.Date > anchorDay {
 			anchorDay, anchorClose = b.Date, b.Close
 		}

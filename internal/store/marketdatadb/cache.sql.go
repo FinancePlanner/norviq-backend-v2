@@ -12,12 +12,51 @@ import (
 	"github.com/google/uuid"
 )
 
+const anchoredSymbols = `-- name: AnchoredSymbols :many
+SELECT instrument_key FROM market_history_anchors
+`
+
+func (q *Queries) AnchoredSymbols(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, anchoredSymbols)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var instrument_key string
+		if err := rows.Scan(&instrument_key); err != nil {
+			return nil, err
+		}
+		items = append(items, instrument_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteMarketHistoryAnchor = `-- name: DeleteMarketHistoryAnchor :exec
 DELETE FROM market_history_anchors WHERE instrument_key = $1
 `
 
 func (q *Queries) DeleteMarketHistoryAnchor(ctx context.Context, instrumentKey string) error {
 	_, err := q.db.Exec(ctx, deleteMarketHistoryAnchor, instrumentKey)
+	return err
+}
+
+const deleteStaleBars = `-- name: DeleteStaleBars :exec
+DELETE FROM market_price_bars
+WHERE instrument_key = $1
+  AND COALESCE(updated_at, created_at, '-infinity'::timestamptz) < now()
+`
+
+// For the end of a transaction that rewrote the whole history: removes every
+// bar it did not write. The upsert stamps an inserted bar's created_at and an
+// updated bar's updated_at with the transaction's time, so an older stamp is a
+// bar the new history no longer has.
+func (q *Queries) DeleteStaleBars(ctx context.Context, instrumentKey string) error {
+	_, err := q.db.Exec(ctx, deleteStaleBars, instrumentKey)
 	return err
 }
 
@@ -305,6 +344,34 @@ func (q *Queries) HistoryIngestionSymbols(ctx context.Context, includeWatchlist 
 			return nil, err
 		}
 		items = append(items, symbol)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const latestBarProvider = `-- name: LatestBarProvider :many
+SELECT provider FROM market_price_bars
+WHERE instrument_key = $1
+ORDER BY date DESC
+LIMIT 1
+`
+
+// Zero rows means no bars are stored.
+func (q *Queries) LatestBarProvider(ctx context.Context, instrumentKey string) ([]string, error) {
+	rows, err := q.db.Query(ctx, latestBarProvider, instrumentKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var provider string
+		if err := rows.Scan(&provider); err != nil {
+			return nil, err
+		}
+		items = append(items, provider)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -173,3 +173,96 @@ func TestInPlaceEditOfAPairRowEditsOnlyThatRow(t *testing.T) {
 		})
 	}
 }
+
+// Edge cases of the pair rules: an explicit null on a move or an in-place
+// edit, and a create into a list holding a row with no currency beside a
+// DKK one.
+func TestPairCurrencyEdgeCases(t *testing.T) {
+	// seedUnset puts AAA with no currency (buy date unsetDate) and AAA in DKK
+	// (2024-05-06) in one list, and returns both ids.
+	seedUnset := func(t *testing.T, e *env, prefix, unsetDate string) (user uuid.UUID, token, unsetID, dkkID string) {
+		t.Helper()
+		user, token = e.user(uniqueEmail(prefix))
+		unset := e.createStock(t, token, stockBody("AAA", 5, 10, unsetDate))
+		// Inserted directly: a create carrying DKK would merge into the unset row.
+		dkk := uuid.New()
+		if _, err := e.app.Deps.DB.Exec(context.Background(), `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id, currency)
+			VALUES ($1, $2, 'AAA', 5, 30, '2024-05-06', now(), $3, 'DKK')`, dkk, user, *unset.PortfolioListID); err != nil {
+			t.Fatal(err)
+		}
+		return user, token, strings.ToUpper(unset.ID), strings.ToUpper(dkk.String())
+	}
+
+	t.Run("S2 a SEK row moved with null merges into the SEK row", func(t *testing.T) {
+		e := newEnv(t)
+		user, token, dkkID, sekID, listID := e.currencyPair(t, "pair-s2")
+		other := uuid.New()
+		if _, err := e.app.Deps.DB.Exec(context.Background(),
+			`INSERT INTO portfolio_lists (id, user_id, name, mode, created_at) VALUES ($1, $2, 'Other', 'actual', now())`, other, user); err != nil {
+			t.Fatal(err)
+		}
+		moved := uuid.New()
+		if _, err := e.app.Deps.DB.Exec(context.Background(), `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id, currency)
+			VALUES ($1, $2, 'AAA', 3, 50, '2024-05-09', now(), $3, 'SEK')`, moved, user, other); err != nil {
+			t.Fatal(err)
+		}
+		body := stockBody("AAA", 3, 50, "2024-05-09")
+		body["portfolioListId"] = listID
+		body["currency"] = nil
+		r := e.app.Do("PUT", "/v1/stocks/id/"+strings.ToUpper(moved.String()), token, body)
+		if r.Status != 200 {
+			t.Fatalf("move: %d %s", r.Status, r.Body)
+		}
+		rows := e.pairRows(t, user)
+		if len(rows) != 2 {
+			t.Fatalf("rows %+v, want the DKK row and the merged row", rows)
+		}
+		// 5 × 30 + 3 × 50 over 8 shares; the two SEK rows agree, so the code clears.
+		checkPairRow(t, "S2", rows, "NULL", pairRow{sekID, 8, (150.0 + 150.0) / 8})
+		checkPairRow(t, "S2", rows, "DKK", pairRow{dkkID, 5, 10})
+		if n := e.count(t, `SELECT count(*) FROM stocks WHERE id = $1`, moved); n != 0 {
+			t.Errorf("the moved row is still stored")
+		}
+	})
+
+	t.Run("S1 an in-place null on a two-currency pair is a 400", func(t *testing.T) {
+		e := newEnv(t)
+		user, token, dkkID, sekID, listID := e.currencyPair(t, "pair-s1")
+		body := stockBody("AAA", 7, 10, "2024-05-06")
+		body["portfolioListId"] = listID
+		body["currency"] = nil
+		r := e.app.Do("PUT", "/v1/stocks/id/"+dkkID, token, body)
+		if r.Status != 400 {
+			t.Fatalf("edit: %d %s", r.Status, r.Body)
+		}
+		rows := e.pairRows(t, user)
+		if len(rows) != 2 {
+			t.Fatalf("rows %+v, want 2", rows)
+		}
+		checkPairRow(t, "S1", rows, "DKK", pairRow{dkkID, 5, 10})
+		checkPairRow(t, "S1", rows, "SEK", pairRow{sekID, 5, 30})
+	})
+
+	for _, tc := range []struct{ name, unsetDate string }{
+		{"S3 a create with SEK goes to the unset row (older)", "2024-05-05"},
+		{"S4 a create with SEK goes to the unset row (newer)", "2024-05-07"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			user, token, unsetID, dkkID := seedUnset(t, e, "pair-s3s4", tc.unsetDate)
+			body := stockBody("AAA", 10, 20, "2024-05-08")
+			body["currency"] = "SEK"
+			r := e.app.Do("POST", "/v1/stocks", token, body)
+			if r.Status != 201 {
+				t.Fatalf("create: %d %s", r.Status, r.Body)
+			}
+			rows := e.pairRows(t, user)
+			if len(rows) != 2 {
+				t.Fatalf("rows %+v, want 2", rows)
+			}
+			// 5 × 10 + 10 × 20 over 15 shares; the unset row gains SEK.
+			checkPairRow(t, tc.name, rows, "SEK", pairRow{unsetID, 15, (50.0 + 200.0) / 15})
+			checkPairRow(t, tc.name, rows, "DKK", pairRow{dkkID, 5, 30})
+		})
+	}
+}

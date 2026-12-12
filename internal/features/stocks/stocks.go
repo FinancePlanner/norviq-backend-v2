@@ -656,11 +656,18 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 		if err != nil {
 			return err
 		}
+		// An edit that neither moves nor renames the holding (stored values
+		// compared) is not a merge request: with no row that fits, the other
+		// same-symbol rows are a pair of another currency, left alone.
+		inPlace := listID == stock.PortfolioListID && symbol == stock.Symbol
 		// The row to merge into is the first whose currency fits the one the
-		// update carries: the sent code (an explicit null carries none), else
-		// the holding's own.
+		// update carries: the sent code, else the holding's own. A move or
+		// rename sent with an explicit null falls back to the holding's own
+		// code for this choice only. In place, an explicit null carries none:
+		// it fits every row, so on a two-currency pair the merge rules answer
+		// with the 400.
 		carried := stock.Currency
-		if p.Currency.Set {
+		if p.Currency.Set && (inPlace || p.Currency.Value != nil) {
 			carried = p.Currency.Value
 		}
 		currencies := make([]*string, len(dups))
@@ -668,10 +675,6 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 			currencies[i] = dups[i].Currency
 		}
 		fit := portfolio.FirstFit(currencies, carried)
-		// An edit that neither moves nor renames the holding (stored values
-		// compared) is not a merge request: with no row that fits, the other
-		// same-symbol rows are a pair of another currency, left alone.
-		inPlace := listID == stock.PortfolioListID && symbol == stock.Symbol
 		if len(dups) > 0 && (fit >= 0 || !inPlace) {
 			// A move or rename with no row that fits takes the first, so the
 			// rules below give their usual outcome.

@@ -91,7 +91,7 @@ func (r ResolvedFilter) realizedPnl(ctx context.Context, db portfoliodb.DBTX, ra
 
 // realizedLegacy is the flag-off conversion, as it always was: Finnhub FX via
 // the market data service, 1:1 (logged) when unavailable.
-func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, rows []portfoliodb.RealizedPnlBySymbolRow, fx FxSource, logger *slog.Logger) RealizedPnl {
+func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, rows []portfoliodb.RealizedPnlBySymbolRow, src FxSource, logger *slog.Logger) RealizedPnl {
 	base := strings.ToUpper(strings.TrimSpace(r.BaseCurrency))
 	rates := map[string]float64{base: 1}
 	rate := func(currency string) float64 {
@@ -99,11 +99,11 @@ func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, row
 			return v
 		}
 		v := 1.0
-		if fx == nil {
+		if src == nil {
 			if logger != nil {
 				logger.Warn("portfolio-realized-pnl: no FX source; 1:1 fallback", "from", currency, "to", base)
 			}
-		} else if res, err := fx.Fx(ctx, currency+base); err == nil && res.Rate > 0 {
+		} else if res, err := src.Fx(ctx, currency+base); err == nil && res.Rate > 0 {
 			v = res.Rate
 		} else if logger != nil {
 			logger.Warn("portfolio-realized-pnl: FX unavailable; 1:1 fallback", "from", currency, "to", base, "error", err)
@@ -112,11 +112,19 @@ func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, row
 		return v
 	}
 	for _, row := range rows {
+		// A minor-unit row (GBp, GBX, ZAc, ILA) is normalised on the raw code
+		// first, before any upper-casing turns GBp into GBP: its amount is
+		// scaled to the major unit, and the major code's rate is looked up
+		// (owner decision 2026-12-10). Every other code takes the legacy path.
+		amount := row.RealizedPnl
 		currency := strings.ToUpper(strings.TrimSpace(row.Currency))
+		if iso, factor, ok := fx.Normalize(row.Currency); ok && factor != 1 {
+			currency, amount = iso, amount*factor
+		}
 		if currency == "" {
 			currency = base
 		}
-		v := row.RealizedPnl * rate(currency)
+		v := amount * rate(currency)
 		out.Total += v
 		if sym := NormalizeSymbol(row.Symbol); sym != "" {
 			out.BySymbol[sym] += v

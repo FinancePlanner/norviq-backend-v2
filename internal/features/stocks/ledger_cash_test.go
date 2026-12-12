@@ -312,6 +312,52 @@ func TestRealizedPnlFlagOffConvertsSaleCurrency(t *testing.T) {
 	}
 }
 
+// Owner decision 2026-12-10 ("Normalise now"): flag-off realized P&L
+// normalises minor units. A holding stored in GBp (pence) sells with currency
+// GBp, and its realized P&L reaches the summary in pounds, converted GBP->USD;
+// the FX source is never asked for a pence pair.
+func TestRealizedPnlFlagOffNormalisesPenceSale(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "")
+	t.Setenv("BILLING_PREMIUM_EMAILS", "")
+	t.Setenv("BYPASS_BILLING", "")
+	fxSrc := &recordingFx{rates: map[string]float64{"GBPUSD": 1.25}}
+	e := &env{app: testutil.NewApp(t, []server.Feature{
+		stocks.Feature{Market: &fakeMarket{}},
+		portfolio.Feature{Quotes: noQuotes{}, Fx: fxSrc},
+	})}
+	_, token := e.user(uniqueEmail("realized-pence"))
+	held := e.createStock(t, token, stockBody("PENX", 5, 800, "2024-05-06"))
+	listID := uuid.MustParse(*held.PortfolioListID)
+	ctx := context.Background()
+	if _, err := e.app.Deps.DB.Exec(ctx, `UPDATE portfolio_lists SET base_currency = 'USD' WHERE id = $1`, listID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Deps.DB.Exec(ctx, `UPDATE stocks SET currency = 'GBp' WHERE id = $1`, held.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.app.Do("POST", "/v1/stocks/id/"+held.ID+"/sell", token, sellBody(2, 1000, "2026-04-10")); r.Status != 200 {
+		t.Fatalf("sell: %d %s", r.Status, r.Body)
+	}
+
+	r := e.app.Do("GET", "/v1/portfolio/summary?portfolioId="+listID.String(), token, nil)
+	if r.Status != 200 {
+		t.Fatalf("summary: %d %s", r.Status, r.Body)
+	}
+	var s struct {
+		RealizedPnl float64 `json:"realizedPnl"`
+	}
+	r.JSON(t, &s)
+	// (1000 - 800) x 2 = 400 pence = 4 GBP, at 1.25.
+	if math.Abs(s.RealizedPnl-5) > 1e-9 {
+		t.Fatalf("realizedPnl = %v, want 5: %s", s.RealizedPnl, r.Body)
+	}
+	fxSrc.mu.Lock()
+	defer fxSrc.mu.Unlock()
+	if !slices.Equal(fxSrc.asked, []string{"GBPUSD"}) {
+		t.Fatalf("legacy FX pairs asked: %v", fxSrc.asked)
+	}
+}
+
 // Before the first save, the preview warns against the currency that save
 // opens the manual account in: the portfolio's base. After the save, the
 // account's currency gives the same warnings.

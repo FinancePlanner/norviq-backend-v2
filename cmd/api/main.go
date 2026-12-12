@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -255,7 +256,11 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 	httpServer.RegisterOnShutdown(realtime.FinishAll)
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "port", cfg.Port, "env", cfg.Environment)
+		// gomaxprocs is what the runtime took from the container's CPU limit. The
+		// two variables are logged because either can override it.
+		procs := runtime.GOMAXPROCS(0) //nolint:forbidigo // 0 reads the value, it sets nothing
+		logger.Info("listening", "port", cfg.Port, "env", cfg.Environment,
+			"gomaxprocs", procs, "gomaxprocs_env", os.Getenv("GOMAXPROCS"), "godebug_env", os.Getenv("GODEBUG"))
 		errCh <- httpServer.ListenAndServe()
 	}()
 

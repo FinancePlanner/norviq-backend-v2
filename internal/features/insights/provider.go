@@ -517,22 +517,134 @@ func (f FallbackProvider) sentimentSources() []string {
 	return out
 }
 
-// symbolPosts is FallbackInsightsProvider.fetchSymbolPosts: each provider's
-// own fetchSymbolPosts in turn, and the first answer with at least one post
-// wins, so a provider that serves none of the requested sources (Hermes for
-// the sp500 tier) or whose scraper went quiet falls through to the next.
+// symbolPosts is FallbackInsightsProvider.fetchSymbolPosts. It merges per
+// (symbol, source) instead of letting the first provider with any post win:
+// each provider, in chain order, is asked only for the sources it serves and
+// the symbols that still lack one of them, and a source already served for a
+// symbol is never overridden by a later provider. First-wins let a handful of
+// stale Hermes x posts (Hermes serves only x) win the user tier, so Direct
+// was never asked and Finnhub news was skipped. A provider that errors never
+// drops another provider's posts; the error surfaces only when nothing
+// answered.
+//
+//nolint:unparam // days is the interface's; callers share one window.
 func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, symbols, sources []string, days, limit int, now func() time.Time) ([]symbolPostBatch, error) {
-	usable := func(batches []symbolPostBatch) bool {
-		for _, b := range batches {
-			if len(b.Posts) > 0 {
-				return true
+	const label = "symbol-posts"
+	served := map[string]map[string]bool{}
+	merged := map[string][]ingestedPost{}
+	for _, sym := range symbols {
+		served[sym] = map[string]bool{}
+	}
+	lacks := func(sym, src string) bool { return !served[sym][src] }
+
+	var lastErr error
+	called, skipped := 0, 0
+	for i, p := range f.Providers {
+		name := p.Label()
+		if f.Cooldowns.IsCoolingDown(name) {
+			skipped++
+			continue
+		}
+		want := []string{}
+		for _, src := range intersect(sources, sentimentSources(p)) {
+			for _, sym := range symbols {
+				if lacks(sym, src) {
+					want = append(want, src)
+					break
+				}
 			}
 		}
-		return false
+		ask := []string{}
+		for _, sym := range symbols {
+			for _, src := range want {
+				if lacks(sym, src) {
+					ask = append(ask, sym)
+					break
+				}
+			}
+		}
+		if len(want) == 0 || len(ask) == 0 {
+			continue
+		}
+		batches, err := fetchSymbolPosts(ctx, p, logger, ask, want, days, limit, now)
+		if err != nil {
+			if lastErr == nil || !errNotImplemented(err) || errNotImplemented(lastErr) {
+				lastErr = err
+			}
+			var credits *creditsExhaustedError
+			if errors.As(err, &credits) {
+				until := f.Cooldowns.BeginCooldown(name)
+				f.Logger.Error(fmt.Sprintf("Insights provider %s is out of credit for %s; suppressed until %s. %s", name, label, until.UTC().Format(time.RFC3339), credits.Error()))
+				continue
+			}
+			f.Logger.Warn(fmt.Sprintf("Insights provider %d/%d failed for %s, falling through: %s", i+1, len(f.Providers), label, describe(err)))
+			continue
+		}
+		called++
+		f.Cooldowns.Clear(name)
+		wanted := map[string]bool{}
+		for _, src := range want {
+			wanted[src] = true
+		}
+		got := map[string]map[string]bool{}
+		gotNew := false
+		for _, b := range batches {
+			if _, known := served[b.Symbol]; !known {
+				continue
+			}
+			for j := range b.Posts {
+				post := b.Posts[j]
+				if !wanted[post.Source] || served[b.Symbol][post.Source] {
+					continue
+				}
+				merged[b.Symbol] = append(merged[b.Symbol], post)
+				if got[b.Symbol] == nil {
+					got[b.Symbol] = map[string]bool{}
+				}
+				got[b.Symbol][post.Source] = true
+				gotNew = true
+			}
+		}
+		for sym, srcs := range got {
+			for src := range srcs {
+				served[sym][src] = true
+			}
+		}
+		if !gotNew {
+			f.Logger.Warn(fmt.Sprintf("Insights provider %s returned nothing usable for %s, falling through.", name, label))
+		}
+		complete := true
+		for _, sym := range symbols {
+			for _, src := range sources {
+				if lacks(sym, src) {
+					complete = false
+				}
+			}
+		}
+		if complete {
+			break
+		}
 	}
-	return firstUsable(f, "symbol-posts", usable, func(p Provider) ([]symbolPostBatch, error) {
-		return fetchSymbolPosts(ctx, p, logger, symbols, sources, days, limit, now)
-	})
+	if called == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		if skipped > 0 {
+			return nil, httpx.Abort(http.StatusServiceUnavailable, "Every insights provider is in credit cooldown.")
+		}
+		if len(f.Providers) == 0 {
+			return nil, httpx.Abort(http.StatusServiceUnavailable, "No insights provider configured.")
+		}
+	}
+	out := make([]symbolPostBatch, 0, len(symbols))
+	for _, sym := range symbols {
+		posts := merged[sym]
+		if posts == nil {
+			posts = []ingestedPost{}
+		}
+		out = append(out, symbolPostBatch{Symbol: sym, Posts: posts})
+	}
+	return out, nil
 }
 
 // errNotImplemented reports a provider's 501: it does not serve that call

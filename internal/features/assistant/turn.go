@@ -87,7 +87,15 @@ type turnOptions struct {
 	// charts offers build_chart; see chartsForTurn. A turn that is read-only or
 	// has a file never offers it, whatever this says.
 	charts bool
+	// sentiment offers the sentiment tools; see qToolsAllowed. Like charts, a
+	// read-only or file turn never offers them. pro is whether
+	// get_symbol_sentiment asks for history (sentimentHistoryForTurn); it is
+	// looked up only when sentiment is set.
+	sentiment, pro bool
 }
+
+// offersSentiment is whether this turn's tool list carries the sentiment tools.
+func (o turnOptions) offersSentiment() bool { return o.sentiment && !o.readOnly && !o.hasFiles() }
 
 func (o turnOptions) hasFiles() bool {
 	return len(o.images) > 0 || len(o.documents) > 0 || o.csvText != nil
@@ -166,6 +174,9 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 		client = ai.ExcludeFreeRungs(client)
 		system += "\n\n" + attachmentTurnPrompt(opt.documentsEnabled)
 	}
+	if opt.offersSentiment() {
+		system += "\n\n" + sentimentToolsPrompt
+	}
 	messages := []ai.Message{ai.Text("system", system)}
 	// A row with the marker means text the model read from a file can be in
 	// this window, in that row's reply or in anything since. It counts one row
@@ -214,6 +225,9 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 		}
 		if opt.charts {
 			tools = append(tools, buildChartToolDefinition())
+		}
+		if opt.offersSentiment() {
+			tools = append(tools, sentimentToolDefinitions()...)
 		}
 	}
 	offered := make(map[string]bool, len(tools))
@@ -267,9 +281,17 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 				messages = append(messages, toolMessage(out, call.ID, name))
 				continue
 			}
-			if name == buildChartToolName && offered[name] {
+			if offered[name] && (name == buildChartToolName || isSentimentTool(name)) {
 				emit(activityLabel(name))
-				out, err := h.reads.buildChart(ctx, parseArgs(call.Function.Arguments), userID, &slot)
+				var (
+					out string
+					err error
+				)
+				if name == buildChartToolName {
+					out, err = h.reads.buildChart(ctx, parseArgs(call.Function.Arguments), userID, &slot)
+				} else {
+					out, err = h.reads.executeSentiment(ctx, name, parseArgs(call.Function.Arguments), opt.pro)
+				}
 				if err != nil {
 					if ctx.Err() != nil {
 						return turnResult{}, ctx.Err()

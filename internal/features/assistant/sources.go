@@ -59,6 +59,13 @@ type Sources struct {
 	// alongside any error. Nil reports build_chart as unavailable.
 	ChartData func(ctx context.Context, userID uuid.UUID, q market.ChartQuery) (market.ChartBuilderResponse, []market.MissingSymbol, error)
 
+	// SymbolSentiment and TrendingSentiment fill the sentiment tools from
+	// Norviq's stored daily sentiment (insights.SentimentQueries), through the
+	// explicit projections in readtools_sentiment.go. withHistory is set only
+	// for Pro. Nil reports the tool as unavailable.
+	SymbolSentiment   func(ctx context.Context, symbol string, withHistory bool) (SymbolSentimentResult, error)
+	TrendingSentiment func(ctx context.Context) (TrendingSentimentResult, error)
+
 	// ExtendedReads are the read tools restricted to in-app sessions, by tool
 	// name. A missing entry reports that tool as unavailable.
 	ExtendedReads map[string]ExtendedRead

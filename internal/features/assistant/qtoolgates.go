@@ -12,8 +12,8 @@ import (
 const (
 	// chartToolEnv switches the AI chart tool on for every eligible turn.
 	chartToolEnv = "ASSISTANT_CHART_TOOL_ENABLED"
-	// sentimentToolsEnv switches the Stocktwits sentiment tools on for every
-	// eligible turn.
+	// sentimentToolsEnv switches the sentiment tools on for every eligible
+	// turn.
 	sentimentToolsEnv = "ASSISTANT_SENTIMENT_TOOLS_ENABLED"
 	// qChartsAllowlistEnv lists user IDs (comma-separated UUIDs) who get the
 	// chart and sentiment tools while their flag is still off.
@@ -51,6 +51,21 @@ func (h *handlers) chartsForTurn(ctx context.Context, userID uuid.UUID, base boo
 	err := h.ent.RequirePremium(ctx, entitlements.FeatureMarketFundamentals, userID)
 	if err != nil && !isUpgradeRequired(err) {
 		h.d.Logger.Warn("ai_chart_entitlement_lookup_failed", "error", err)
+	}
+	return err == nil
+}
+
+// sentimentHistoryForTurn decides whether this turn's get_symbol_sentiment
+// asks for history. offered is whether the turn offers the sentiment tools;
+// only then is the user's plan looked up, against the same feature the
+// sentiment history route gates on. A failed lookup denies.
+func (h *handlers) sentimentHistoryForTurn(ctx context.Context, userID uuid.UUID, offered bool) bool {
+	if !offered {
+		return false
+	}
+	err := h.ent.RequirePremium(ctx, entitlements.FeatureAIInsights, userID)
+	if err != nil && !isUpgradeRequired(err) {
+		h.d.Logger.Warn("ai_sentiment_entitlement_lookup_failed", "error", err)
 	}
 	return err == nil
 }

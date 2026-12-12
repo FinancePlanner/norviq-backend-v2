@@ -321,6 +321,16 @@ func SharedService(d *server.Deps) (*Service, error) {
 	return b.insights, nil
 }
 
+// SharedSentimentQueries returns d's stored-sentiment read path (the Q
+// sentiment tools read it).
+func SharedSentimentQueries(d *server.Deps) (*SentimentQueries, error) {
+	b, err := bundleFor(d)
+	if err != nil {
+		return nil, err
+	}
+	return b.queries, nil
+}
+
 // Install builds d's bundle with overrides and makes it the shared one
 // (tests, and wiring that must replace the provider chain).
 func Install(d *server.Deps, o Options) error {

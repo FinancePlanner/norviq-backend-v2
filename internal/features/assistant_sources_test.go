@@ -19,7 +19,8 @@ func TestQuickAssistantSourcesAreAllWired(t *testing.T) {
 	app := testutil.NewApp(t, []server.Feature{})
 	var src assistant.Sources
 	wireQuickAssistantSources(app.Deps, &src)
-	if src.Holdings == nil || src.Portfolios == nil || src.MarketBrief == nil || src.Earnings == nil || src.ChartData == nil {
+	if src.Holdings == nil || src.Portfolios == nil || src.MarketBrief == nil || src.Earnings == nil || src.ChartData == nil ||
+		src.SymbolSentiment == nil || src.TrendingSentiment == nil {
 		t.Fatalf("core source missing: %+v", src)
 	}
 	for _, name := range assistant.ExtendedSourceNames() {

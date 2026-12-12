@@ -181,6 +181,8 @@ func (h *handlers) runCoordinator(ctx context.Context, requireConsent func() err
 	} else {
 		opt.extended = !hasFiles && h.extendedToolsAllowed(ctx, scoped, client, conversationID)
 		opt.charts = h.chartsForTurn(ctx, userID, !hasFiles && h.qToolsAllowed(ctx, h.chartTool, userID, scoped, conversationID))
+		opt.sentiment = !hasFiles && h.qToolsAllowed(ctx, h.sentimentTools, userID, scoped, conversationID)
+		opt.pro = h.sentimentHistoryForTurn(ctx, userID, opt.sentiment)
 		res, err := h.runTurn(ctx, resolved, userID, conversationID, opt)
 		if err != nil {
 			return turnOutcome{}, err

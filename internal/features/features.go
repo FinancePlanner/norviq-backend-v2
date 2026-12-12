@@ -464,6 +464,57 @@ func wireQuickAssistantSources(d *server.Deps, src *assistant.Sources) {
 			return market.BuildChartPartial(ctx, svc, q)
 		}))
 	}
+
+	if store, err := insights.SharedSentimentQueries(d); err != nil {
+		d.Logger.Error("assistant_source_unavailable", "source", "sentiment", "error", err)
+	} else {
+		src.SymbolSentiment, src.TrendingSentiment = newSentimentSources(store)
+	}
+}
+
+// sentimentStore is the stored-sentiment read path the Q sentiment tools use
+// (insights.SentimentQueries).
+type sentimentStore interface {
+	Batch(ctx context.Context, symbols []string, includeThemes bool) (insights.SymbolSentimentBatchResponse, error)
+	History(ctx context.Context, symbol string, limit int) ([]insights.SymbolSentimentResponse, error)
+	Trending(ctx context.Context, limit int) (insights.TrendingResponse, error)
+}
+
+// errSentimentSymbol rejects a symbol the tool should already have refused.
+var errSentimentSymbol = errors.New("invalid sentiment symbol")
+
+// newSentimentSources builds assistant.Sources.SymbolSentiment and
+// .TrendingSentiment. History is read only when asked for (Pro) and when the
+// symbol has a current daily row; themes are never read.
+func newSentimentSources(store sentimentStore) (
+	symbol func(ctx context.Context, symbol string, withHistory bool) (assistant.SymbolSentimentResult, error),
+	trending func(ctx context.Context) (assistant.TrendingSentimentResult, error),
+) {
+	symbol = func(ctx context.Context, raw string, withHistory bool) (assistant.SymbolSentimentResult, error) {
+		sym, ok := assistant.NormalizeSentimentSymbol(raw)
+		if !ok {
+			return assistant.SymbolSentimentResult{}, errSentimentSymbol
+		}
+		batch, err := store.Batch(ctx, []string{sym}, false)
+		if err != nil {
+			return assistant.SymbolSentimentResult{}, err
+		}
+		var history []insights.SymbolSentimentResponse
+		if _, tracked := batch.Symbols[sym]; tracked && withHistory {
+			if history, err = store.History(ctx, sym, assistant.SentimentHistoryLimit); err != nil {
+				return assistant.SymbolSentimentResult{}, err
+			}
+		}
+		return assistant.ProjectSymbolSentiment(sym, batch, history), nil
+	}
+	trending = func(ctx context.Context) (assistant.TrendingSentimentResult, error) {
+		t, err := store.Trending(ctx, assistant.TrendingSentimentLimit)
+		if err != nil {
+			return assistant.TrendingSentimentResult{}, err
+		}
+		return assistant.ProjectTrendingSentiment(t), nil
+	}
+	return symbol, trending
 }
 
 // chartDataFunc is assistant.Sources.ChartData.

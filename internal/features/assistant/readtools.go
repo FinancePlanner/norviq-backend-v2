@@ -354,6 +354,10 @@ func activityLabel(tool string) string {
 		return "Looking up the market…"
 	case buildChartToolName:
 		return "Building a chart…"
+	case symbolSentimentToolName:
+		return "Reading news sentiment…"
+	case trendingSentimentToolName:
+		return "Reading trending news sentiment…"
 	case "get_insights":
 		return "Reading market insights…"
 	case "get_financial_goals":

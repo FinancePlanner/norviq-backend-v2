@@ -3,7 +3,6 @@ package cadence
 import (
 	"context"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,10 +33,13 @@ type ZonesJobSettings struct {
 	IntervalSeconds string `env:"CADENCE_ZONES_INTERVAL_SECONDS"`
 	// UserAllowlist limits the routes to these user IDs; see parseAllowlist.
 	UserAllowlist string `env:"CADENCE_USER_ALLOWLIST"`
+	// HistorySource is the history job's setting (market.ParseHistorySource):
+	// both jobs must cover the same symbols.
+	HistorySource string `env:"CADENCE_HISTORY_SOURCE"`
 }
 
-// ZonesJob computes the contribution zone of every held, watched, autobuy and
-// benchmark symbol and stores it in cadence_zones. It is a no-op unless
+// ZonesJob computes the contribution zone of every market.IngestionSymbols
+// symbol and stores it in cadence_zones. It is a no-op unless
 // CADENCE_ENABLED is true.
 type ZonesJob struct {
 	// Service overrides the shared market data service (tests).
@@ -91,27 +93,33 @@ func (j ZonesJob) Run(ctx context.Context, d *server.Deps) {
 }
 
 // sweep is one pass over every symbol; a failing symbol is logged and skipped.
+//
+// Growth for the fundamentals guard comes from FMP, whose daily cap is small.
+// It is looked up only for symbols users follow, and never when the history
+// source is Yahoo alone; the guard of the others stays unchecked.
 func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now time.Time) {
-	raw, err := marketdatadb.New(d.DB).HistoryIngestionSymbols(ctx, true)
+	s, err := config.Load[ZonesJobSettings]()
+	if err != nil {
+		d.Logger.Warn("cadence_zones config", "error", err)
+		return
+	}
+	// The history job warns about an unknown value.
+	source, _ := market.ParseHistorySource(s.HistorySource)
+	symbols, err := market.IngestionSymbols(ctx, marketdatadb.New(d.DB), true, source)
 	if err != nil {
 		d.Logger.Warn("cadence_zones symbols failed", "error", err)
 		return
 	}
-	set := map[string]bool{}
-	for _, s := range raw {
-		set[s] = true
-	}
-	symbols := make([]string, 0, len(set))
-	for s := range set {
-		symbols = append(symbols, s)
-	}
-	sort.Strings(symbols)
-	for _, symbol := range symbols {
+	for _, sym := range symbols {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := ComputeSymbol(ctx, d, svc, symbol, now); err != nil {
-			d.Logger.Warn("cadence_zones failed", "symbol", symbol, "error", err)
+		growth := svc
+		if sym.LargeCapOnly || source == market.SourceYahoo {
+			growth = nil
+		}
+		if err := ComputeSymbol(ctx, d, growth, sym.Symbol, now); err != nil {
+			d.Logger.Warn("cadence_zones failed", "symbol", sym.Symbol, "error", err)
 		}
 	}
 }
@@ -128,7 +136,7 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 // is skipped with its zone rows left as they are: during a split the history
 // can mix pre and post split closes, which reads as a crash. It returns nil.
 // A growth lookup that fails leaves the guard unchecked; it never fails the
-// symbol.
+// symbol. A nil svc skips the lookup, with the same result.
 func ComputeSymbol(ctx context.Context, d *server.Deps, svc *marketdata.Service, symbol string, now time.Time) error {
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))
 	today := utcDay(now)
@@ -286,6 +294,9 @@ func guardFor(ctx context.Context, d *server.Deps, svc *marketdata.Service, symb
 // annualGrowth returns revenue and free cash flow growth of the newest
 // annual row, nil for a figure that is absent or not a finite number.
 func annualGrowth(ctx context.Context, d *server.Deps, svc *marketdata.Service, symbol string) (rev, fcf *float64) {
+	if svc == nil {
+		return nil, nil
+	}
 	limit, period := 5, "FY"
 	rows, err := svc.FinancialGrowth(ctx, symbol, &limit, &period)
 	if err != nil {

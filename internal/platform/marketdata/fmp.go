@@ -112,8 +112,13 @@ func (f *FMP) Get(ctx context.Context, path string, query Query, out any) error 
 	req.Header.Set("Accept", "application/json")
 	resp, err := doRequest(ctx, f.Client, req, fmpRequestTimeout)
 	if err != nil {
+		f.logger().Info("fmp_call", "path", path, "status", 0)
 		return err
 	}
+	// One line per upstream call (never cache hits or cooldown refusals), so
+	// the shared key's daily use can be counted from the logs:
+	// kubectl logs ... | grep fmp_call. The path carries no key.
+	f.logger().Info("fmp_call", "path", path, "status", resp.status)
 	switch resp.status {
 	case http.StatusOK:
 		if err := decodeBody(resp.body, out); err != nil {

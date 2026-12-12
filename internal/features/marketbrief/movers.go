@@ -27,8 +27,12 @@ type MoversSource interface {
 	LargeCapMovers(ctx context.Context, n int) (gainers, losers []marketdata.LargeCapMover, err error)
 }
 
-// sessionMovers are the day's movers that passed the trading-date check.
-type sessionMovers struct{ gainers, losers []marketdata.LargeCapMover }
+// sessionMovers are the day's movers that passed the trading-date check;
+// asOf (unix seconds) is the NYSE close they are as of.
+type sessionMovers struct {
+	gainers, losers []marketdata.LargeCapMover
+	asOf            int64
+}
 
 // fetchMovers returns nil and "" when off or not the evening slot; nil and a
 // Reason* when the block must be missing; the movers otherwise. It never
@@ -75,12 +79,43 @@ func (g *LLMGenerator) fetchMovers(ctx context.Context, due Due, sessions []Mark
 	if len(out.gainers)+len(out.losers) == 0 {
 		return nil, ReasonPreviousSession
 	}
+	now := time.Now()
+	if g.Now != nil {
+		now = g.Now()
+	}
+	out.asOf = nyseCloseAt(due.TradingDate, sessions, ny, now)
 	return out, ""
 }
 
+// nyseCloseAt is when the NYSE session of tradingDate closed: the verified
+// early-close time when the calendar has one, else 16:00 New York; never
+// later than now. The movers' quotes carry only each daily bar's open, so
+// this is what their "as of" says.
+func nyseCloseAt(tradingDate string, sessions []MarketSession, ny *time.Location, now time.Time) int64 {
+	at := time.Time{}
+	for _, s := range sessions {
+		if s.Market == "nyse" && s.Status == SessionEarlyClose && s.CloseAt != nil {
+			if t, err := time.Parse(time.RFC3339, *s.CloseAt); err == nil {
+				at = t
+			}
+		}
+	}
+	if at.IsZero() {
+		d, err := time.ParseInLocation("2006-01-02", tradingDate, ny)
+		if err != nil {
+			return now.Unix()
+		}
+		at = time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, ny)
+	}
+	if now.Before(at) {
+		at = now
+	}
+	return at.Unix()
+}
+
 // facts is the movers block of FACTS. Symbols use the dot spelling a model
-// copies into tickers ("BRK.B", not FMP's "BRK-B"), which isTicker accepts;
-// the edition keeps FMP's symbol and the join normalises both sides.
+// copies into tickers ("BRK.B", not Yahoo's "BRK-B"), which isTicker accepts;
+// the edition keeps Yahoo's symbol and the join normalises both sides.
 func (m *sessionMovers) facts() *FactMovers {
 	side := func(rows []marketdata.LargeCapMover) []FactMover {
 		out := make([]FactMover, 0, len(rows))
@@ -104,6 +139,9 @@ func (m *sessionMovers) edition() *EditionMovers {
 		return out
 	}
 	gainers, losers := side(m.gainers), side(m.losers)
+	if m.asOf > 0 {
+		newest = m.asOf
+	}
 	return &EditionMovers{
 		Universe: moversUniverse, AsOf: formatISOSeconds(time.Unix(newest, 0)),
 		Gainers: gainers, Losers: losers,

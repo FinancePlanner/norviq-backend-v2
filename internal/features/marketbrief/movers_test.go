@@ -89,6 +89,9 @@ func TestMoversInFactsAndEdition(t *testing.T) {
 		losers: []marketdata.LargeCapMover{{Symbol: "CCC", Name: "Gamma Co", Price: 20.5, ChangePct: -4.449, Timestamp: older}},
 	}
 	g, web := moversGenerator(stub)
+	closeRun := g.Now
+	g.Now = func() time.Time { return time.Date(2026, 12, 3, 22, 30, 0, 0, time.UTC) }
+	defer func() { g.Now = closeRun }()
 	brief, err := g.Generate(context.Background(), eveningDue("2026-12-03"))
 	if err != nil {
 		t.Fatal(err)
@@ -412,5 +415,27 @@ func TestGenerateMoversHyphenatedSymbol(t *testing.T) {
 	}
 	if r, _ := run("BRK.B led the gains today."); r.Responses[0].Narrative.Read != nil {
 		t.Fatalf("read naming BRK.B kept: %q", *r.Responses[0].Narrative.Read)
+	}
+}
+
+// The movers' "as of" is the NYSE close: 16:00 New York, the verified early
+// close on a half day, never later than the run.
+func TestNYSECloseAt(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := time.Date(2026, 12, 24, 22, 30, 0, 0, time.UTC)
+	if got := nyseCloseAt("2026-12-03", nil, ny, late); got != nyTime(t, "2026-12-03", 16, 0) {
+		t.Fatalf("regular close: %v", time.Unix(got, 0).UTC())
+	}
+	early := "2026-12-24T18:00:00Z"
+	half := []MarketSession{{Market: "xetra", Status: SessionClosed}, {Market: "nyse", Status: SessionEarlyClose, CloseAt: &early}}
+	if got := nyseCloseAt("2026-12-24", half, ny, late); got != nyTime(t, "2026-12-24", 13, 0) {
+		t.Fatalf("early close: %v", time.Unix(got, 0).UTC())
+	}
+	mid := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	if got := nyseCloseAt("2026-12-03", nil, ny, mid); got != mid.Unix() {
+		t.Fatalf("capped at now: %v", time.Unix(got, 0).UTC())
 	}
 }

@@ -324,7 +324,7 @@ type LargeCapMover struct {
 	Symbol, Name     string
 	Price, ChangePct float64
 	MarketCap        float64
-	Timestamp        int64 // unix seconds, from the FMP quote
+	Timestamp        int64 // unix seconds, the session bar's open
 }
 
 // MarketHeatmapTile is one heatmap cell.

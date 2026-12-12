@@ -1285,8 +1285,8 @@ func TestDocMoversFromEdition(t *testing.T) {
 // only when movers are drawn.
 func TestDocMoversDataNote(t *testing.T) {
 	notes := map[string]string{
-		LanguageEn:   "Large-cap movers: Financial Modeling Prep.",
-		LanguagePtPT: "Maiores variações (grandes empresas): Financial Modeling Prep.",
+		LanguageEn:   "Large-cap movers: the 150 largest US companies in the S&P 500, Yahoo Finance prices.",
+		LanguagePtPT: "Maiores variações: 150 maiores empresas dos EUA no S&P 500, preços Yahoo Finance.",
 	}
 	for lang, note := range notes {
 		mk := func(withMovers bool) *export.Doc {

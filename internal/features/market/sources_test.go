@@ -28,7 +28,7 @@ type historyStub struct {
 	fmpStatus, yahooStatus map[string]int                // symbol to a failing status
 	yahooZone              string                        // exchange time zone
 	yahooOpen              time.Duration                 // session open after local midnight
-	yahooCurrency          string
+	yahooCurrency          string                        // "" is USD, "none" sends none
 
 	mu    sync.Mutex
 	calls []historyCall
@@ -128,8 +128,12 @@ func (h *historyStub) serveYahoo(w http.ResponseWriter, symbol, period1 string) 
 		}
 	}
 	meta := map[string]any{"symbol": symbol, "exchangeTimezoneName": zone, "dataGranularity": "1d"}
-	if h.yahooCurrency != "none" {
+	switch h.yahooCurrency {
+	case "":
 		meta["currency"] = "USD"
+	case "none":
+	default:
+		meta["currency"] = h.yahooCurrency
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"chart": map[string]any{"result": []any{map[string]any{
 		"meta": meta, "timestamp": timestamps,
@@ -313,7 +317,7 @@ func TestSweepStopsFMPButNotYahooAfter429(t *testing.T) {
 }
 
 func TestSweepStopsYahooAfter429(t *testing.T) {
-	for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden, 999} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			dates := weekdays(10)
 			want := seriesAt(dates, 40)
@@ -325,6 +329,11 @@ func TestSweepStopsYahooAfter429(t *testing.T) {
 			for _, s := range []string{"AAA", "BBB", "CCC"} {
 				addWatchlistSymbol(t, app, s)
 			}
+			old := seriesAt(dates, 40)
+			delete(old, dates[9])
+			for _, s := range []string{"AAA", "BBB", "CCC"} {
+				seedHistory(t, app, svc, s, "yahoo", old, true)
+			}
 
 			market.Sweep(context.Background(), app.Deps, svc)
 
@@ -332,6 +341,8 @@ func TestSweepStopsYahooAfter429(t *testing.T) {
 				t.Errorf("Yahoo calls %v, want none after the refusal", calls)
 			}
 			requireHistory(t, app, "AAA", "yahoo", want, dates[9])
+			requireHistory(t, app, "BBB", "yahoo", old, dates[8])
+			requireHistory(t, app, "CCC", "yahoo", old, dates[8])
 		})
 	}
 }
@@ -362,6 +373,11 @@ func TestSweepRebuildDropsOtherProvider(t *testing.T) {
 	app, svc := sourcesApp(t, stub, market.SourceFMPThenYahoo)
 	addWatchlistSymbol(t, app, "SPY")
 	seedHistory(t, app, svc, "SPY", "fmp", seriesAt(dates, 490), false)
+	// As if a request had stored this bar while the rebuild was running.
+	if _, err := app.Deps.DB.Exec(context.Background(),
+		`UPDATE market_price_bars SET updated_at = now() + interval '1 hour' WHERE instrument_key = 'SPY' AND date = $1::date`, dates[4]); err != nil {
+		t.Fatal(err)
+	}
 
 	market.Sweep(context.Background(), app.Deps, svc)
 
@@ -434,8 +450,9 @@ func TestSweepYahooAppendsAheadOfUTC(t *testing.T) {
 
 	market.Sweep(context.Background(), app.Deps, svc)
 
-	if calls := stub.to("yahoo", "BHP.AX"); len(calls) != 1 {
-		t.Errorf("Yahoo calls %v, want one: nothing changed but a new day", calls)
+	calls := stub.to("yahoo", "BHP.AX")
+	if len(calls) != 1 || calls[0].from.Format("2006-01-02") != "2024-01-10" {
+		t.Errorf("Yahoo calls %v, want one from the day before the anchor", calls)
 	}
 	requireHistory(t, app, "BHP.AX", "yahoo", fresh, dates[4])
 }
@@ -536,5 +553,79 @@ func TestSweepPauseEndsWithTheContext(t *testing.T) {
 	}
 	if calls := stub.to("yahoo", ""); len(calls) != 1 {
 		t.Errorf("Yahoo calls %v, want one before the pause", calls)
+	}
+}
+
+func TestSweepStoresPenceAsPounds(t *testing.T) {
+	dates := weekdays(3)
+	stub := &historyStub{yahoo: map[string]map[string]float64{"VOD.L": seriesAt(dates, 250)}, yahooCurrency: "GBp"}
+	app, svc := sourcesApp(t, stub, market.SourceFMPThenYahoo)
+	addWatchlistSymbol(t, app, "VOD.L")
+
+	market.Sweep(context.Background(), app.Deps, svc)
+
+	pound := 0.01 // a variable, so the products round as they do in the client
+	requireHistory(t, app, "VOD.L", "yahoo", map[string]float64{dates[0]: 250 * pound, dates[1]: 251 * pound, dates[2]: 252 * pound}, dates[2])
+	if got := barCurrencies(t, app, "VOD.L"); got[dates[0]] != "GBP" {
+		t.Errorf("bar currencies %v, want GBP", got)
+	}
+}
+
+// Without a currency nobody can tell 250 pence from 250 pounds.
+func TestSweepRefusesForeignListingWithoutCurrency(t *testing.T) {
+	dates := weekdays(3)
+	old := map[string]float64{dates[0]: 2.5, dates[1]: 2.51, dates[2]: 2.52}
+	stub := &historyStub{
+		yahoo:         map[string]map[string]float64{"VOD.L": seriesAt(dates, 250), "BP.L": seriesAt(dates, 400)},
+		yahooCurrency: "none",
+	}
+	app, svc := sourcesApp(t, stub, market.SourceFMPThenYahoo)
+	addWatchlistSymbol(t, app, "VOD.L")
+	addWatchlistSymbol(t, app, "BP.L")
+	seedHistory(t, app, svc, "VOD.L", "yahoo", old, true)
+
+	market.Sweep(context.Background(), app.Deps, svc)
+
+	requireHistory(t, app, "VOD.L", "yahoo", old, dates[2])
+	requireHistory(t, app, "BP.L", "yahoo", nil, "")
+}
+
+// A rebuild replaces everything, so a cut-off answer would lose the history
+// for good: later sweeps only extend it.
+func TestSweepRefusesTruncatedRebuild(t *testing.T) {
+	dates := weekdays(10)
+	old := seriesAt(dates, 100)
+	for _, provider := range []string{"fmp", "yahoo"} {
+		t.Run(provider, func(t *testing.T) {
+			stub := &historyStub{yahoo: map[string]map[string]float64{"HIMS": seriesAt(dates[6:], 50)}}
+			app, svc := sourcesApp(t, stub, market.SourceYahoo)
+			addWatchlistSymbol(t, app, "HIMS")
+			seedHistory(t, app, svc, "HIMS", provider, old, true)
+
+			market.Sweep(context.Background(), app.Deps, svc)
+
+			requireHistory(t, app, "HIMS", provider, old, dates[9])
+		})
+	}
+}
+
+// Opening a stock's chart stores the primary provider's candles. They must not
+// land in a history that Yahoo built.
+func TestHistoryRequestLeavesYahooHistoryAlone(t *testing.T) {
+	dates := weekdays(5)
+	old := seriesAt(dates, 40)
+	app, svc := ingestApp(t, newCandleStub(t, seriesAt(dates, 90)))
+	seedHistory(t, app, svc, "HIMS", "yahoo", old, true)
+	seedHistory(t, app, svc, "AAPL", "fmp", old, true)
+
+	for _, symbol := range []string{"HIMS", "AAPL"} {
+		if _, err := svc.History(context.Background(), symbol, &dates[0], &dates[4]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	requireHistory(t, app, "HIMS", "yahoo", old, dates[4])
+	if got := storedCloses(t, app, "AAPL")[dates[0]]; got != 90 {
+		t.Errorf("AAPL close %v, want 90: other histories are still refreshed", got)
 	}
 }

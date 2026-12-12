@@ -2,6 +2,7 @@ package market_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"norviq-api/internal/features/market"
@@ -77,12 +78,17 @@ func TestIngestionSymbols(t *testing.T) {
 	}
 }
 
-func TestIngestionSymbolsMergesShareClassSpelling(t *testing.T) {
+// Portfolio, tax and zones look bars up under the symbol as the user wrote it,
+// so a user's BRK-B keeps its own history beside the large cap's BRK.B.
+func TestIngestionSymbolsKeepsTheUsersShareClassSpelling(t *testing.T) {
 	app := testutil.NewApp(t, nil)
 	addWatchlistSymbol(t, app, "BRK-B")
 
 	got := ingestionSymbols(t, app, true, market.SourceYahoo)
-	if len(got) != 150 || got[0] != (market.IngestionSymbol{Symbol: "BRK.B"}) {
-		t.Fatalf("%d symbols starting with %+v, want 150 starting with the user's BRK.B", len(got), got[0])
+	if len(got) != 151 || got[0] != (market.IngestionSymbol{Symbol: "BRK-B"}) {
+		t.Fatalf("%d symbols starting with %+v, want 151 starting with the user's BRK-B", len(got), got[0])
+	}
+	if !slices.Contains(got, market.IngestionSymbol{Symbol: "BRK.B", LargeCapOnly: true}) {
+		t.Error("the large cap BRK.B is missing")
 	}
 }

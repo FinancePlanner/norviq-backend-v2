@@ -47,6 +47,9 @@ type IngestionSymbol struct {
 // hold (and, with Cadence on, watch or buy regularly), then the US large caps,
 // each group sorted. The large caps join only with Cadence on and a source
 // that includes Yahoo, because FMP's daily cap cannot carry them.
+//
+// A user's symbol is kept as written, because every reader looks bars up by
+// that spelling: a user's BRK-B has its own history beside the large cap BRK.B.
 func IngestionSymbols(ctx context.Context, q *marketdatadb.Queries, cadence bool, source HistorySource) ([]IngestionSymbol, error) {
 	raw, err := q.HistoryIngestionSymbols(ctx, cadence)
 	if err != nil {
@@ -64,10 +67,6 @@ func IngestionSymbols(ctx context.Context, q *marketdatadb.Queries, cadence bool
 	}
 	held := map[string]bool{}
 	for _, s := range raw {
-		// A user's BRK-B is the large cap's BRK.B: one history, not two.
-		if dotted := dotShareClass(s); large[dotted] {
-			s = dotted
-		}
 		held[s] = true
 	}
 	out := make([]IngestionSymbol, 0, len(held)+len(large))

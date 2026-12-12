@@ -3,9 +3,11 @@ package market
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"norviq-api/internal/config"
@@ -19,13 +21,17 @@ import (
 
 const (
 	// providerFMP is the FMP path: the primary provider, then FMP.
-	providerFMP = "fmp"
-	// providerYahoo is also the provider name stored with Yahoo's bars.
-	providerYahoo = "yahoo"
+	providerFMP   = "fmp"
+	providerYahoo = marketdata.ProviderYahoo
 
 	defaultYahooPause = 2 * time.Second
 	// historyYears is how far back a full history goes.
 	historyYears = 30
+	// minRebuildShare is the least share of the stored bars that a rebuild must
+	// bring. Less reads as a cut-off answer.
+	minRebuildShare = 0.9
+	// statusYahooDenied is Yahoo's own code for a blocked client.
+	statusYahooDenied = 999
 )
 
 // Why a symbol got no update; the values of the "reason" log field.
@@ -285,12 +291,19 @@ func (s *sweeper) fetchYahoo(ctx context.Context, symbol string, from time.Time)
 	if series == nil || len(series.Bars) == 0 {
 		return nil, errNoBars
 	}
+	// Yahoo quotes London in pence: without a currency a close of 250 could be
+	// 2.50 pounds. Only a symbol without an exchange suffix is surely in USD.
+	if series.Currency == nil && strings.Contains(yahoochart.ChartSymbol(symbol), ".") {
+		return nil, errors.New("yahoo sent no currency for a foreign listing")
+	}
 	return series, nil
 }
 
 // storeYahoo writes series and its anchor in one transaction, so readers never
 // see half a history. rebuild also drops the bars series does not have: they
-// are another provider's, or from before a split.
+// are another provider's, or from before a split. A rebuild that would lose a
+// good part of the stored history is refused, because later sweeps only extend
+// it and would never bring the rest back.
 //
 // Like the FMP fallback it fills market_price_bars only; price_history feeds
 // the charts users see.
@@ -306,6 +319,13 @@ func (s *sweeper) storeYahoo(ctx context.Context, symbol string, series *yahooch
 	return pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
 		q := marketdatadb.New(tx)
 		if rebuild {
+			stored, err := q.CountBarsSince(ctx, marketdatadb.CountBarsSinceParams{InstrumentKey: symbol, FromDate: today.AddDate(-historyYears, 0, 0)})
+			if err != nil {
+				return err
+			}
+			if float64(len(bars)) < minRebuildShare*float64(stored) {
+				return fmt.Errorf("yahoo sent %d bars to replace %d stored ones", len(bars), stored)
+			}
 			if err := q.DeleteMarketHistoryAnchor(ctx, symbol); err != nil {
 				return err
 			}
@@ -314,7 +334,7 @@ func (s *sweeper) storeYahoo(ctx context.Context, symbol string, series *yahooch
 			return err
 		}
 		if rebuild {
-			if err := q.DeleteStaleBars(ctx, symbol); err != nil {
+			if err := q.DeleteStaleBars(ctx, marketdatadb.DeleteStaleBarsParams{InstrumentKey: symbol, Provider: providerYahoo}); err != nil {
 				return err
 			}
 		}
@@ -348,7 +368,7 @@ func isRefusal(err error) bool {
 		return false
 	}
 	switch status.Code {
-	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusForbidden, statusYahooDenied:
 		return true
 	}
 	return false

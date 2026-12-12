@@ -177,13 +177,18 @@ ORDER BY date DESC
 LIMIT 1;
 
 -- name: DeleteStaleBars :exec
--- For the end of a transaction that rewrote the whole history: removes every
--- bar it did not write. The upsert stamps an inserted bar's created_at and an
--- updated bar's updated_at with the transaction's time, so an older stamp is a
--- bar the new history no longer has.
+-- For the end of a transaction that rewrote the whole history from provider:
+-- removes every bar it did not write. The upsert stamps an inserted bar's
+-- created_at and an updated bar's updated_at with the transaction's time, so an
+-- older stamp is a bar the new history no longer has. The provider check
+-- catches a bar that a request stored after the transaction began.
 DELETE FROM market_price_bars
 WHERE instrument_key = $1
-  AND COALESCE(updated_at, created_at, '-infinity'::timestamptz) < now();
+  AND (provider <> $2 OR COALESCE(updated_at, created_at, '-infinity'::timestamptz) < now());
+
+-- name: CountBarsSince :one
+SELECT count(*) FROM market_price_bars
+WHERE instrument_key = $1 AND date >= sqlc.arg(from_date)::date;
 
 -- name: DeleteMarketHistoryAnchor :exec
 DELETE FROM market_history_anchors WHERE instrument_key = $1;

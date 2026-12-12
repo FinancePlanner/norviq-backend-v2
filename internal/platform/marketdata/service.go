@@ -45,6 +45,9 @@ type Service struct {
 	basicFinancialsFlight singleflight.Group
 }
 
+// ProviderYahoo is the provider name stored with Yahoo's daily bars.
+const ProviderYahoo = "yahoo"
+
 // DailySource is a provider of daily closes by date range
 // (yahoochart.Client).
 type DailySource interface {
@@ -524,7 +527,17 @@ func (s *Service) upsertHistoryBars(ctx context.Context, symbol, currency, provi
 	if err := s.upsertPriceHistory(ctx, symbol, bars); err != nil {
 		return err
 	}
-	// Best-effort dual-write into the canonical scenario store.
+	// Best-effort dual-write into the canonical scenario store. A history that
+	// Yahoo built stays Yahoo's: two providers' closes in one series read as
+	// price moves.
+	providers, err := s.Q.LatestBarProvider(ctx, strings.ToUpper(symbol))
+	if err != nil {
+		s.logger().Warn("market history canonical dual-write failed", "symbol", symbol, "error", err)
+		return nil
+	}
+	if len(providers) > 0 && providers[0] == ProviderYahoo && provider != ProviderYahoo {
+		return nil
+	}
 	if err := s.UpsertMarketPriceBars(ctx, symbol, currency, provider, currencyKnown, priceBarsFromProvider(bars)); err != nil {
 		s.logger().Warn("market history canonical dual-write failed", "symbol", symbol, "error", err)
 	}

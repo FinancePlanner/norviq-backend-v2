@@ -11,12 +11,14 @@ import (
 
 type Querier interface {
 	AnchoredSymbols(ctx context.Context) ([]string, error)
+	CountBarsSince(ctx context.Context, arg CountBarsSinceParams) (int64, error)
 	DeleteMarketHistoryAnchor(ctx context.Context, instrumentKey string) error
-	// For the end of a transaction that rewrote the whole history: removes every
-	// bar it did not write. The upsert stamps an inserted bar's created_at and an
-	// updated bar's updated_at with the transaction's time, so an older stamp is a
-	// bar the new history no longer has.
-	DeleteStaleBars(ctx context.Context, instrumentKey string) error
+	// For the end of a transaction that rewrote the whole history from provider:
+	// removes every bar it did not write. The upsert stamps an inserted bar's
+	// created_at and an updated bar's updated_at with the transaction's time, so an
+	// older stamp is a bar the new history no longer has. The provider check
+	// catches a bar that a request stored after the transaction began.
+	DeleteStaleBars(ctx context.Context, arg DeleteStaleBarsParams) error
 	GetAnalystEstimatesCache(ctx context.Context, arg GetAnalystEstimatesCacheParams) (GetAnalystEstimatesCacheRow, error)
 	GetBasicFinancialsCache(ctx context.Context, arg GetBasicFinancialsCacheParams) (GetBasicFinancialsCacheRow, error)
 	GetFinancialGrowthCache(ctx context.Context, arg GetFinancialGrowthCacheParams) (GetFinancialGrowthCacheRow, error)

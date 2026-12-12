@@ -36,6 +36,23 @@ func (q *Queries) AnchoredSymbols(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const countBarsSince = `-- name: CountBarsSince :one
+SELECT count(*) FROM market_price_bars
+WHERE instrument_key = $1 AND date >= $2::date
+`
+
+type CountBarsSinceParams struct {
+	InstrumentKey string
+	FromDate      time.Time
+}
+
+func (q *Queries) CountBarsSince(ctx context.Context, arg CountBarsSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countBarsSince, arg.InstrumentKey, arg.FromDate)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteMarketHistoryAnchor = `-- name: DeleteMarketHistoryAnchor :exec
 DELETE FROM market_history_anchors WHERE instrument_key = $1
 `
@@ -48,15 +65,21 @@ func (q *Queries) DeleteMarketHistoryAnchor(ctx context.Context, instrumentKey s
 const deleteStaleBars = `-- name: DeleteStaleBars :exec
 DELETE FROM market_price_bars
 WHERE instrument_key = $1
-  AND COALESCE(updated_at, created_at, '-infinity'::timestamptz) < now()
+  AND (provider <> $2 OR COALESCE(updated_at, created_at, '-infinity'::timestamptz) < now())
 `
 
-// For the end of a transaction that rewrote the whole history: removes every
-// bar it did not write. The upsert stamps an inserted bar's created_at and an
-// updated bar's updated_at with the transaction's time, so an older stamp is a
-// bar the new history no longer has.
-func (q *Queries) DeleteStaleBars(ctx context.Context, instrumentKey string) error {
-	_, err := q.db.Exec(ctx, deleteStaleBars, instrumentKey)
+type DeleteStaleBarsParams struct {
+	InstrumentKey string
+	Provider      string
+}
+
+// For the end of a transaction that rewrote the whole history from provider:
+// removes every bar it did not write. The upsert stamps an inserted bar's
+// created_at and an updated bar's updated_at with the transaction's time, so an
+// older stamp is a bar the new history no longer has. The provider check
+// catches a bar that a request stored after the transaction began.
+func (q *Queries) DeleteStaleBars(ctx context.Context, arg DeleteStaleBarsParams) error {
+	_, err := q.db.Exec(ctx, deleteStaleBars, arg.InstrumentKey, arg.Provider)
 	return err
 }
 

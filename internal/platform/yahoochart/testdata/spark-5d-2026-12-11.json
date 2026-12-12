@@ -1,0 +1,75 @@
+{
+ "NFLX": {
+  "timestamp": [
+   1796653800,
+   1796826600,
+   1796913000,
+   1796999400
+  ],
+  "symbol": "NFLX",
+  "end": null,
+  "fulldayChange": 2.18,
+  "fulldayChangePercent": 3.634,
+  "fulldayPrice": 61.89,
+  "close": [
+   58.98,
+   59.94,
+   59.99,
+   61.89
+  ],
+  "start": null,
+  "previousClose": null,
+  "chartPreviousClose": 57.98,
+  "dataGranularity": 300
+ },
+ "AAPL": {
+  "timestamp": [
+   1796653800,
+   1796740200,
+   1796826600,
+   1796913000,
+   1796999400
+  ],
+  "symbol": "AAPL",
+  "end": null,
+  "fulldayChange": -1.969,
+  "fulldayChangePercent": -0.577,
+  "fulldayPrice": 338.65,
+  "close": [
+   349.46,
+   354.05,
+   352.27,
+   341.43,
+   338.65
+  ],
+  "start": null,
+  "previousClose": null,
+  "chartPreviousClose": 345.87,
+  "dataGranularity": 300
+ },
+ "BRK-B": {
+  "timestamp": [
+   1796653800,
+   1796740200,
+   1796826600,
+   1796913000,
+   1796999400
+  ],
+  "symbol": "BRK-B",
+  "end": null,
+  "fulldayChange": -2.201,
+  "fulldayChangePercent": -0.391,
+  "fulldayPrice": 560.72,
+  "close": [
+   576.28,
+   577.37,
+   571.49,
+   563.55,
+   560.72
+  ],
+  "start": null,
+  "previousClose": null,
+  "chartPreviousClose": 581.95,
+  "dataGranularity": 300
+ }
+}

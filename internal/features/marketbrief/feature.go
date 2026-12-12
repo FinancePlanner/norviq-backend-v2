@@ -17,10 +17,8 @@ import (
 	"norviq-api/internal/config"
 	"norviq-api/internal/features/aiplatform"
 	"norviq-api/internal/features/earnings"
-	"norviq-api/internal/features/market"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
-	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/newsprovider"
 	"norviq-api/internal/platform/push"
 	"norviq-api/internal/platform/swiftjson"
@@ -254,21 +252,19 @@ func (h *handlers) updateNotificationPreferences(c *echo.Context) error {
 }
 
 // moversSource is the movers wiring: nil (no block, no missing key) when the
-// kill switch is off, the service cannot be loaded, or it has no FMP key. The
-// service is loaded only when the feature is on. It never returns a typed nil.
-func moversSource(enabled bool, load func() (*marketdata.Service, error), logger *slog.Logger) MoversSource {
-	if !enabled {
+// kill switch is off or the embedded universe cannot be read. The movers are
+// Yahoo spark quotes for a fixed universe (movers_yahoo.go). It never returns
+// a typed nil.
+func moversSource(enabled bool, spark SparkSource, logger *slog.Logger) MoversSource {
+	if !enabled || spark == nil {
 		return nil
 	}
-	svc, err := load()
+	universe, err := loadMoversUniverse(moversUniverseJSON)
 	if err != nil {
 		logger.Warn("market_brief_movers_unwired", "error", err.Error())
 		return nil
 	}
-	if svc == nil || svc.FMP == nil {
-		return nil
-	}
-	return svc
+	return &yahooMovers{spark: spark, universe: universe, logger: logger}
 }
 
 // NewLiveGenerator is MarketBriefGenerator.live: Yahoo quotes, the shared
@@ -308,7 +304,7 @@ func NewLiveGenerator(d *server.Deps, s Settings) (*LLMGenerator, error) {
 		Now:      time.Now,
 		Logger:   d.Logger,
 	}
-	g.Movers = moversSource(s.IsMoversEnabled(), func() (*marketdata.Service, error) { return market.SharedService(d) }, d.Logger)
+	g.Movers = moversSource(s.IsMoversEnabled(), yahoo, d.Logger)
 	// A nil *AnthropicClient inside ai.ChatClient would be a non-nil
 	// interface, so it is checked before it becomes a rung.
 	if c := ai.ClaudeClient(p.Config, ai.ClientRequest{

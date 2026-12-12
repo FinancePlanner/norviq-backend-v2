@@ -113,7 +113,7 @@ func BuildDoc(r Response, e *Edition, baseURL string) export.Doc {
 			doc.Catalysts = docCatalysts(e.Catalysts, lang)
 			doc.Movers = docMovers(e, r.Narrative, r.Items, lang)
 			if doc.Movers != nil {
-				// The market data are Yahoo's; the movers are FMP figures.
+				// The movers are Yahoo figures for a fixed large-cap list; say so.
 				doc.MarketNotes = append(doc.MarketNotes, str.moversNote)
 			}
 		}
@@ -312,7 +312,7 @@ func docStringsFor(lang string) docStrings {
 			spread: "Spread 5s10s dos EUA", bitcoinNote: "A variação da Bitcoin é desde as 00:00 UTC.",
 			intradayChart: "gráfico intradiário", quote: "cotação",
 			movers:     "Maiores variações (grandes empresas)",
-			moversNote: "Maiores variações (grandes empresas): Financial Modeling Prep.",
+			moversNote: "Maiores variações: 150 maiores empresas dos EUA no S&P 500, preços Yahoo Finance.",
 			marketData: "Dados de mercado", published: "Publicado", lisbon: "Lisboa",
 			closed: "encerrado (feriado)", shortened: "sessão reduzida", closesAt: "fecha às %s",
 			markets: docMarketsPT, names: docNamesPT,
@@ -328,7 +328,7 @@ func docStringsFor(lang string) docStrings {
 		spread: "US 5s10s spread", bitcoinNote: "Bitcoin's move is from 00:00 UTC.",
 		intradayChart: "intraday chart", quote: "quote",
 		movers:     "Large-cap movers",
-		moversNote: "Large-cap movers: Financial Modeling Prep.",
+		moversNote: "Large-cap movers: the 150 largest US companies in the S&P 500, Yahoo Finance prices.",
 		marketData: "Market data", published: "Published", lisbon: "Lisbon",
 		closed: "closed", holidayName: true, shortened: "shortened session", closesAt: "closes %s",
 		markets: docMarketsEN, names: docNamesEN,

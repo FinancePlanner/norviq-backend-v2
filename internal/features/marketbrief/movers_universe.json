@@ -1,0 +1,756 @@
+{
+ "source": "S&P 500 constituents (Wikipedia), Finnhub profile2 market cap, US-domiciled, one share class per company, top 150, Yahoo spark checked",
+ "asOf": "2026-12-12",
+ "rows": [
+  {
+   "symbol": "AAPL",
+   "name": "Apple Inc.",
+   "marketCap": 4921323207028
+  },
+  {
+   "symbol": "GOOGL",
+   "name": "Alphabet Inc.",
+   "marketCap": 3305241900000
+  },
+  {
+   "symbol": "MSFT",
+   "name": "Microsoft Corporation",
+   "marketCap": 3266857195475
+  },
+  {
+   "symbol": "NVDA",
+   "name": "NVIDIA Corporation",
+   "marketCap": 3060719992562
+  },
+  {
+   "symbol": "AMZN",
+   "name": "Amazon.com Inc",
+   "marketCap": 2729127816254
+  },
+  {
+   "symbol": "META",
+   "name": "Meta Platforms, Inc.",
+   "marketCap": 1757006798701
+  },
+  {
+   "symbol": "AVGO",
+   "name": "Broadcom Inc",
+   "marketCap": 1674589381897
+  },
+  {
+   "symbol": "TSLA",
+   "name": "Tesla Inc",
+   "marketCap": 1380184511265
+  },
+  {
+   "symbol": "LLY",
+   "name": "Eli Lilly and Company",
+   "marketCap": 1293392645548
+  },
+  {
+   "symbol": "BRK-B",
+   "name": "Berkshire Hathaway Inc",
+   "marketCap": 1192271234433
+  },
+  {
+   "symbol": "WMT",
+   "name": "Walmart Inc.",
+   "marketCap": 979897000000
+  },
+  {
+   "symbol": "MU",
+   "name": "Micron Technology, Inc.",
+   "marketCap": 969347078005
+  },
+  {
+   "symbol": "JPM",
+   "name": "JPMorgan Chase & Co.",
+   "marketCap": 804384134206
+  },
+  {
+   "symbol": "V",
+   "name": "Visa Inc.",
+   "marketCap": 768738890000
+  },
+  {
+   "symbol": "XOM",
+   "name": "Exxonmobil Holdings Corp",
+   "marketCap": 763792750000
+  },
+  {
+   "symbol": "AMD",
+   "name": "Advanced Micro Devices, Inc.",
+   "marketCap": 689295902804
+  },
+  {
+   "symbol": "JNJ",
+   "name": "Johnson & Johnson",
+   "marketCap": 622241572957
+  },
+  {
+   "symbol": "MA",
+   "name": "Mastercard Incorporated",
+   "marketCap": 576134919815
+  },
+  {
+   "symbol": "ABBV",
+   "name": "AbbVie Inc.",
+   "marketCap": 513987456804
+  },
+  {
+   "symbol": "COST",
+   "name": "Costco Wholesale Corp",
+   "marketCap": 465505519404
+  },
+  {
+   "symbol": "CSCO",
+   "name": "Cisco Systems Inc",
+   "marketCap": 463553071629
+  },
+  {
+   "symbol": "PLTR",
+   "name": "Palantir Technologies Inc.",
+   "marketCap": 433299891765
+  },
+  {
+   "symbol": "KO",
+   "name": "Coca-Cola Co",
+   "marketCap": 405153164033
+  },
+  {
+   "symbol": "PG",
+   "name": "The Procter & Gamble Company",
+   "marketCap": 401115551268
+  },
+  {
+   "symbol": "CVX",
+   "name": "Chevron Corporation",
+   "marketCap": 390077234477
+  },
+  {
+   "symbol": "UNH",
+   "name": "UnitedHealth Group Incorporated",
+   "marketCap": 365294176644
+  },
+  {
+   "symbol": "PANW",
+   "name": "Palo Alto Networks, Inc.",
+   "marketCap": 361092215985
+  },
+  {
+   "symbol": "GE",
+   "name": "General Electric Company",
+   "marketCap": 357736104200
+  },
+  {
+   "symbol": "HD",
+   "name": "The Home Depot, Inc.",
+   "marketCap": 345276823864
+  },
+  {
+   "symbol": "MRK",
+   "name": "Merck & Co Inc",
+   "marketCap": 343088254381
+  },
+  {
+   "symbol": "BAC",
+   "name": "Bank of America Corporation",
+   "marketCap": 312786471155
+  },
+  {
+   "symbol": "ORCL",
+   "name": "Oracle Corporation",
+   "marketCap": 302223353313
+  },
+  {
+   "symbol": "INTC",
+   "name": "Intel Corp",
+   "marketCap": 290464743345
+  },
+  {
+   "symbol": "PM",
+   "name": "Philip Morris International Inc.",
+   "marketCap": 279716346722
+  },
+  {
+   "symbol": "RTX",
+   "name": "RTX Corporation",
+   "marketCap": 278038732942
+  },
+  {
+   "symbol": "IBM",
+   "name": "International Business Machines Corporation",
+   "marketCap": 260191757658
+  },
+  {
+   "symbol": "TXN",
+   "name": "Texas Instruments Incorporated",
+   "marketCap": 259985922747
+  },
+  {
+   "symbol": "AMGN",
+   "name": "Amgen Inc",
+   "marketCap": 255483326492
+  },
+  {
+   "symbol": "NFLX",
+   "name": "Netflix, Inc.",
+   "marketCap": 254140533888
+  },
+  {
+   "symbol": "MS",
+   "name": "Morgan Stanley",
+   "marketCap": 253463178755
+  },
+  {
+   "symbol": "WFC",
+   "name": "Wells Fargo & Company",
+   "marketCap": 250354320000
+  },
+  {
+   "symbol": "TMO",
+   "name": "Thermo Fisher Scientific Inc.",
+   "marketCap": 248742125392
+  },
+  {
+   "symbol": "AMAT",
+   "name": "Applied Materials Inc",
+   "marketCap": 245912025035
+  },
+  {
+   "symbol": "CAT",
+   "name": "Caterpillar Inc",
+   "marketCap": 242524919524
+  },
+  {
+   "symbol": "ANET",
+   "name": "Arista Networks, Inc.",
+   "marketCap": 239490557607
+  },
+  {
+   "symbol": "CRWD",
+   "name": "CrowdStrike Holdings, Inc.",
+   "marketCap": 238480050879
+  },
+  {
+   "symbol": "GS",
+   "name": "The Goldman Sachs Group, Inc.",
+   "marketCap": 228593078431
+  },
+  {
+   "symbol": "LRCX",
+   "name": "Lam Research Corporation",
+   "marketCap": 227536495139
+  },
+  {
+   "symbol": "DIS",
+   "name": "The Walt Disney Company",
+   "marketCap": 224947512850
+  },
+  {
+   "symbol": "GILD",
+   "name": "Gilead Sciences, Inc.",
+   "marketCap": 206181488566
+  },
+  {
+   "symbol": "AXP",
+   "name": "American Express Company",
+   "marketCap": 201514282743
+  },
+  {
+   "symbol": "MCD",
+   "name": "McDonald's Corp",
+   "marketCap": 200287595575
+  },
+  {
+   "symbol": "DELL",
+   "name": "Dell Technologies Inc",
+   "marketCap": 188287414920
+  },
+  {
+   "symbol": "VZ",
+   "name": "Verizon Communications Inc",
+   "marketCap": 185387880000
+  },
+  {
+   "symbol": "KLAC",
+   "name": "KLA Corporation",
+   "marketCap": 185150957373
+  },
+  {
+   "symbol": "APH",
+   "name": "Amphenol Corp",
+   "marketCap": 184058737486
+  },
+  {
+   "symbol": "PEP",
+   "name": "PepsiCo, Inc.",
+   "marketCap": 182566421184
+  },
+  {
+   "symbol": "GEV",
+   "name": "GE Vernova Inc.",
+   "marketCap": 181285263312
+  },
+  {
+   "symbol": "UNP",
+   "name": "Union Pacific Corporation",
+   "marketCap": 180652129883
+  },
+  {
+   "symbol": "ABT",
+   "name": "Abbott Laboratories",
+   "marketCap": 180295126339
+  },
+  {
+   "symbol": "C",
+   "name": "Citigroup Inc.",
+   "marketCap": 178232413597
+  },
+  {
+   "symbol": "BLK",
+   "name": "BlackRock, Inc.",
+   "marketCap": 176146436092
+  },
+  {
+   "symbol": "WELL",
+   "name": "Welltower Inc.",
+   "marketCap": 172104870000
+  },
+  {
+   "symbol": "DE",
+   "name": "Deere & Co",
+   "marketCap": 169653697351
+  },
+  {
+   "symbol": "NEE",
+   "name": "NextEra Energy, Inc.",
+   "marketCap": 167868365514
+  },
+  {
+   "symbol": "TMUS",
+   "name": "T-Mobile US Inc",
+   "marketCap": 167651064107
+  },
+  {
+   "symbol": "QCOM",
+   "name": "QUALCOMM Incorporated",
+   "marketCap": 166545507358
+  },
+  {
+   "symbol": "ADI",
+   "name": "Analog Devices, Inc.",
+   "marketCap": 163439060262
+  },
+  {
+   "symbol": "PFE",
+   "name": "Pfizer Inc.",
+   "marketCap": 158569920492
+  },
+  {
+   "symbol": "DHR",
+   "name": "Danaher Corporation",
+   "marketCap": 156444144758
+  },
+  {
+   "symbol": "SCHW",
+   "name": "The Charles Schwab Corporation",
+   "marketCap": 155962053363
+  },
+  {
+   "symbol": "COP",
+   "name": "ConocoPhillips",
+   "marketCap": 151776335510
+  },
+  {
+   "symbol": "T",
+   "name": "AT&T Inc.",
+   "marketCap": 151772746310
+  },
+  {
+   "symbol": "APP",
+   "name": "AppLovin Corporation",
+   "marketCap": 148608003603
+  },
+  {
+   "symbol": "TJX",
+   "name": "The TJX Companies, Inc.",
+   "marketCap": 147862487887
+  },
+  {
+   "symbol": "VRTX",
+   "name": "Vertex Pharmaceuticals Incorporated",
+   "marketCap": 141654240000
+  },
+  {
+   "symbol": "LMT",
+   "name": "Lockheed Martin Corporation",
+   "marketCap": 140991365600
+  },
+  {
+   "symbol": "BX",
+   "name": "Blackstone Inc.",
+   "marketCap": 139792796973
+  },
+  {
+   "symbol": "ISRG",
+   "name": "Intuitive Surgical, Inc.",
+   "marketCap": 139583026776
+  },
+  {
+   "symbol": "WDC",
+   "name": "Western Digital Corp",
+   "marketCap": 137043490000
+  },
+  {
+   "symbol": "SPGI",
+   "name": "S&P Global Inc.",
+   "marketCap": 133322103953
+  },
+  {
+   "symbol": "IBKR",
+   "name": "Interactive Brokers Group Inc",
+   "marketCap": 131398598400
+  },
+  {
+   "symbol": "CRM",
+   "name": "Salesforce, Inc.",
+   "marketCap": 130981798584
+  },
+  {
+   "symbol": "MRVL",
+   "name": "Marvell Technology, Inc.",
+   "marketCap": 130728852168
+  },
+  {
+   "symbol": "PGR",
+   "name": "The Progressive Corporation",
+   "marketCap": 128959974764
+  },
+  {
+   "symbol": "LOW",
+   "name": "Lowe's Companies Inc",
+   "marketCap": 128272383915
+  },
+  {
+   "symbol": "UBER",
+   "name": "Uber Technologies, Inc.",
+   "marketCap": 127230670038
+  },
+  {
+   "symbol": "FTNT",
+   "name": "Fortinet, Inc.",
+   "marketCap": 127185609187
+  },
+  {
+   "symbol": "BA",
+   "name": "Boeing Co",
+   "marketCap": 126688968312
+  },
+  {
+   "symbol": "MO",
+   "name": "Altria Group Inc",
+   "marketCap": 125439775353
+  },
+  {
+   "symbol": "MCK",
+   "name": "McKesson Corp",
+   "marketCap": 123654091048
+  },
+  {
+   "symbol": "ADP",
+   "name": "Automatic Data Processing Inc",
+   "marketCap": 122888612434
+  },
+  {
+   "symbol": "BMY",
+   "name": "Bristol-Myers Squibb Company",
+   "marketCap": 122440740344
+  },
+  {
+   "symbol": "PLD",
+   "name": "Prologis, Inc.",
+   "marketCap": 121469108634
+  },
+  {
+   "symbol": "PH",
+   "name": "Parker-Hannifin Corporation",
+   "marketCap": 117978678782
+  },
+  {
+   "symbol": "SBUX",
+   "name": "Starbucks Corp",
+   "marketCap": 117156676237
+  },
+  {
+   "symbol": "BKNG",
+   "name": "Booking Holdings Inc.",
+   "marketCap": 115623232077
+  },
+  {
+   "symbol": "SYK",
+   "name": "Stryker Corporation",
+   "marketCap": 114439524846
+  },
+  {
+   "symbol": "ABNB",
+   "name": "Airbnb, Inc.",
+   "marketCap": 113148292950
+  },
+  {
+   "symbol": "CME",
+   "name": "CME Group Inc.",
+   "marketCap": 112616738374
+  },
+  {
+   "symbol": "NEM",
+   "name": "Newmont Corporation",
+   "marketCap": 112399139271
+  },
+  {
+   "symbol": "VLO",
+   "name": "Valero Energy Corp",
+   "marketCap": 111458940000
+  },
+  {
+   "symbol": "REGN",
+   "name": "Regeneron Pharmaceuticals, Inc.",
+   "marketCap": 107681714241
+  },
+  {
+   "symbol": "SO",
+   "name": "Southern Co",
+   "marketCap": 107659213755
+  },
+  {
+   "symbol": "MAR",
+   "name": "Marriott International, Inc.",
+   "marketCap": 107590488305
+  },
+  {
+   "symbol": "CVS",
+   "name": "CVS Health Corporation",
+   "marketCap": 102562659146
+  },
+  {
+   "symbol": "COF",
+   "name": "Capital One Financial Corp",
+   "marketCap": 102062128218
+  },
+  {
+   "symbol": "ICE",
+   "name": "Intercontinental Exchange, Inc.",
+   "marketCap": 100616880434
+  },
+  {
+   "symbol": "GD",
+   "name": "General Dynamics Corp",
+   "marketCap": 100588075576
+  },
+  {
+   "symbol": "HCA",
+   "name": "HCA Healthcare, Inc.",
+   "marketCap": 100539962161
+  },
+  {
+   "symbol": "MRSH",
+   "name": "Marsh & McLennan Companies, Inc.",
+   "marketCap": 100167089979
+  },
+  {
+   "symbol": "DUK",
+   "name": "Duke Energy Corp",
+   "marketCap": 98905996696
+  },
+  {
+   "symbol": "EQIX",
+   "name": "Equinix, Inc.",
+   "marketCap": 97583675632
+  },
+  {
+   "symbol": "SNDK",
+   "name": "SanDisk Corporation",
+   "marketCap": 97428365735
+  },
+  {
+   "symbol": "MMM",
+   "name": "3M Company",
+   "marketCap": 96395901663
+  },
+  {
+   "symbol": "MRNA",
+   "name": "Moderna, Inc.",
+   "marketCap": 95130435435
+  },
+  {
+   "symbol": "MPC",
+   "name": "Marathon Petroleum Corporation",
+   "marketCap": 94675277124
+  },
+  {
+   "symbol": "CMCSA",
+   "name": "Comcast Corporation",
+   "marketCap": 93675550929
+  },
+  {
+   "symbol": "HWM",
+   "name": "Howmet Aerospace Inc.",
+   "marketCap": 93159921143
+  },
+  {
+   "symbol": "BNY",
+   "name": "Bank of New York Mellon Corp",
+   "marketCap": 93008034527
+  },
+  {
+   "symbol": "WM",
+   "name": "Waste Management Inc",
+   "marketCap": 92827870000
+  },
+  {
+   "symbol": "USB",
+   "name": "U.S. Bancorp",
+   "marketCap": 92623100000
+  },
+  {
+   "symbol": "PSX",
+   "name": "Phillips 66",
+   "marketCap": 92220913442
+  },
+  {
+   "symbol": "UPS",
+   "name": "United Parcel Service Inc",
+   "marketCap": 92097101947
+  },
+  {
+   "symbol": "WMB",
+   "name": "The Williams Companies, Inc.",
+   "marketCap": 90942500000
+  },
+  {
+   "symbol": "MSI",
+   "name": "Motorola Solutions Inc",
+   "marketCap": 90771634494
+  },
+  {
+   "symbol": "PWR",
+   "name": "Quanta Services Inc",
+   "marketCap": 89814123511
+  },
+  {
+   "symbol": "VRT",
+   "name": "Vertiv Holdings Co",
+   "marketCap": 89526550000
+  },
+  {
+   "symbol": "CSX",
+   "name": "CSX Corporation",
+   "marketCap": 89165168919
+  },
+  {
+   "symbol": "CTAS",
+   "name": "Cintas Corporation",
+   "marketCap": 88583486125
+  },
+  {
+   "symbol": "RCL",
+   "name": "Royal Caribbean Cruises Ltd.",
+   "marketCap": 88516835619
+  },
+  {
+   "symbol": "GLW",
+   "name": "Corning Incorporated",
+   "marketCap": 87759547211
+  },
+  {
+   "symbol": "AMT",
+   "name": "American Tower Corporation",
+   "marketCap": 87744065617
+  },
+  {
+   "symbol": "CVNA",
+   "name": "Carvana Co",
+   "marketCap": 86021264088
+  },
+  {
+   "symbol": "SHW",
+   "name": "Sherwin-Williams Co",
+   "marketCap": 85029341441
+  },
+  {
+   "symbol": "ECL",
+   "name": "Ecolab Inc.",
+   "marketCap": 84992954062
+  },
+  {
+   "symbol": "EMR",
+   "name": "Emerson Electric Co",
+   "marketCap": 84692862202
+  },
+  {
+   "symbol": "MNST",
+   "name": "Monster Beverage Corporation",
+   "marketCap": 83664055481
+  },
+  {
+   "symbol": "SNPS",
+   "name": "Synopsys, Inc.",
+   "marketCap": 82878371430
+  },
+  {
+   "symbol": "CDNS",
+   "name": "Cadence Design Systems, Inc.",
+   "marketCap": 82393265529
+  },
+  {
+   "symbol": "MCO",
+   "name": "Moody's Corporation",
+   "marketCap": 81888273941
+  },
+  {
+   "symbol": "MDLZ",
+   "name": "Mondelez International, Inc.",
+   "marketCap": 81760496311
+  },
+  {
+   "symbol": "HLT",
+   "name": "Hilton Worldwide Holdings Inc.",
+   "marketCap": 81254146905
+  },
+  {
+   "symbol": "ADBE",
+   "name": "Adobe Inc",
+   "marketCap": 80910790296
+  },
+  {
+   "symbol": "NOC",
+   "name": "Northrop Grumman Corp",
+   "marketCap": 80762234183
+  },
+  {
+   "symbol": "KKR",
+   "name": "KKR & Co Inc",
+   "marketCap": 80381779892
+  },
+  {
+   "symbol": "ELV",
+   "name": "Elevance Health Inc",
+   "marketCap": 79871543537
+  },
+  {
+   "symbol": "CEG",
+   "name": "Constellation Energy Corp",
+   "marketCap": 79438907391
+  },
+  {
+   "symbol": "NOW",
+   "name": "ServiceNow, Inc.",
+   "marketCap": 78420897006
+  },
+  {
+   "symbol": "PNC",
+   "name": "The PNC Financial Services Group, Inc.",
+   "marketCap": 78339851309
+  }
+ ]
+}

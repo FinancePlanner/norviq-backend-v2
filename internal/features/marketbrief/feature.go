@@ -19,6 +19,7 @@ import (
 	"norviq-api/internal/features/earnings"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
+	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/newsprovider"
 	"norviq-api/internal/platform/push"
 	"norviq-api/internal/platform/swiftjson"
@@ -253,13 +254,13 @@ func (h *handlers) updateNotificationPreferences(c *echo.Context) error {
 
 // moversSource is the movers wiring: nil (no block, no missing key) when the
 // kill switch is off or the embedded universe cannot be read. The movers are
-// Yahoo spark quotes for a fixed universe (movers_yahoo.go). It never returns
-// a typed nil.
-func moversSource(enabled bool, spark SparkSource, logger *slog.Logger) MoversSource {
+// Yahoo spark quotes for the fixed universe (marketdata.USLargeCaps). It
+// never returns a typed nil.
+func moversSource(enabled bool, spark marketdata.SparkSource, logger *slog.Logger) MoversSource {
 	if !enabled || spark == nil {
 		return nil
 	}
-	universe, err := loadMoversUniverse(moversUniverseJSON)
+	universe, err := marketdata.USLargeCaps()
 	if err != nil {
 		logger.Warn("market_brief_movers_unwired", "error", err.Error())
 		return nil

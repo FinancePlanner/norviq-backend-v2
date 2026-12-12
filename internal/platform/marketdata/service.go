@@ -11,6 +11,7 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/platform/cache"
 	"norviq-api/internal/platform/metrics"
+	"norviq-api/internal/platform/yahoochart"
 	"norviq-api/internal/store/marketdatadb"
 
 	"github.com/google/uuid"
@@ -28,7 +29,9 @@ type Service struct {
 	Provider Provider
 	// FMP is nil when FMP_API_KEY is unset; FMP-backed endpoints then answer
 	// 503 "FMP_API_KEY is not configured." (or degrade, where Vapor did).
-	FMP    *FMP
+	FMP *FMP
+	// Spark is Yahoo's spark endpoint, for the large-cap heatmap.
+	Spark  SparkSource
 	Config CacheConfig
 	Tier   FMPAccessTier
 	Q      marketdatadb.Querier
@@ -72,6 +75,7 @@ func NewFromSettings(s Settings, q marketdatadb.Querier, rdb redis.UniversalClie
 	return &Service{
 		Provider: provider,
 		FMP:      fmp,
+		Spark:    yahoochart.New(yahoochart.Settings{BaseURL: s.YahooBaseURL}.ResolveBaseURL(), client, logger),
 		Config:   cfg,
 		Tier:     ParseTier(s.FMPSymbolTier),
 		Q:        q,

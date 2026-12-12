@@ -79,7 +79,8 @@ func newFixture(t *testing.T, withFinnhub, withFMP bool) *fixture {
 	st := newStub(t)
 	mem := cache.NewMemory()
 	logger := slog.New(slog.DiscardHandler)
-	settings := Settings{FinnhubBaseURL: st.srv.URL, FMPBaseURL: st.srv.URL}
+	// Yahoo points at the stub too: no test may reach the real spark endpoint.
+	settings := Settings{FinnhubBaseURL: st.srv.URL, FMPBaseURL: st.srv.URL, YahooBaseURL: st.srv.URL + "/v8/finance/chart/"}
 	if withFinnhub {
 		settings.FinnhubAPIKey = "test-finnhub"
 	}

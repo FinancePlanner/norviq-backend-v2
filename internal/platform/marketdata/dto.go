@@ -322,6 +322,7 @@ type MarketMover struct {
 // LargeCapMover is one US large cap ranked by today's % change.
 type LargeCapMover struct {
 	Symbol, Name     string
+	Sector           string // GICS sector, from the universe
 	Price, ChangePct float64
 	MarketCap        float64
 	Timestamp        int64 // unix seconds, the session bar's open
@@ -343,17 +344,6 @@ type FMPMoverItem struct {
 	Price             *float64 `json:"price,omitempty"`
 	Change            *float64 `json:"change,omitempty"`
 	ChangesPercentage *float64 `json:"changesPercentage,omitempty"`
-}
-
-// FMPScreenerItem is one /stable/company-screener row. It is also what the
-// overview caches under market:overview:universe:v1.
-type FMPScreenerItem struct {
-	Symbol            string   `json:"symbol"`
-	CompanyName       *string  `json:"companyName,omitempty"`
-	MarketCap         *float64 `json:"marketCap,omitempty"`
-	Sector            *string  `json:"sector,omitempty"`
-	IsEtf             *bool    `json:"isEtf,omitempty"`
-	IsActivelyTrading *bool    `json:"isActivelyTrading,omitempty"`
 }
 
 // MarketPressureResponse is GET /v1/market/pressure/:symbol.

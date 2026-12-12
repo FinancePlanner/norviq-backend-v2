@@ -2,19 +2,19 @@ package marketdata
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"sync"
 )
 
 // Overview cache keys, shared with Vapor.
 const (
-	OverviewFreshKey    = "market:overview:v1"
-	OverviewStaleKey    = "market:overview:v1:stale"
-	OverviewUniverseKey = "market:overview:universe:v1"
-	overviewStaleTTL    = 86400
-	overviewUniverseMax = 150
-	overviewMoverLimit  = 15
+	OverviewFreshKey   = "market:overview:v1"
+	OverviewStaleKey   = "market:overview:v1:stale"
+	overviewStaleTTL   = 86400
+	overviewMoverLimit = 15
+	// overviewHeatmapKey/TTL cache the heatmap apart from the overview.
+	overviewHeatmapKey = "market:overview:heatmap:v2"
+	overviewHeatmapTTL = 300
 )
 
 var overviewIndices = []struct{ index, proxy, label string }{
@@ -140,64 +140,35 @@ func (s *Service) overviewMovers(ctx context.Context, gainers bool) []MarketMove
 	return out
 }
 
-// largeCapUniverse is the cached US large-cap screener list, biggest first.
-func (s *Service) largeCapUniverse(ctx context.Context) ([]FMPScreenerItem, error) {
-	var universe []FMPScreenerItem
-	if s.Cache.Get(ctx, OverviewUniverseKey, &universe) {
-		return universe, nil
-	}
-	fetched, err := s.FMP.TopMarketCapUniverse(ctx, overviewUniverseMax)
-	if err != nil {
-		return nil, err
-	}
-	universe = make([]FMPScreenerItem, 0, len(fetched))
-	for _, it := range fetched {
-		if orDefault(it.MarketCap, 0) > 0 {
-			universe = append(universe, it)
-		}
-	}
-	sort.SliceStable(universe, func(i, j int) bool { return orDefault(universe[i].MarketCap, 0) > orDefault(universe[j].MarketCap, 0) })
-	s.Cache.Set(ctx, OverviewUniverseKey, universe, s.Config.OverviewUniverseTTL)
-	return universe, nil
-}
-
+// overviewHeatmap is the cap-weighted heatmap of the fixed US large-cap
+// universe (USLargeCaps), priced from Yahoo spark (LargeCapSession). It is
+// cached on its own for overviewHeatmapTTL, longer than the overview's 60 s,
+// so overview traffic never turns into more than sixteen Yahoo calls per
+// five minutes. It used FMP's screener and multi-symbol quote until our
+// plan started answering 402 on both.
 func (s *Service) overviewHeatmap(ctx context.Context) []MarketHeatmapTile {
-	universe, err := s.largeCapUniverse(ctx)
+	var tiles []MarketHeatmapTile
+	if s.Cache.Get(ctx, overviewHeatmapKey, &tiles) {
+		return tiles
+	}
+	universe, err := USLargeCaps()
 	if err != nil {
-		s.logger().Warn("market.overview screener failed", "error", err)
+		s.logger().Warn("market.overview heatmap universe failed", "error", err)
 		return []MarketHeatmapTile{}
 	}
-	if len(universe) == 0 {
-		return []MarketHeatmapTile{}
-	}
-	symbols := make([]string, 0, len(universe))
-	for _, it := range universe {
-		symbols = append(symbols, it.Symbol)
-	}
-	quotes, err := s.FMP.StockQuotes(ctx, symbols)
+	rows, err := LargeCapSession(ctx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
 	if err != nil {
 		s.logger().Warn("market.overview heatmap quotes failed", "error", err)
 		return []MarketHeatmapTile{}
 	}
-	by := quotesBySymbol(quotes)
-	out := []MarketHeatmapTile{}
-	for _, it := range universe {
-		if it.MarketCap == nil || *it.MarketCap <= 0 {
-			continue
+	tiles = make([]MarketHeatmapTile, 0, len(rows))
+	for _, r := range rows {
+		sector := strings.TrimSpace(r.Sector)
+		if sector == "" {
+			sector = "Other"
 		}
-		q, ok := by[strings.ToUpper(it.Symbol)]
-		if !ok {
-			continue
-		}
-		name := it.Symbol
-		if it.CompanyName != nil {
-			name = *it.CompanyName
-		}
-		sector := "Other"
-		if it.Sector != nil && strings.TrimSpace(*it.Sector) != "" {
-			sector = strings.TrimSpace(*it.Sector)
-		}
-		out = append(out, MarketHeatmapTile{Symbol: it.Symbol, Name: name, Sector: sector, MarketCap: *it.MarketCap, ChangePct: q.ChangePercentage})
+		tiles = append(tiles, MarketHeatmapTile{Symbol: r.Symbol, Name: r.Name, Sector: sector, MarketCap: r.MarketCap, ChangePct: r.ChangePct})
 	}
-	return out
+	s.Cache.Set(ctx, overviewHeatmapKey, tiles, overviewHeatmapTTL)
+	return tiles
 }

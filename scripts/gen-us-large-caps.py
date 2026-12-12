@@ -1,15 +1,15 @@
 #!/usr/bin/env python3 -I
-"""Regenerate internal/features/marketbrief/movers_universe.json.
+"""Regenerate internal/platform/marketdata/us_large_caps.json (movers + heatmap).
 
-S&P 500 constituents (Wikipedia) -> Finnhub profile2 market cap (USD millions)
+S&P 500 constituents and GICS sectors (Wikipedia) -> Finnhub profile2 market cap (USD millions)
 -> US-domiciled, one share class per company -> top 150 by cap -> every symbol
 validated against Yahoo spark (price and previous close present).
 Writes JSON to argv[1]. The Finnhub key is read from the FINNHUB_API_KEY env
 (free tier: 60 calls/min, so a run takes about 10 minutes). Profiles are
 cached next to the output, so an interrupted run resumes.
 
-  FINNHUB_API_KEY=... python3 -I scripts/gen-movers-universe.py \
-      internal/features/marketbrief/movers_universe.json
+  FINNHUB_API_KEY=... python3 -I scripts/gen-us-large-caps.py \
+      internal/platform/marketdata/us_large_caps.json
 """
 import html, json, os, re, sys, time, urllib.request, urllib.parse
 
@@ -28,14 +28,13 @@ def get(url, timeout=20):
 page = get("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")
 table = page[page.index('id="constituents"'):]
 table = table[: table.index("</table>")]
-syms = []
+syms, sector = [], {}
 for row in re.findall(r"<tr[^>]*>(.*?)</tr>", table, re.S)[1:]:
-    cell = re.search(r"<td[^>]*>(.*?)</td>", row, re.S)
-    if not cell:
+    cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+    if len(cells) < 3 or not cells[0]:
         continue
-    s = html.unescape(re.sub(r"<[^>]+>", "", cell.group(1))).strip()
-    if s:
-        syms.append(s)
+    syms.append(cells[0])
+    sector[cells[0]] = cells[2]  # Symbol, Security, GICS Sector, ...
 print("constituents:", len(syms), file=sys.stderr)
 if len(syms) < 480:
     sys.exit("too few constituents parsed")
@@ -93,8 +92,9 @@ for i in range(0, len(top), 20):
     time.sleep(0.5)
 ok = ok[:TOP]
 print("final:", len(ok), "first", ok[0], "last", ok[-1], file=sys.stderr)
-json.dump({"source": "S&P 500 constituents (Wikipedia), Finnhub profile2 market cap, US-domiciled, one share class per company, top 150, Yahoo spark checked",
+json.dump({"source": "S&P 500 constituents and GICS sectors (Wikipedia), Finnhub profile2 market cap, US-domiciled, one share class per company, top 150, Yahoo spark checked",
            "asOf": time.strftime("%Y-%m-%d"),
-           "rows": [{"symbol": r["yahoo"], "name": r["name"], "marketCap": round(r["capM"] * 1e6)} for r in ok]},
+           "rows": [{"symbol": r["yahoo"], "name": r["name"], "sector": sector.get(r["display"]) or sector.get(r["yahoo"]) or "Other",
+                     "marketCap": round(r["capM"] * 1e6)} for r in ok]},
           open(OUT, "w"), indent=1)
 open(OUT, "a").write("\n")

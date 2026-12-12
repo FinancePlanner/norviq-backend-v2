@@ -358,6 +358,63 @@ func TestRealizedPnlFlagOffNormalisesPenceSale(t *testing.T) {
 	}
 }
 
+// The same normalisation reaches a holding with no stored currency whose
+// latest cached quote is GBp: its sale is labeled GBp (the rule of
+// TestSellNullCurrencyFollowsCachedQuote), so with the flag off its realized
+// P&L is read as pence and converted GBP->USD.
+func TestRealizedPnlFlagOffNormalisesCachedQuotePenceSale(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "")
+	t.Setenv("BILLING_PREMIUM_EMAILS", "")
+	t.Setenv("BYPASS_BILLING", "")
+	fxSrc := &recordingFx{rates: map[string]float64{"GBPUSD": 1.25}}
+	e := &env{app: testutil.NewApp(t, []server.Feature{
+		stocks.Feature{Market: &fakeMarket{}},
+		portfolio.Feature{Quotes: noQuotes{}, Fx: fxSrc},
+	})}
+	userID, token := e.user(uniqueEmail("realized-quote-pence"))
+	held := e.createStock(t, token, stockBody("QPNX", 5, 800, "2024-05-06"))
+	if held.Currency != nil {
+		t.Fatalf("fixture: stored currency %v, want none", *held.Currency)
+	}
+	listID := uuid.MustParse(*held.PortfolioListID)
+	ctx := context.Background()
+	db := e.app.Deps.DB
+	if _, err := db.Exec(ctx, `UPDATE portfolio_lists SET base_currency = 'USD' WHERE id = $1`, listID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES ($1, 'new', 'QPNX', 'GBp', 900, '2026-04-09T10:00:00Z', now())`, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.app.Do("POST", "/v1/stocks/id/"+held.ID+"/sell", token, sellBody(2, 1000, "2026-04-10")); r.Status != 200 {
+		t.Fatalf("sell: %d %s", r.Status, r.Body)
+	}
+	account, err := portfolios.FindOrCreateManualAccount(ctx, db, userID, listID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := saleTxCurrency(t, e, account.ID, "QPNX"); got != "GBp" {
+		t.Fatalf("sale transaction currency %q, want GBp", got)
+	}
+
+	r := e.app.Do("GET", "/v1/portfolio/summary?portfolioId="+listID.String(), token, nil)
+	if r.Status != 200 {
+		t.Fatalf("summary: %d %s", r.Status, r.Body)
+	}
+	var s struct {
+		RealizedPnl float64 `json:"realizedPnl"`
+	}
+	r.JSON(t, &s)
+	// (1000 - 800) x 2 = 400 pence = 4 GBP, at 1.25.
+	if math.Abs(s.RealizedPnl-5) > 1e-9 {
+		t.Fatalf("realizedPnl = %v, want 5: %s", s.RealizedPnl, r.Body)
+	}
+	fxSrc.mu.Lock()
+	defer fxSrc.mu.Unlock()
+	if !slices.Equal(fxSrc.asked, []string{"GBPUSD"}) {
+		t.Fatalf("legacy FX pairs asked: %v", fxSrc.asked)
+	}
+}
+
 // Before the first save, the preview warns against the currency that save
 // opens the manual account in: the portfolio's base. After the save, the
 // account's currency gives the same warnings.
@@ -403,9 +460,9 @@ func TestPreviewWithoutAccountUsesPortfolioBase(t *testing.T) {
 // One portfolio holding the same symbol in two currencies (reachable by a
 // deletion merge that keeps them apart) is two rows. A sale is addressed by
 // stock id: it reduces that row only and books its proceeds in that row's
-// currency. An edit is addressed by id too, but any edit in the same list
-// meets the other row as a duplicate, so it is the same 400 as a merge unless
-// the request names the currency.
+// currency. An edit is addressed by id too: one that neither moves nor
+// renames the row, and whose currency fits no other row, edits that row in
+// place and answers with its id; the other row is untouched.
 func TestTwoCurrencyRowsOfOneSymbolAreAddressedById(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -443,8 +500,14 @@ func TestTwoCurrencyRowsOfOneSymbolAreAddressedById(t *testing.T) {
 	before := e.storedRows(t, userID, "AAA")
 	body := stockBody("AAA", 5, 10, "2024-05-06")
 	body["portfolioListId"] = listID.String()
-	if r := e.app.Do("PUT", "/v1/stocks/id/"+seed.ID, token, body); r.Status != 400 {
+	r := e.app.Do("PUT", "/v1/stocks/id/"+seed.ID, token, body)
+	if r.Status != 200 {
 		t.Fatalf("edit without a currency: %d %s", r.Status, r.Body)
+	}
+	var edited stocks.StockResponse
+	r.JSON(t, &edited)
+	if !strings.EqualFold(edited.ID, seed.ID) {
+		t.Fatalf("edit answered with row %s, want the edited row %s", edited.ID, seed.ID)
 	}
 	if after := e.storedRows(t, userID, "AAA"); !slices.Equal(before, after) {
 		t.Fatalf("rows changed: %v -> %v", before, after)

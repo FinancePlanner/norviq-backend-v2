@@ -244,6 +244,7 @@ func (f *recordingFx) Fx(_ context.Context, pair string) (marketdata.FxRateRespo
 // factor; the source is never asked for a pence pair. Every other code keeps
 // the legacy path: upper-cased, blank is the base, 1:1 (logged) without a rate.
 func TestRealizedLegacyNormalisesMinorUnits(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "") // flag off, whatever the shell exports
 	const gbpusd = 1.25
 	cases := []struct {
 		name     string

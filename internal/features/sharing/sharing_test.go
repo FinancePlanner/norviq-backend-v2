@@ -124,6 +124,7 @@ func (noQuotes) QuoteBatch(context.Context, []string) (marketdata.QuoteBatchResp
 }
 
 func TestPublicShareRoute(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "") // flag off, whatever the shell exports
 	app := testutil.NewApp(t, []server.Feature{Feature{Quotes: noQuotes{}}})
 	ctx := context.Background()
 	exec := func(sql string, args ...any) {

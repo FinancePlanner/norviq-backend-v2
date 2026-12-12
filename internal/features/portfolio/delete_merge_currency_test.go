@@ -38,6 +38,7 @@ func (h *harness) mainRows(list uuid.UUID) []string {
 }
 
 func TestDeletePortfolioKeepsDifferentCurrenciesApart(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "") // flag off, whatever the shell exports
 	s := func(v string) *string { return &v }
 	for _, tc := range []struct {
 		name        string
@@ -80,6 +81,7 @@ func reverseJoin(s string) string {
 // takes the first stored currency for the group. Pinned so a change to this
 // is deliberate (see the Task 7 report).
 func TestSummaryGroupsTwoCurrencyRowsBySymbol(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "") // flag off, whatever the shell exports
 	h := newHarness(t)
 	user := h.CreateUser("twoccy@example.com")
 	list := h.list(user, "Main", true)
@@ -104,6 +106,7 @@ func TestSummaryGroupsTwoCurrencyRowsBySymbol(t *testing.T) {
 // portfolio's row merges into the one of its own currency, whichever the
 // database would return first, and no third row appears.
 func TestDeletePortfolioMergesIntoTheMatchingCurrencyRow(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "") // flag off, whatever the shell exports
 	s := func(v string) *string { return &v }
 	for _, moved := range []string{"USD", "EUR"} {
 		t.Run(moved, func(t *testing.T) {

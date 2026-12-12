@@ -857,11 +857,13 @@ func deleteListTx(c *echo.Context, tx pgx.Tx, userID, listID uuid.UUID) error {
 		// they stay two rows.
 		var dup *portfoliodb.Stock
 		var mergedCurrency *string
+		currencies := make([]*string, len(dups))
 		for i := range dups {
-			if c, ok := MergeCurrency(dups[i].Currency, st.Currency); ok {
-				dup, mergedCurrency = &dups[i], c
-				break
-			}
+			currencies[i] = dups[i].Currency
+		}
+		if i := FirstFit(currencies, st.Currency); i >= 0 {
+			dup = &dups[i]
+			mergedCurrency, _ = MergeCurrency(dup.Currency, st.Currency)
 		}
 		if dup != nil {
 			mergedShares := dup.Shares + st.Shares

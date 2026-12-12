@@ -15,6 +15,9 @@ type Settings struct {
 	IBKRAPIBaseURL  string `env:"IBKR_API_BASE_URL"`
 	FMPSymbolTier   string `env:"FMP_SYMBOL_ACCESS_TIER"`
 	DefaultCurrency string `env:"MARKET_DEFAULT_CURRENCY"`
+	// YahooBaseURL is the Yahoo chart base the spark URL is derived from;
+	// blank means yahoochart.DefaultBaseURL (test stubs set it).
+	YahooBaseURL string `env:"YAHOO_CHART_BASE_URL"`
 
 	TTLQuote           string `env:"MARKET_TTL_QUOTE_SECONDS"`
 	TTLHistory         string `env:"MARKET_TTL_HISTORY_SECONDS"`
@@ -28,7 +31,6 @@ type Settings struct {
 	TTLEOD             string `env:"MARKET_TTL_EOD_SECONDS"`
 	TTLTechnicals      string `env:"MARKET_TTL_TECHNICALS_SECONDS"`
 	OverviewTTL        string `env:"MARKET_OVERVIEW_TTL_SECONDS"`
-	OverviewUniverse   string `env:"MARKET_OVERVIEW_UNIVERSE_TTL_SECONDS"`
 	PressureTTL        string `env:"MARKET_PRESSURE_TTL_SECONDS"`
 
 	// Base URLs are not configurable in Vapor (they were constructor
@@ -60,11 +62,10 @@ type CacheConfig struct {
 	RecentEarningsTTL  int
 	DefaultCurrency    string
 
-	OverviewTTL         int
-	OverviewUniverseTTL int
-	PressureTTL         int
-	TechnicalsTTL       int
-	EODTTL              int
+	OverviewTTL   int
+	PressureTTL   int
+	TechnicalsTTL int
+	EODTTL        int
 }
 
 // CacheConfig is MarketDataCacheConfig.fromEnvironment().
@@ -85,11 +86,10 @@ func (s Settings) CacheConfig() CacheConfig {
 		RecentEarningsTTL:  max(60, envInt(s.TTLRecentEarnings, 3600)),
 		DefaultCurrency:    strings.ToUpper(currency),
 
-		OverviewTTL:         envInt(s.OverviewTTL, 60),
-		OverviewUniverseTTL: envInt(s.OverviewUniverse, 3600),
-		PressureTTL:         envInt(s.PressureTTL, 300),
-		TechnicalsTTL:       max(60, envInt(s.TTLTechnicals, 3600)),
-		EODTTL:              max(60, envInt(s.TTLEOD, 3600)),
+		OverviewTTL:   envInt(s.OverviewTTL, 60),
+		PressureTTL:   envInt(s.PressureTTL, 300),
+		TechnicalsTTL: max(60, envInt(s.TTLTechnicals, 3600)),
+		EODTTL:        max(60, envInt(s.TTLEOD, 3600)),
 	}
 }
 

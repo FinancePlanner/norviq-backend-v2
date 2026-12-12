@@ -556,14 +556,6 @@ func (f *FMP) BiggestLosers(ctx context.Context) ([]FMPMoverItem, error) {
 	return fmpGet[[]FMPMoverItem](ctx, f, "/stable/biggest-losers", nil)
 }
 
-// TopMarketCapUniverse is the US large-cap company screener.
-func (f *FMP) TopMarketCapUniverse(ctx context.Context, limit int) ([]FMPScreenerItem, error) {
-	return fmpGet[[]FMPScreenerItem](ctx, f, "/stable/company-screener", Query{
-		Q("marketCapMoreThan", "10000000000"), Q("country", "US"), Q("isEtf", "false"),
-		Q("isFund", "false"), Q("isActivelyTrading", "true"), Q("limit", strconv.Itoa(limit)),
-	})
-}
-
 // InsiderTrades is one page of /stable/insider-trading/search.
 func (f *FMP) InsiderTrades(ctx context.Context, rawSymbol string, page, limit int) ([]FMPInsiderTrade, error) {
 	symbol, err := normalizeProviderSymbol(rawSymbol)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/portfoliocoredb"
 	"norviq-api/internal/store/stocksdb"
@@ -41,8 +42,10 @@ type LedgerTrade struct {
 	ExternalID   string
 	// StockID sells from this exact row; nil is the row for Symbol.
 	StockID *uuid.UUID
-	// Currency is the trade's own currency; blank is the account's base
-	// currency.
+	// Currency is the trade's own currency, as quoted (GBX: price in pence).
+	// Blank books the cash in portfolios.ManualAccountCurrency (the
+	// portfolio's base when it is a currency code, else USD) and stores the
+	// account's base currency on the transaction.
 	Currency string
 	// Fees is stored on the transaction as is; nil stores none.
 	Fees *float64
@@ -109,7 +112,11 @@ func (r LedgerTradeRecorder) now() time.Time {
 }
 
 // Record is LedgerTradeRecorder.record. A nil resolver is
-// ManualAccountResolver.findOrCreate.
+// ManualAccountResolver.findOrCreate. Cash moves in the row for cashLeg of
+// the trade's currency (blank: portfolios.ManualAccountCurrency, the
+// portfolio's base when it is a currency code), so a GBX trade moves pounds
+// in the GBP row. The transaction row
+// keeps the trade's own currency, blank still being the account's.
 func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trades []LedgerTrade, userID, portfolioID uuid.UUID, sourceProvider *string, resolve AccountResolver) ([]LedgerTradeResult, error) {
 	if resolve == nil {
 		resolve = portfolios.FindOrCreateManualAccount
@@ -119,19 +126,45 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 	if err != nil {
 		return nil, err
 	}
-	var cash stocksdb.CashBalance
-	exists := false
-	if !r.SkipCash {
-		cashRows, err := q.CashRow(ctx, stocksdb.CashRowParams{AccountID: account.ID, Currency: account.BaseCurrency})
+	// One cash row per major currency the batch touches, loaded on first use
+	// and written back at the end in first-touched order.
+	type cashRow struct {
+		row    stocksdb.CashBalance
+		exists bool
+	}
+	var cashRows map[string]*cashRow
+	var cashOrder []string
+	base := ""
+	// cashFor is the row a trade's cash moves in, and the factor that scales
+	// the trade's amount into that row's currency.
+	cashFor := func(t LedgerTrade) (*cashRow, float64, error) {
+		currency := t.Currency
+		if currency == "" {
+			if base == "" {
+				if base, err = portfolios.ManualAccountCurrency(ctx, db, portfolioID); err != nil {
+					return nil, 0, err
+				}
+			}
+			currency = base
+		}
+		currency, factor := cashLeg(currency, 1)
+		if c, ok := cashRows[currency]; ok {
+			return c, factor, nil
+		}
+		rows, err := q.CashRow(ctx, stocksdb.CashRowParams{AccountID: account.ID, Currency: currency})
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		exists = len(cashRows) > 0
-		if exists {
-			cash = cashRows[0]
-		} else {
-			cash = stocksdb.CashBalance{ID: uuid.New(), AccountID: account.ID, Currency: account.BaseCurrency, Balance: 0}
+		c := &cashRow{row: stocksdb.CashBalance{ID: uuid.New(), AccountID: account.ID, Currency: currency, Balance: 0}}
+		if len(rows) > 0 {
+			c = &cashRow{row: rows[0], exists: true}
 		}
+		if cashRows == nil {
+			cashRows = map[string]*cashRow{}
+		}
+		cashRows[currency] = c
+		cashOrder = append(cashOrder, currency)
+		return c, factor, nil
 	}
 
 	results := make([]LedgerTradeResult, 0, len(trades))
@@ -146,18 +179,30 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 			}
 			realized = &pnl
 			if !r.SkipCash {
-				cash.Balance += t.Quantity * t.Price
+				cash, factor, err := cashFor(t)
+				if err != nil {
+					return nil, err
+				}
+				cash.row.Balance += t.Quantity * t.Price * factor
 			}
 		case LedgerBuy:
-			cost := t.Quantity * t.Price
-			if !r.SkipCash && !(cash.Balance+ledgerCashTolerance >= cost) {
-				return nil, &LedgerTradeError{Kind: "insufficientCash", Symbol: t.Symbol}
+			var cash *cashRow
+			var cost float64
+			if !r.SkipCash {
+				var factor float64
+				if cash, factor, err = cashFor(t); err != nil {
+					return nil, err
+				}
+				cost = t.Quantity * t.Price * factor
+				if !(cash.row.Balance+ledgerCashTolerance >= cost) {
+					return nil, &LedgerTradeError{Kind: "insufficientCash", Symbol: t.Symbol}
+				}
 			}
 			if remaining, err = r.applyBuy(ctx, q, t, userID, portfolioID, sourceProvider); err != nil {
 				return nil, err
 			}
 			if !r.SkipCash {
-				cash.Balance -= cost
+				cash.row.Balance -= cost
 			}
 		}
 		if t.InstrumentID != nil {
@@ -185,15 +230,29 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 	}
 	now := r.now()
 	asOf := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
-	if exists {
-		err = q.UpdateCashBalance(ctx, stocksdb.UpdateCashBalanceParams{ID: cash.ID, Balance: cash.Balance, AsOf: asOf, UpdatedAt: &now})
-	} else {
-		err = q.InsertCashBalance(ctx, stocksdb.InsertCashBalanceParams{ID: cash.ID, AccountID: cash.AccountID, Currency: cash.Currency, Balance: cash.Balance, AsOf: asOf, Now: now})
-	}
-	if err != nil {
-		return nil, err
+	for _, currency := range cashOrder {
+		cash := cashRows[currency].row
+		if cashRows[currency].exists {
+			err = q.UpdateCashBalance(ctx, stocksdb.UpdateCashBalanceParams{ID: cash.ID, Balance: cash.Balance, AsOf: asOf, UpdatedAt: &now})
+		} else {
+			err = q.InsertCashBalance(ctx, stocksdb.InsertCashBalanceParams{ID: cash.ID, AccountID: cash.AccountID, Currency: cash.Currency, Balance: cash.Balance, AsOf: asOf, Now: now})
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	return results, nil
+}
+
+// cashLeg is the cash side of a trade in currency: the major-unit code and
+// the amount scaled into it (a GBX amount in pence lands as pounds), through
+// fx.Normalize. Any code fx.Normalize does not accept passes through as is.
+func cashLeg(currency string, amount float64) (string, float64) {
+	iso, factor, ok := fx.Normalize(currency)
+	if !ok {
+		return currency, amount
+	}
+	return iso, amount * factor
 }
 
 // applySell reduces the holding and returns the shares left and the sale's

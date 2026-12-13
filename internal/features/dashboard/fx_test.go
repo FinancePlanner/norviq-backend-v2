@@ -411,3 +411,30 @@ func TestDashboardFlagOnListsUnpriced(t *testing.T) {
 		t.Fatalf("%s", body)
 	}
 }
+
+// /v1/dashboard carries no calendar, so a currency only the statistics
+// calendar lacked a rate for is not in its fxMissing; the statistics
+// overview, which carries the calendar, lists it. NESN is priced from its EUR
+// live quote; its closes are in CHF (its cached quote), which has no rate.
+func TestDashboardFxMissingOmitsCalendarOnly(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newRealDashApp(t)
+	listA, _ := a.fxSeed(t)
+	a.stock(t, listA, "NESN", 1, 80)
+	a.exec(t, `INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES ($1, 'p', 'NESN', 'CHF', 95, '2026-03-16T10:00:00Z', now())`, uuid.New())
+	for date, close := range map[string]float64{"2026-03-14": 90, "2026-03-15": 100} {
+		a.exec(t, `INSERT INTO price_history (id, symbol, date, open, high, low, close, created_at) VALUES ($1, 'NESN', $2, $3, $3, $3, $3, now())`, uuid.New(), date, close)
+	}
+	a.quotes["NESN"] = liveQuote("NESN", "EUR", 100, 0)
+
+	overview, err := a.realStats().Overview(t.Context(), a.user, overviewOptions(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := overview.DTO().FxMissing; len(got) != 1 || got[0] != "CHF" {
+		t.Fatalf("statistics overview fxMissing %v", got)
+	}
+	if got := a.dashboard(t); len(got.FxMissing) != 0 || got.TotalValue != 1100 {
+		t.Fatalf("dashboard fxMissing %v total %v", got.FxMissing, got.TotalValue)
+	}
+}

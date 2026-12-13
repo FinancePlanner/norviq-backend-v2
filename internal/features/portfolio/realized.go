@@ -42,8 +42,9 @@ type RealizedPnl struct {
 //
 // With conversion on, rates are the day's: a currency without one leaves its
 // rows out and is reported in FxMissing, never counted 1:1. With it off, the
-// legacy FxSource path runs unchanged (R28): a missing rate falls back to 1:1,
-// logged, rather than failing the summary.
+// legacy FxSource path runs (R28): a missing rate falls back to 1:1, logged,
+// rather than failing the summary. A minor-unit row is first scaled into its
+// major currency, as the flag-on path does.
 func (r ResolvedFilter) realizedPnl(ctx context.Context, db portfoliodb.DBTX, rates fx.Rates, legacy FxSource, day time.Time, logger *slog.Logger) (RealizedPnl, error) {
 	out := RealizedPnl{BySymbol: map[string]float64{}}
 	q := portfoliodb.New(db)
@@ -89,9 +90,11 @@ func (r ResolvedFilter) realizedPnl(ctx context.Context, db portfoliodb.DBTX, ra
 	return out, nil
 }
 
-// realizedLegacy is the flag-off conversion, as it always was: Finnhub FX via
-// the market data service, 1:1 (logged) when unavailable.
-func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, rows []portfoliodb.RealizedPnlBySymbolRow, fx FxSource, logger *slog.Logger) RealizedPnl {
+// realizedLegacy is the flag-off conversion: Finnhub FX via the market data
+// service, 1:1 (logged) when unavailable. A minor-unit row (GBp, GBX, ZAc,
+// ILA) is scaled to its major currency first and takes that currency's rate;
+// every other code takes the legacy path unchanged.
+func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, rows []portfoliodb.RealizedPnlBySymbolRow, src FxSource, logger *slog.Logger) RealizedPnl {
 	base := strings.ToUpper(strings.TrimSpace(r.BaseCurrency))
 	rates := map[string]float64{base: 1}
 	rate := func(currency string) float64 {
@@ -99,11 +102,11 @@ func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, row
 			return v
 		}
 		v := 1.0
-		if fx == nil {
+		if src == nil {
 			if logger != nil {
 				logger.Warn("portfolio-realized-pnl: no FX source; 1:1 fallback", "from", currency, "to", base)
 			}
-		} else if res, err := fx.Fx(ctx, currency+base); err == nil && res.Rate > 0 {
+		} else if res, err := src.Fx(ctx, currency+base); err == nil && res.Rate > 0 {
 			v = res.Rate
 		} else if logger != nil {
 			logger.Warn("portfolio-realized-pnl: FX unavailable; 1:1 fallback", "from", currency, "to", base, "error", err)
@@ -112,11 +115,19 @@ func (r ResolvedFilter) realizedLegacy(ctx context.Context, out RealizedPnl, row
 		return v
 	}
 	for _, row := range rows {
+		// A minor-unit row (GBp, GBX, ZAc, ILA) is normalised on the raw code
+		// first, before any upper-casing turns GBp into GBP: its amount is
+		// scaled to the major unit, and the major code's rate is looked up
+		// (owner decision 2026-12-10). Every other code takes the legacy path.
+		amount := row.RealizedPnl
 		currency := strings.ToUpper(strings.TrimSpace(row.Currency))
+		if iso, factor, ok := fx.Normalize(row.Currency); ok && factor != 1 {
+			currency, amount = iso, amount*factor
+		}
 		if currency == "" {
 			currency = base
 		}
-		v := row.RealizedPnl * rate(currency)
+		v := amount * rate(currency)
 		out.Total += v
 		if sym := NormalizeSymbol(row.Symbol); sym != "" {
 			out.BySymbol[sym] += v

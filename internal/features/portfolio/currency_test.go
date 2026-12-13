@@ -30,3 +30,31 @@ func TestHoldingCurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstFit(t *testing.T) {
+	s := func(v string) *string { return &v }
+	cases := []struct {
+		name    string
+		rows    []*string
+		carried *string
+		want    int
+	}{
+		{"no rows", nil, s("DKK"), -1},
+		{"nil row, nil carried", []*string{nil}, nil, 0},
+		{"nil row, code carried", []*string{nil}, s("DKK"), 0},
+		{"code row, nil carried", []*string{s("DKK")}, nil, 0},
+		{"equal codes", []*string{s("DKK")}, s("DKK"), 0},
+		{"different codes", []*string{s("DKK")}, s("SEK"), -1},
+		{"pounds and pence differ", []*string{s("GBP")}, s("GBp"), -1},
+		{"pence and pounds differ", []*string{s("GBp")}, s("GBP"), -1},
+		{"first fit in order, past a misfit", []*string{s("DKK"), s("SEK"), s("SEK")}, s("SEK"), 1},
+		{"an unset row before an exact match wins", []*string{s("DKK"), nil, s("SEK")}, s("SEK"), 1},
+		{"nil carried takes the first row", []*string{s("DKK"), s("SEK")}, nil, 0},
+		{"none of two fits", []*string{s("DKK"), s("SEK")}, s("EUR"), -1},
+	}
+	for _, c := range cases {
+		if got := FirstFit(c.rows, c.carried); got != c.want {
+			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
+		}
+	}
+}

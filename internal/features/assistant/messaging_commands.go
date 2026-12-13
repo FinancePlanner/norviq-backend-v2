@@ -149,6 +149,14 @@ func moneySigned(v float64) string {
 	return moneyNumber(v)
 }
 
+// currencySuffix is " " and the code, or "" with none.
+func currencySuffix(currency *string) string {
+	if currency == nil || *currency == "" {
+		return ""
+	}
+	return " " + *currency
+}
+
 func moneyArrow(v float64) string {
 	switch {
 	case v > 0:
@@ -164,7 +172,14 @@ type replyPerformer struct {
 	ChangePercent float64 `json:"changePercent"`
 }
 
+// moneyIn is moneyNumber followed by the currency code when the amount's
+// source names one (while FX valuation is enabled); just the number when it
+// is null or absent.
+func moneyIn(v float64, currency *string) string { return moneyNumber(v) + currencySuffix(currency) }
+
 type replyDashboard struct {
+	// Currency is the display currency of the cross-portfolio amounts.
+	Currency           *string          `json:"currency"`
 	TotalValue         float64          `json:"totalValue"`
 	DailyChange        float64          `json:"dailyChange"`
 	DailyChangePercent float64          `json:"dailyChangePercent"`
@@ -177,6 +192,8 @@ type replyDashboard struct {
 }
 
 type replyInsights struct {
+	// Currency is the display currency of the cash buffer.
+	Currency        *string `json:"currency"`
 	SavingsRate     float64 `json:"savingsRate"`
 	BudgetStreak    int     `json:"budgetStreak"`
 	CashBuffer      float64 `json:"cashBuffer"`
@@ -212,9 +229,9 @@ func (m *messenger) financeReply(ctx context.Context, userID uuid.UUID) (string,
 	lines := []string{
 		"**Your finances**",
 		"",
-		"Portfolio  **" + moneyNumber(d.TotalValue) + "**  " +
+		"Portfolio  **" + moneyIn(d.TotalValue, d.Currency) + "**  " +
 			moneyArrow(d.DailyChange) + " " + moneyPercent(d.DailyChangePercent) + " today",
-		"Cash buffer  " + moneyNumber(ins.CashBuffer),
+		"Cash buffer  " + moneyIn(ins.CashBuffer, ins.Currency),
 		"Savings rate  " + moneyPercent(ins.SavingsRate),
 		"Health  " + strconv.Itoa(health.Score) + "/" + strconv.Itoa(health.MaxScore) + " — " + readableHealth(health.Status),
 	}
@@ -248,8 +265,8 @@ func (m *messenger) portfolioReply(ctx context.Context, userID uuid.UUID) (strin
 		return "**Portfolio**\n\nNo holdings yet. Add one in the app and this fills in.", nil
 	}
 	lines := []string{
-		"**Portfolio**  " + moneyNumber(d.TotalValue),
-		moneyArrow(d.DailyChange) + " " + moneySigned(d.DailyChange) + " (" + moneyPercent(d.DailyChangePercent) + ") today",
+		"**Portfolio**  " + moneyIn(d.TotalValue, d.Currency),
+		moneyArrow(d.DailyChange) + " " + moneySigned(d.DailyChange) + currencySuffix(d.Currency) + " (" + moneyPercent(d.DailyChangePercent) + ") today",
 	}
 	performer := func(p replyPerformer) string {
 		return p.Symbol + "  " + moneyArrow(p.ChangePercent) + " " + moneyPercent(p.ChangePercent)

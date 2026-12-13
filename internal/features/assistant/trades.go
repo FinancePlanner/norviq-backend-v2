@@ -230,10 +230,13 @@ func (h *handlers) tradesProposal(ctx context.Context, args actionArgs, userID, 
 		return turnResult{}, "", err
 	}
 	// A preview has no currency before the first save, but warns against the
-	// one that save opens the account in, and the card says the same.
+	// one that save opens the account in (the portfolio's base), and the card
+	// says the same.
 	base := preview.BaseCurrency
 	if base == "" {
-		base = portfolios.ManualAccountBaseCurrency
+		if base, err = portfolios.ManualAccountCurrency(ctx, h.d.DB, *list); err != nil {
+			return turnResult{}, "", err
+		}
 	}
 	stored, err := marshalCompact(proposedTrades{
 		PortfolioListID: preview.PortfolioListID, SkippedRows: skipped, BaseCurrency: base, Synced: preview.Synced, Trades: trades,

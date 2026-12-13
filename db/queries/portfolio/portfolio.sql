@@ -58,11 +58,11 @@ WHERE portfolio_id = $1 AND broker <> sqlc.arg(pilot_broker)::text;
 -- name: DuplicateStockInList :many
 SELECT * FROM stocks
 WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 AND id <> sqlc.arg(exclude_id)::uuid
-LIMIT 1;
+ORDER BY created_at, id;
 
 -- name: UpdateMergedStock :exec
 UPDATE stocks
-SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7
+SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7, currency = $8
 WHERE id = $1;
 
 -- name: DeleteStock :exec
@@ -136,6 +136,14 @@ SELECT date, adjusted_close, currency FROM market_price_bars
 WHERE instrument_key = sqlc.arg(instrument_key)::text
   AND date BETWEEN sqlc.arg(from_day)::date AND sqlc.arg(to_day)::date
 ORDER BY date ASC;
+
+-- name: AdjustedClosesForKeys :many
+-- AdjustedCloses for many instruments in one query: rows ordered by key, then
+-- date ascending, so a caller groups them by instrument_key.
+SELECT instrument_key, date, adjusted_close, currency FROM market_price_bars
+WHERE instrument_key = ANY(sqlc.arg(instrument_keys)::text[])
+  AND date BETWEEN sqlc.arg(from_day)::date AND sqlc.arg(to_day)::date
+ORDER BY instrument_key ASC, date ASC;
 
 -- name: RealizedPnlAccountIDs :many
 -- The accounts whose realized P&L a portfolio filter counts: those linked to

@@ -141,8 +141,8 @@ func (s ValuationService) Value(ctx context.Context, stocks []portfoliodb.Stock,
 
 // valueInto values stock rows held in a list whose base is fallback into the
 // target currency. fallback is the currency of a holding whose stored currency
-// and price currency are both unset or invalid, and the currency cashBalance
-// is in; target is what every amount converts into.
+// and price currency are both unset or invalid; cashBalance is already in
+// target; target is what every amount converts into.
 func (s ValuationService) valueInto(ctx context.Context, stocks []portfoliodb.Stock, cashBalance float64, fallback, target string, rates fx.Rates, asOf time.Time) (Valuation, error) {
 	if rates == nil {
 		rates = fx.Passthrough{}
@@ -151,8 +151,9 @@ func (s ValuationService) valueInto(ctx context.Context, stocks []portfoliodb.St
 }
 
 // valueWith is valueInto over a rate book the caller may share between
-// lists; the book's base is the target. Its Fx and FxMissing cover every
-// lookup the book has made so far.
+// lists; the book's base is the target, and cashBalance is already in it (the
+// caller converts cash per currency). Its Fx and FxMissing cover every lookup
+// the book has made so far.
 func (s ValuationService) valueWith(ctx context.Context, stocks []portfoliodb.Stock, cashBalance float64, fallback string, book *rateBook, asOf time.Time) (Valuation, error) {
 	converting := fx.Converting(book.rates)
 	positions := map[string]*position{}
@@ -317,12 +318,6 @@ func (s ValuationService) valueWith(ctx context.Context, stocks []portfoliodb.St
 		return *a > *b
 	})
 
-	if converting && fallback != book.base {
-		var err error
-		if cashBalance, err = convertCash(ctx, book, fallback, cashBalance); err != nil {
-			return Valuation{}, err
-		}
-	}
 	v := summed(holdings, cashBalance, asOf, book)
 	sort.Strings(unpriced)
 	v.Unpriced = unpriced

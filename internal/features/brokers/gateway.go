@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -302,10 +304,15 @@ func (g *gatewayClient) fetchCashBalances(ctx context.Context, accountID string)
 	if !ok {
 		return []ibkrCashBalance{}, nil
 	}
+	// Every top-level key is a currency code, plus BASE: the account's ledger
+	// in its base currency, summing the currency rows. A key that is neither
+	// is skipped.
 	ledgers := map[string]map[string]*lossy{}
-	for _, cur := range []string{"BASE", "USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD"} {
-		raw, ok := obj[cur]
-		if !ok || isJSONNull(raw) {
+	for cur, raw := range obj {
+		if cur != "BASE" && !isCurrencyCode(cur) {
+			continue
+		}
+		if isJSONNull(raw) {
 			continue
 		}
 		inner, ok := objectOf(raw)
@@ -340,19 +347,36 @@ func (g *gatewayClient) fetchCashBalances(ctx context.Context, accountID string)
 		return 0, false
 	}
 	out := []ibkrCashBalance{}
-	for _, cur := range []string{"USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD"} {
-		if m, ok := ledgers[cur]; ok {
-			if amount, ok := balance(m); ok {
-				out = append(out, ibkrCashBalance{Currency: cur, Amount: amount})
-			}
+	for _, cur := range slices.Sorted(maps.Keys(ledgers)) {
+		if cur == "BASE" {
+			continue
+		}
+		if amount, ok := balance(ledgers[cur]); ok {
+			out = append(out, ibkrCashBalance{Currency: cur, Amount: amount})
 		}
 	}
-	if m, ok := ledgers["BASE"]; ok {
+	// BASE only when no currency produced a balance: beside them it would be
+	// counted twice.
+	if m, ok := ledgers["BASE"]; ok && len(out) == 0 {
 		if amount, ok := balance(m); ok {
 			out = append(out, ibkrCashBalance{Currency: "BASE", Amount: amount})
 		}
 	}
 	return out, nil
+}
+
+// isCurrencyCode reports whether a ledger key is a three-letter uppercase
+// currency code.
+func isCurrencyCode(s string) bool {
+	if len(s) != 3 {
+		return false
+	}
+	for _, c := range s {
+		if c < 'A' || c > 'Z' {
+			return false
+		}
+	}
+	return true
 }
 
 // fetchDividendsAndWithholdings reads one statement for both: dividend lines

@@ -37,3 +37,18 @@ func TestDayChange(t *testing.T) {
 		}
 	}
 }
+
+// The calendar's fallback point sums every row's market value. A row's
+// market value is already in the display currency (a holding with no rate
+// into it is not a row at all), so a row out of the calendar, for want of a
+// rate for its closes' unit or of a cached quote, still counts there.
+func TestCalendarFallbackCountsEveryRow(t *testing.T) {
+	rows := []snapshotRow{
+		{symbol: "IN", marketValue: 100},
+		{symbol: "NORATE", marketValue: 50, calendarOut: true, calendarMissing: "CHF"},
+		{symbol: "NOQUOTE", marketValue: 30, calendarOut: true},
+	}
+	if got := calendarFallback(rows); got != 180 {
+		t.Fatalf("fallback %v", got)
+	}
+}

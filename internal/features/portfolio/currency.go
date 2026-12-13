@@ -21,3 +21,31 @@ func HoldingCurrency(stockCurrency *string, quoteCurrency, base string) (currenc
 	}
 	return base, false
 }
+
+// MergeCurrency is the currency of one row made from two: the first that is
+// set, held before incoming. ok is false for two different stored codes,
+// since their costs cannot be averaged; that includes GBP and GBp, whose
+// costs are in different units. The deletion, update and create merges use
+// it (through FirstFit to pick the row). Logged buys (applyBuy) do not yet:
+// that waits on the owner's logged-trade decision.
+func MergeCurrency(held, incoming *string) (merged *string, ok bool) {
+	if held == nil {
+		return incoming, true
+	}
+	if incoming != nil && *incoming != *held {
+		return nil, false
+	}
+	return held, true
+}
+
+// FirstFit returns the index of the first row in rows (callers pass them
+// oldest first) whose currency fits carried under MergeCurrency, or -1 when
+// none fits. A nil carried fits every row, and so does a row with none.
+func FirstFit(rows []*string, carried *string) int {
+	for i, c := range rows {
+		if _, ok := MergeCurrency(c, carried); ok {
+			return i
+		}
+	}
+	return -1
+}

@@ -14,8 +14,9 @@ type Response struct {
 	// in, the conversion provenance, the currencies with no rate and the
 	// symbols with no price (their holdings left out; each absent when none)
 	// and where the display currency came from, all from the statistics
-	// overview's run. While it is disabled Currency and DisplayCurrencySource
-	// are null, the others absent.
+	// overview's run. FxMissing is the run's alone: the dashboard has no
+	// calendar, so the calendar's own misses are not listed. While it is
+	// disabled Currency and DisplayCurrencySource are null, the others absent.
 	Currency              *string               `json:"currency"`
 	Fx                    *portfolio.Provenance `json:"fx,omitempty"`
 	FxMissing             []string              `json:"fxMissing,omitempty"`
@@ -62,6 +63,13 @@ type InsightsResponse struct {
 	WatchlistCount  int                `json:"watchlistCount"`
 	CashBuffer      float64            `json:"cashBuffer"`
 	FinancialHealth FinancialHealthDTO `json:"financialHealth"`
+	// While FX valuation is enabled: the display currency CashBuffer is in,
+	// the cash currencies left out of it for want of a rate, and the
+	// provenance of the rates it was converted at. All absent while it is
+	// disabled; FxMissing also when empty.
+	Currency  *string               `json:"currency,omitempty"`
+	FxMissing []string              `json:"fxMissing,omitempty"`
+	Fx        *portfolio.Provenance `json:"fx,omitempty"`
 }
 
 // --- GET /v1/dashboard/why-moved (Dashboard/WhyMovedDTOs.swift) ---

@@ -16,6 +16,9 @@ type Querier interface {
 	ActiveShareLinksForUser(ctx context.Context, userID uuid.UUID) ([]PortfolioShareLink, error)
 	// MarketPriceBarRepository.adjustedCloses.
 	AdjustedCloses(ctx context.Context, arg AdjustedClosesParams) ([]AdjustedClosesRow, error)
+	// AdjustedCloses for many instruments in one query: rows ordered by key, then
+	// date ascending, so a caller groups them by instrument_key.
+	AdjustedClosesForKeys(ctx context.Context, arg AdjustedClosesForKeysParams) ([]AdjustedClosesForKeysRow, error)
 	// MARK: live broker sync
 	// The IBKR connections whose sync writes to this list: bound to it, or unbound
 	// when it is the list an unbound sync resolves to (is_default_target).

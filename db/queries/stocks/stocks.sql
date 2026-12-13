@@ -25,7 +25,9 @@ SELECT * FROM stocks WHERE id = $1 AND user_id = $2 LIMIT 1;
 SELECT * FROM stocks WHERE user_id = $1 AND symbol = $2 LIMIT 1;
 
 -- name: StockInList :many
-SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 LIMIT 1;
+SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3
+ORDER BY created_at, id
+LIMIT 1;
 
 -- name: StockInListByID :many
 SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND id = $3 LIMIT 1;
@@ -36,7 +38,7 @@ SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = 
 -- name: DuplicateStockInList :many
 SELECT * FROM stocks
 WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 AND id <> sqlc.arg(excluded_id)
-LIMIT 1;
+ORDER BY created_at, id;
 
 -- name: CountUserStocks :one
 SELECT count(*) FROM stocks WHERE user_id = $1;

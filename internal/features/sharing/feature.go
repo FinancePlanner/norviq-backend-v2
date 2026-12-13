@@ -84,6 +84,9 @@ type response struct {
 	Totals             totals    `json:"totals"`
 	Holdings           []holding `json:"holdings"`
 	OtherWeightPercent *float64  `json:"otherWeightPercent,omitempty"`
+	// FxMissing is set only while FX valuation is on, on a single-portfolio
+	// share: the currencies left out of the weights for want of a rate.
+	FxMissing []string `json:"fxMissing,omitempty"`
 }
 
 // GET /v1/public/portfolio-shares/:slug
@@ -106,6 +109,11 @@ func (h *handler) publicShare(c *echo.Context) error {
 		s := apijson.FormatUUID(*link.PortfolioListID)
 		requested = &s
 	}
+	// One page across portfolios has no single currency to weigh in, so it
+	// is hidden while FX valuation is on, as an unknown slug is.
+	if link.PortfolioListID == nil && portfolio.FxValuationEnabled() {
+		return httpx.NotFound("")
+	}
 	filter, err := h.filters.Resolve(ctx, h.d.DB, requested, link.UserID, true)
 	if err != nil {
 		var he *httpx.Error
@@ -127,6 +135,9 @@ func (h *handler) publicShare(c *echo.Context) error {
 	days := portfolio.PerformanceDays(snapshots, filter.PortfolioIDs)
 	changes := portfolio.PerformanceChanges(days, valuation.AsOf)
 	dto := Build(valuation, changes, portfolios.FormatDateOnly(valuation.AsOf))
+	if filter.PortfolioID != nil {
+		dto.FxMissing = valuation.FxMissing
+	}
 	c.Response().Header().Set("Cache-Control", "public, max-age=60")
 	return httpx.OK(c, dto)
 }

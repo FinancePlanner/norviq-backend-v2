@@ -134,8 +134,10 @@ type assembledPanel struct {
 
 // assemblePanel turns one ChartData response into a panel. A value that is not
 // finite counts as nil. Series that are all nil are dropped; a panel with no
-// series left has none.
-func assemblePanel(spec chartPanelSpec, resp market.ChartBuilderResponse) assembledPanel {
+// series left has none. nameSymbol puts the symbol in the headline caption:
+// clients show the headline instead of the legend, so in a chart of several
+// companies nothing else on a one-series panel says whose number it is.
+func assemblePanel(spec chartPanelSpec, resp market.ChartBuilderResponse, nameSymbol bool) assembledPanel {
 	periods := make([]string, len(resp.Periods))
 	for i, p := range resp.Periods {
 		periods[i] = p.Label
@@ -185,7 +187,11 @@ func assemblePanel(spec chartPanelSpec, resp market.ChartBuilderResponse) assemb
 	}
 	if len(kept) == 1 {
 		v, i := lastValue(kept[0].Values)
-		out.panel.Headline = &AssistantChartHeadline{Value: v, Caption: kept[0].Label + " · " + periodAt(periods, i)}
+		caption := kept[0].Label + " · " + periodAt(periods, i)
+		if nameSymbol {
+			caption = kept[0].Symbol + " · " + caption
+		}
+		out.panel.Headline = &AssistantChartHeadline{Value: v, Caption: caption}
 	}
 	return out
 }

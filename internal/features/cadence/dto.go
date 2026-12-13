@@ -1,6 +1,7 @@
 package cadence
 
 import (
+	"encoding/json"
 	"time"
 
 	"norviq-api/internal/store/cadencedb"
@@ -26,6 +27,14 @@ type ZoneDTO struct {
 	SampleCount  int32    `json:"sampleCount"`
 	TouchZone    *string  `json:"touchZone"`
 	RuleVersion  int32    `json:"ruleVersion"`
+	// Basis is the lens that leads: zone, percentile and sampleCount come
+	// from it. The trend and valuation fields are each lens's own result,
+	// before the guards; the valuation ones are null without a reading.
+	Basis               string   `json:"basis"`
+	TrendZone           *string  `json:"trendZone"`
+	TrendPercentile     *float64 `json:"trendPercentile"`
+	ValuationZone       *string  `json:"valuationZone"`
+	ValuationPercentile *float64 `json:"valuationPercentile"`
 }
 
 // ListItemDTO is one symbol of the zone list: its monthly confirmed and
@@ -44,6 +53,7 @@ type HistoryPointDTO struct {
 	Trend     *float64 `json:"trend"`
 	Zone      string   `json:"zone"`
 	TouchZone *string  `json:"touchZone"`
+	Basis     string   `json:"basis"`
 }
 
 // TimeframeDTO is an unlocked timeframe of the detail response.
@@ -52,6 +62,8 @@ type TimeframeDTO struct {
 	Confirmed *ZoneDTO          `json:"confirmed"`
 	Forming   *ZoneDTO          `json:"forming"`
 	History   []HistoryPointDTO `json:"history"`
+	// Valuation explains the newest reading; monthly only, null without one.
+	Valuation *ValuationDTO `json:"valuation"`
 }
 
 // LockedTimeframeDTO is a timeframe the user's plan does not include.
@@ -149,6 +161,10 @@ func zoneDTO(row cadencedb.CadenceZone, bullHigh *float64) *ZoneDTO {
 	case bull != "":
 		guard = &bull
 	}
+	trendZone, trendPercentile := row.TrendZone, row.TrendPercentile
+	if trendZone == nil { // written before the valuation columns existed
+		trendZone, trendPercentile = &row.Zone, row.Percentile
+	}
 	return &ZoneDTO{
 		Zone:         row.Zone,
 		CappedZone:   string(capped),
@@ -164,7 +180,29 @@ func zoneDTO(row cadencedb.CadenceZone, bullHigh *float64) *ZoneDTO {
 		SampleCount:  row.SampleCount,
 		TouchZone:    row.TouchZone,
 		RuleVersion:  row.RuleVersion,
+
+		Basis:               row.Basis,
+		TrendZone:           trendZone,
+		TrendPercentile:     trendPercentile,
+		ValuationZone:       row.ValuationZone,
+		ValuationPercentile: row.ValuationPercentile,
 	}
+}
+
+// storedValuationOf reads the stored explanation of the forming reading, else of
+// the confirmed one.
+func storedValuationOf(forming, confirmed *cadencedb.CadenceZone) (*ValuationDTO, error) {
+	for _, row := range []*cadencedb.CadenceZone{forming, confirmed} {
+		if row == nil || len(row.ValuationDetail) == 0 {
+			continue
+		}
+		var v ValuationDTO
+		if err := json.Unmarshal(row.ValuationDetail, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
+	}
+	return nil, nil
 }
 
 // newestPair picks, from a LatestZonesForSymbols result for one symbol, the
@@ -189,7 +227,7 @@ func historyPoints(rows []cadencedb.CadenceZone) []HistoryPointDTO {
 	for i := range rows {
 		r := &rows[i]
 		out = append(out, HistoryPointDTO{
-			PeriodEnd: r.PeriodEnd.Format(dateLayout), Close: r.Close, Trend: r.Trend, Zone: r.Zone, TouchZone: r.TouchZone,
+			PeriodEnd: r.PeriodEnd.Format(dateLayout), Close: r.Close, Trend: r.Trend, Zone: r.Zone, TouchZone: r.TouchZone, Basis: r.Basis,
 		})
 	}
 	return out

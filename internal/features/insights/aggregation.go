@@ -82,6 +82,9 @@ func (a *Aggregator) RunDailyAggregation(ctx context.Context) (SentimentSyncSumm
 				continue
 			}
 			for _, batch := range batches {
+				if batch.NewsFailed {
+					summary.NewsFailed++
+				}
 				inserted, row, err := a.persist(ctx, batch, asOfDate, capturedAt, since)
 				if err != nil {
 					summary.SymbolsFailed++

@@ -274,6 +274,9 @@ type ingestedPost struct {
 type symbolPostBatch struct {
 	Symbol string
 	Posts  []ingestedPost
+	// NewsFailed is set when the symbol's news fetch failed, as opposed to
+	// finding no news.
+	NewsFailed bool
 }
 
 // scorePost is SentimentScoring.score: trust an upstream score, otherwise

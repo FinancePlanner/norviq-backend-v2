@@ -217,7 +217,10 @@ func MakeProvider(d *server.Deps, s Settings, httpc *http.Client, cooldowns *Coo
 		StocktwitsEnabled:  s.StocktwitsDirect,
 	}
 	if s.FinnhubAPIKey != nil && *s.FinnhubAPIKey != "" {
-		direct.News = &FinnhubNews{BaseURL: "https://finnhub.io/api/v1", APIKey: *s.FinnhubAPIKey, HTTP: httpc, Now: now}
+		direct.News = &FinnhubNews{
+			BaseURL: "https://finnhub.io/api/v1", APIKey: *s.FinnhubAPIKey, HTTP: httpc, Now: now,
+			MinInterval: finnhubMinInterval, RetryWait: finnhubRetryAfter,
+		}
 	}
 	if direct.Enabled() {
 		chain = append(chain, direct)

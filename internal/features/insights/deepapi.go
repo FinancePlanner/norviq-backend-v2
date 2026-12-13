@@ -521,14 +521,7 @@ func (d DeepAPIProvider) sleep(ctx context.Context, delay time.Duration) error {
 	if d.Sleep != nil {
 		return d.Sleep(ctx, delay)
 	}
-	t := time.NewTimer(delay)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
+	return sleepCtx(ctx, delay)
 }
 
 func buildFinancialEventsQuery(days int) string {

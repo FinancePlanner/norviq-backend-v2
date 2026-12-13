@@ -114,17 +114,23 @@ func validateCurrency(c jsonx.OptionalString) error {
 	if !c.Set || c.Value == nil {
 		return nil
 	}
-	code := *c.Value
-	switch code {
-	case "GBX", "GBp", "ZAc", "ILA":
-		return nil
-	case "XXX", "XTS":
-		return errInvalidCurrency()
-	}
-	if u, err := currency.ParseISO(code); err != nil || u.String() != code {
+	if !isHoldingCurrency(*c.Value) {
 		return errInvalidCurrency()
 	}
 	return nil
+}
+
+// isHoldingCurrency reports whether a holding may store code: an ISO 4217 code
+// as written, or a minor unit quotes come in.
+func isHoldingCurrency(code string) bool {
+	switch code {
+	case "GBX", "GBp", "ZAc", "ILA":
+		return true
+	case "XXX", "XTS":
+		return false
+	}
+	u, err := currency.ParseISO(code)
+	return err == nil && u.String() == code
 }
 
 // mergedCurrency is the currency of one row made from two: the first that is

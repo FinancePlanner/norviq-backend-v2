@@ -33,7 +33,9 @@ LIMIT 1;
 SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND id = $3 LIMIT 1;
 
 -- name: StocksInList :many
-SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3;
+-- Every row of the symbol, oldest first: it can have one per currency.
+SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3
+ORDER BY created_at, id;
 
 -- name: DuplicateStockInList :many
 SELECT * FROM stocks
@@ -43,24 +45,8 @@ ORDER BY created_at, id;
 -- name: CountUserStocks :one
 SELECT count(*) FROM stocks WHERE user_id = $1;
 
--- name: InsertStock :one
-INSERT INTO stocks (
-    id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, notes,
-    category, source_provider, source_account_id, created_at, updated_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, sqlc.arg(now), sqlc.arg(now)
-)
-RETURNING *;
-
--- name: UpdateStock :one
-UPDATE stocks SET
-    symbol = $2, shares = $3, buy_price = $4, buy_date = $5, notes = $6,
-    category = $7, portfolio_list_id = $8, updated_at = $9
-WHERE id = $1
-RETURNING *;
-
 -- name: InsertManualStock :one
--- A manually entered holding: like InsertStock, plus the user-declared currency.
+-- A holding the user entered or logged, with the currency they declared (NULL: none).
 INSERT INTO stocks (
     id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, notes,
     category, source_provider, source_account_id, currency, created_at, updated_at
@@ -70,8 +56,7 @@ INSERT INTO stocks (
 RETURNING *;
 
 -- name: UpdateManualStock :one
--- Like UpdateStock, plus the user-declared currency (the caller passes the
--- final value, NULL clears it).
+-- The caller passes the final currency; NULL clears it.
 UPDATE stocks SET
     symbol = $2, shares = $3, buy_price = $4, buy_date = $5, notes = $6,
     category = $7, portfolio_list_id = $8, updated_at = $9, currency = $10

@@ -112,6 +112,7 @@ func TestLedgerHTTPError(t *testing.T) {
 		"holdingNotFound":    {404, "Stock not found."},
 		"insufficientShares": {400, "Cannot sell more shares than owned."},
 		"insufficientCash":   {422, "Not enough cash to buy AAPL."},
+		"currencyMismatch":   {422, "You hold AAPL in another currency."},
 	}
 	for kind, want := range cases {
 		var he *httpx.Error

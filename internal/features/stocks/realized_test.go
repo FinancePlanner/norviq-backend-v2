@@ -147,7 +147,9 @@ func TestRecordStoresTradeCurrencyAndFees(t *testing.T) {
 	if cur, fee := row("manual:usd"); cur != "USD" || fee == nil || *fee != 1.5 {
 		t.Fatalf("usd row: %s %v", cur, fee)
 	}
-	if cur, fee := row("manual:blank"); cur != "EUR" || fee != nil {
+	// The blank lot is averaged into the USD holding, so it is USD, whatever
+	// the account's base.
+	if cur, fee := row("manual:blank"); cur != "USD" || fee != nil {
 		t.Fatalf("blank row: %s %v", cur, fee)
 	}
 }

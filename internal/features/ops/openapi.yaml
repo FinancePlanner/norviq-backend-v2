@@ -1095,6 +1095,15 @@ paths:
       operationId: createStock
       tags: [Stocks]
       summary: Create a stock holding
+      description: >-
+        A symbol the portfolio already holds merges the new lot into the
+        rows of that symbol whose currency fits the one sent (equal, or
+        either unset; none sent fits every row). Rows are taken oldest buy
+        date first: the first that fits takes the lot, each other row that
+        fits the merged currency is folded into it, and rows of another
+        currency are left untouched, so two holdings of one symbol in two
+        currencies stay apart. A `currency` that fits no row is a 400 with
+        nothing changed.
       security:
         - bearerAuth: []
       requestBody:
@@ -1273,11 +1282,24 @@ paths:
       summary: Update a stock holding
       description: >-
         An update that moves or renames a holding onto a symbol the target
-        portfolio already holds merges the two into one. When `currency` is omitted the merged holding keeps
-        the first stored currency, the target's before the moved holding's, and
-        two different stored currencies are a 400 with nothing changed. A
-        `currency` that is sent (null included) is stored on the merged
-        holding.
+        portfolio already holds merges the two into one. When the target holds
+        several rows of the symbol, the holding merges into the oldest whose
+        currency fits (equal, or either unset). When `currency` is omitted
+        the merged holding keeps the stored currency, the target's before
+        the moved holding's, and two different stored currencies (no row fits)
+        are a 400 with nothing changed. When `currency` is null the merged holding's currency is
+        cleared if the two holdings agree (or one has none), and two different
+        stored currencies are the same 400. A `currency` code that is sent is
+        stored on the merged holding. With `null`, the row is chosen by the
+        holding's own code, and the merged row's code clears when the two
+        agree. An edit that neither moves nor renames
+        the holding (same portfolio, same symbol) merges only into a row of
+        the symbol whose currency fits the one the edit carries (the sent
+        code, none for null, else the holding's own); with no such row it
+        edits this holding in place and returns it with its own id, leaving
+        a row of another currency untouched. An explicit `null` carries no
+        currency and fits every row, so on a two-currency pair it is the 400
+        of the merge rules.
       security:
         - bearerAuth: []
       requestBody:
@@ -1330,6 +1352,11 @@ paths:
       operationId: sellStock
       tags: [Stocks]
       summary: Sell shares from a stock holding and credit cash
+      description: >-
+        The proceeds are credited to the portfolio's cash in the sale's currency, the one the holding is valued
+        in: its stored currency, else the currency of its latest cached quote, else the portfolio's base currency
+        (`USD` when that is not a three-letter code). A minor-unit currency is credited in its major unit (a GBX or
+        GBp sale adds pounds to GBP cash).
       security:
         - bearerAuth: []
       requestBody:
@@ -7798,6 +7825,59 @@ paths:
                 $ref: '#/components/schemas/PortfolioSummaryResponse'
         '401':
           description: Unauthorized
+  /v1/public/portfolio-shares/{slug}:
+    get:
+      operationId: publicPortfolioShare
+      tags: [Portfolio]
+      summary: Public percent-only view of a shared portfolio
+      description: |
+        Unauthenticated. Only ratios are returned, never amounts. While FX
+        valuation is enabled, a share of all portfolios answers 404 as an
+        unknown slug does, and a share of a single portfolio lists in
+        fxMissing the currencies left out of the weights for want of a rate.
+        While FX valuation is disabled both kinds are served as before and
+        fxMissing is absent.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asOf, totals, holdings]
+                properties:
+                  asOf:
+                    type: string
+                  totals:
+                    type: object
+                    properties:
+                      unrealizedPnlPercent: {type: number}
+                      dayChangePercent: {type: number}
+                      ytdPercent: {type: number}
+                  holdings:
+                    type: array
+                    items:
+                      type: object
+                      required: [symbol, weightPercent]
+                      properties:
+                        symbol: {type: string}
+                        weightPercent: {type: number}
+                        unrealizedPnlPercent: {type: number}
+                        dayChangePercent: {type: number}
+                  otherWeightPercent: {type: number}
+                  fxMissing:
+                    type: array
+                    description: Present only on a single-portfolio share while FX valuation is enabled, when a currency had no rate. Sorted, unique.
+                    items: {type: string}
+        '404':
+          description: Unknown, revoked or moved slug; also any share of all portfolios while FX valuation is enabled
   /v1/portfolio/dividends:
     get:
       operationId: portfolioDividends
@@ -7990,7 +8070,11 @@ paths:
       operationId: deletePortfolioList
       tags: [Portfolio]
       summary: Delete a portfolio list
-      description: Deletes a non-default portfolio list and moves its holdings to the default portfolio list.
+      description: >-
+        Deletes a non-default portfolio list and moves its holdings to the default portfolio list.
+        A holding of a symbol the default list already holds in the same currency (or where either
+        has none) merges into it, keeping the stored currency; one in a different currency is moved
+        as a separate holding and is never averaged with it.
       security:
         - bearerAuth: []
       responses:
@@ -14819,6 +14903,17 @@ components:
           description: >-
             Currencies with no FX rate into the display currency (sorted,
             unique); their holdings are left out of `portfolioStatistics`.
+            It also lists the currencies only the calendar in
+            `portfolioStatistics` lacked a rate for: a holding whose stored
+            closes are quoted (per its cached quote) in a currency with no rate
+            is counted in every amount, but its closes are left out of the
+            calendar P&L and that currency is listed. Such a holding with no
+            stored closes loses nothing and is not listed: when no holding has
+            a usable close, the single fallback point is every holding's
+            market value, already converted. A holding with no cached quote,
+            whose closes' currency is unknown, has its closes left out of the
+            calendar P&L too and is listed in neither `fxMissing` nor
+            `unpriced`.
             Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
@@ -18309,6 +18404,13 @@ components:
         cashBalance:
           type: number
           format: double
+          description: >-
+            Cash, in `baseCurrency`. While FX valuation is enabled each cash
+            currency converts on its own (every account's balance in it floored
+            at zero first), and a currency with no FX rate is left out and
+            listed in `fxMissing`. While it is disabled the balances are summed
+            as stored, whatever their currency, except that an account's `BASE`
+            row is skipped when that account has a row in any other currency.
         allocation:
           type: array
           items:
@@ -18324,9 +18426,12 @@ components:
           items:
             type: string
           description: >-
-            Currencies with no FX rate (sorted, unique). Their holdings and
-            realized sales are left out of the base-currency totals; a missing
-            rate is never treated as 1:1. Omitted when empty.
+            Currencies with no FX rate (sorted, unique). Their holdings, cash
+            and realized sales are left out of the base-currency totals; a
+            missing rate is never treated as 1:1. When `baseCurrency` itself has
+            no rate it is listed too, across all portfolios whenever anything
+            is missing, and for one portfolio whenever its cash is. Omitted
+            when empty.
         unpriced:
           type: array
           items:
@@ -18348,7 +18453,7 @@ components:
         portfolio, `baseCurrency` is that portfolio's base currency. Across all
         portfolios (no portfolio filter) it is the user's display currency while
         FX valuation is enabled: each holding converts once into it, each
-        portfolio's cash converts from that portfolio's base, and totalValue is
+        portfolio's cash converts currency by currency, and totalValue is
         the sum of the investments and cash amounts, each rounded to the cent
         (cash floored at zero). While FX valuation is disabled the
         all-portfolios `baseCurrency` stays `USD` and the amounts are raw sums.
@@ -18534,6 +18639,12 @@ components:
           format: double
         currency:
           type: string
+          description: >-
+            The trade's own currency, as quoted: `price` is in it (`GBX` means a price in pence). A manual sale carries
+            the holding's stored currency, else the currency of its latest cached quote, else the portfolio's base
+            currency (`USD` when that is not a three-letter code). A hand-logged trade without a currency carries the
+            manual account's currency (the portfolio's base currency for accounts opened or relabelled from this
+            release).
         tradeDate:
           type: string
           format: date
@@ -18720,8 +18831,10 @@ components:
             type: string
           description: >-
             Currencies with no FX rate into the display currency (sorted,
-            unique); their holdings are left out of every amount. Present only
-            while FX valuation is enabled, and omitted when empty.
+            unique); their holdings are left out of every amount. It never
+            lists a currency only the statistics calendar lacked a rate for:
+            this response carries no calendar. Present only while FX valuation
+            is enabled, and omitted when empty.
         unpriced:
           type: array
           items:
@@ -18912,8 +19025,38 @@ components:
         cashBuffer:
           type: number
           format: double
+          description: >-
+            Cash on hand, also the cash-coverage input of `financialHealth`.
+            While FX valuation is disabled it is every cash balance row of every
+            account the user has, summed as stored, whatever its currency, date
+            or portfolio. While it is enabled it is the latest cash of the
+            user's actual, non-archived portfolios plus their manual cash
+            positions, each row floored at zero, converted into the display
+            currency (`currency`) and floored at zero: the net-worth `cash`
+            component for the same user and day.
         financialHealth:
           $ref: '#/components/schemas/DashboardFinancialHealthDTO'
+        currency:
+          type: string
+          description: >-
+            The display currency `cashBuffer` is in. Present only while FX
+            valuation is enabled; absent while it is disabled.
+        fxMissing:
+          type: array
+          items:
+            type: string
+          description: >-
+            Cash currencies with no FX rate into the display currency (sorted,
+            unique); that cash is left out of `cashBuffer`. When any is listed
+            and the display currency itself has no rate, it is listed too.
+            Present only while FX valuation is enabled, and omitted when empty.
+        fx:
+          allOf:
+            - $ref: '#/components/schemas/FxProvenance'
+          description: >-
+            Provenance of the rates `cashBuffer` was converted at; `converted`
+            is false when no cash needed converting. Present only while FX
+            valuation is enabled; absent while it is disabled.
       required: [savingsRate, budgetStreak, watchlistCount, cashBuffer, financialHealth]
 
     AIAssistantRole:
@@ -19209,6 +19352,10 @@ components:
           type: string
         arguments:
           type: string
+          description: >-
+            The action's stored arguments as JSON. For `record_trades`, `base_currency` is the portfolio's manual
+            account currency, or, before the first save opens that account, the currency it will be opened in: the
+            portfolio's base currency. Trade currencies that differ from it carry a `currency_mismatch` warning.
         status:
           $ref: '#/components/schemas/AIActionStatus'
         expiresAt:
@@ -20278,8 +20425,20 @@ components:
             type: string
           description: >-
             Currencies with no FX rate into the display currency (sorted,
-            unique); their holdings are left out of every amount. Present only
-            while FX valuation is enabled, and omitted when empty.
+            unique); their holdings are left out of every amount.
+            While the response carries `calendarPerformance`, it also lists
+            the currencies only the calendar lacked a rate for: a holding whose
+            stored closes are quoted (per its cached quote) in a currency with
+            no rate is counted in every amount, but its closes are left out of
+            the calendar P&L and that currency is listed. Such a holding with
+            no stored closes loses nothing and is not listed: when no holding
+            has a usable close, the single fallback point is every holding's
+            market value, already converted. A response trimmed of the
+            calendar does not list those. A holding with no cached quote, whose
+            closes' currency is unknown, has its closes left out of the
+            calendar P&L too and is listed in neither `fxMissing` nor
+            `unpriced`.
+            Present only while FX valuation is enabled, and omitted when empty.
         unpriced:
           type: array
           items:
@@ -20301,7 +20460,15 @@ components:
         amount (market values, cost, P&L, sector and stock allocation values,
         calendar P&L) is in the user's display currency, a holding with no FX
         rate into it or with neither a live quote nor a stored close is left
-        out, and the daily change percent is the live quote's. Percentages
+        out, and the daily change percent is the live quote's. The calendar
+        P&L takes each holding's stored closes in the currency its cached
+        quote names; the closes of a holding whose quoted currency has no
+        rate (listed in the enclosing object's `fxMissing` while it carries
+        the calendar) or with no cached quote (listed in neither `fxMissing`
+        nor `unpriced`) are left out of the calendar only. When no holding has
+        a usable close the calendar is a single fallback point over every
+        holding's market value, these holdings included.
+        Percentages
         keep their meaning. On /v1/statistics/* and /v1/reports/overview the
         enclosing object's `currency` names the display currency while FX
         valuation is enabled.

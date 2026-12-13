@@ -298,3 +298,74 @@ func TestUpdateMergeSentCurrencyWins(t *testing.T) {
 		t.Fatalf("stored %v", got)
 	}
 }
+
+// An explicit null is the user's correction of the currency, but it cannot
+// pick between two different stored ones: the same 400 as sending none, and
+// nothing is written.
+func TestUpdateMergeExplicitNullRejectsTwoCurrencies(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	_, movedID, destList := e.mergePair(t, user, token, "AAA", "DKK", "SEK")
+	before := e.storedRows(t, user, "AAA")
+	omitted := stockBody("AAA", 3, 50, "2025-01-03")
+	omitted["portfolioListId"] = destList
+	want := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, omitted)
+
+	body := stockBody("AAA", 3, 50, "2025-01-03")
+	body["portfolioListId"], body["currency"] = destList, nil
+	r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body)
+	if r.Status != 400 || want.Status != 400 || reason(t, r) != reason(t, want) {
+		t.Fatalf("null %d %s, omitted %d %s", r.Status, r.Body, want.Status, want.Body)
+	}
+	if after := e.storedRows(t, user, "AAA"); len(before) != 2 || !slices.Equal(before, after) {
+		t.Fatalf("rows changed\nbefore %v\n after %v", before, after)
+	}
+}
+
+// Equal currencies, or one NULL, still merge under an explicit null, which
+// clears the merged row's currency.
+func TestUpdateMergeExplicitNullClearsWhenRowsAgree(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	_, movedID, destList := e.mergePair(t, user, token, "AAA", "DKK", "DKK")
+	body := stockBody("AAA", 3, 50, "2025-01-03")
+	body["portfolioListId"], body["currency"] = destList, nil
+	if r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body); r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	if got := e.storedRows(t, user, "AAA"); len(got) != 1 || !strings.Contains(got[0], "|4|40|NULL|") {
+		t.Fatalf("stored %v", got)
+	}
+}
+
+// A list holding a symbol in two currencies: an update that carries one of
+// them merges into the row of that currency, whichever row was created first,
+// and leaves the other untouched.
+func TestUpdateMergePicksTheMatchingCurrencyRow(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	for _, tc := range []struct {
+		symbol, first, second string
+		wantUSD, wantGBP      string
+	}{
+		// first is created in the list first (1 @ 10), second a minute later (5 @ 70).
+		{"AAA", "USD", "GBP", "|4|40|USD|", "|5|70|GBP|"},
+		{"BBB", "GBP", "USD", "|8|62.5|USD|", "|1|10|GBP|"},
+	} {
+		_, movedID, destList := e.mergePair(t, user, token, tc.symbol, tc.first, "USD")
+		if _, err := e.app.Deps.DB.Exec(context.Background(), `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id, currency)
+			VALUES ($1, $2, $3, 5, 70, '2025-01-04', now() + interval '1 minute', $4, $5)`, uuid.New(), user, tc.symbol, destList, tc.second); err != nil {
+			t.Fatal(err)
+		}
+		body := stockBody(tc.symbol, 3, 50, "2025-01-03")
+		body["portfolioListId"] = destList
+		if r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body); r.Status != 200 {
+			t.Fatalf("%s: %d %s", tc.symbol, r.Status, r.Body)
+		}
+		rows := e.storedRows(t, user, tc.symbol)
+		joined := strings.Join(rows, " ")
+		if len(rows) != 2 || !strings.Contains(joined, tc.wantUSD) || !strings.Contains(joined, tc.wantGBP) {
+			t.Errorf("%s: stored %v", tc.symbol, rows)
+		}
+	}
+}

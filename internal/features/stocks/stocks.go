@@ -7,15 +7,19 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
 	"norviq-api/internal/features/activity"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/jsonx"
 	"norviq-api/internal/platform/portfolios"
+	"norviq-api/internal/store/portfoliodb"
 	"norviq-api/internal/store/stocksdb"
 
 	"github.com/google/uuid"
@@ -128,13 +132,11 @@ func validateCurrency(c jsonx.OptionalString) error {
 // costs cannot be averaged; that includes GBP and GBp, whose costs are in
 // different units.
 func mergedCurrency(held, incoming *string) (*string, error) {
-	if held == nil {
-		return incoming, nil
-	}
-	if incoming != nil && *incoming != *held {
+	merged, ok := portfolio.MergeCurrency(held, incoming)
+	if !ok {
 		return nil, errInvalidCurrency()
 	}
-	return held, nil
+	return merged, nil
 }
 
 // validateSymbol is StockServiceImpl.validateSymbol.
@@ -328,7 +330,11 @@ func (h *handlers) resolveRequestedList(ctx context.Context, raw *string, userID
 
 // repoCreate is DatabaseStocksRepository.create: a symbol already in the list
 // is merged (shares add, weighted average cost, earliest buy date, notes
-// only when sent, category always) and any extra duplicate rows are deleted.
+// only when sent, category always), but only with rows whose currency fits.
+// Rows are taken in buy-date order: the first that fits the request's
+// currency takes the lot, each other row that fits the running merged
+// currency is folded in and deleted, and the rest are left untouched. Rows
+// exist but none fits: a 400 before any write.
 func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.UUID) (stocksdb.Stock, error) {
 	buyDate, err := parseBuyDate(p.BuyDate)
 	if err != nil {
@@ -339,37 +345,54 @@ func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.U
 	if err != nil {
 		return stocksdb.Stock{}, err
 	}
-	q := stocksdb.New(h.db)
-	existing, err := q.StocksInList(ctx, stocksdb.StocksInListParams{UserID: userID, PortfolioListID: listID, Symbol: symbol})
-	if err != nil {
-		return stocksdb.Stock{}, err
-	}
-	now := portfolios.Now()
-	if len(existing) > 0 {
-		sort.SliceStable(existing, func(i, j int) bool { return existing[i].BuyDate.Before(existing[j].BuyDate) })
-		primary := existing[0]
-		// The merged row keeps its currency; an explicit incoming one fills a
-		// NULL and must equal a stored one. Checked before any write.
-		var held *string
-		for i := range existing {
-			if existing[i].Currency != nil {
-				held = existing[i].Currency
-				break
-			}
-		}
-		primary.Currency, err = mergedCurrency(held, p.Currency.Value)
+	var saved stocksdb.Stock
+	err = pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		q := stocksdb.New(tx)
+		existing, err := q.StocksInList(ctx, stocksdb.StocksInListParams{UserID: userID, PortfolioListID: listID, Symbol: symbol})
 		if err != nil {
-			return stocksdb.Stock{}, err
+			return err
 		}
-		oldShares, oldCost := 0.0, 0.0
+		now := portfolios.Now()
+		if len(existing) == 0 {
+			saved, err = q.InsertManualStock(ctx, stocksdb.InsertManualStockParams{
+				ID: uuid.New(), UserID: userID, PortfolioListID: listID, Symbol: symbol,
+				Shares: p.Shares, BuyPrice: p.BuyPrice, BuyDate: buyDate, Notes: p.Notes,
+				Category: stocksdb.AssetCategory(p.Category), Currency: p.Currency.Value, Now: now,
+			})
+			return err
+		}
+		sort.SliceStable(existing, func(i, j int) bool { return existing[i].BuyDate.Before(existing[j].BuyDate) })
+		currencies := make([]*string, len(existing))
 		for i := range existing {
-			oldShares += existing[i].Shares
+			currencies[i] = existing[i].Currency
 		}
+		target := portfolio.FirstFit(currencies, p.Currency.Value)
+		if target < 0 {
+			return errInvalidCurrency()
+		}
+		primary := existing[target]
+		merged, _ := portfolio.MergeCurrency(primary.Currency, p.Currency.Value)
+		shares, cost := primary.Shares, primary.Shares*primary.BuyPrice
+		var folded []uuid.UUID
 		for i := range existing {
-			oldCost += existing[i].Shares * existing[i].BuyPrice
+			if i == target {
+				continue
+			}
+			c, ok := portfolio.MergeCurrency(merged, existing[i].Currency)
+			if !ok {
+				continue
+			}
+			merged = c
+			shares += existing[i].Shares
+			cost += existing[i].Shares * existing[i].BuyPrice
+			if existing[i].BuyDate.Before(primary.BuyDate) {
+				primary.BuyDate = existing[i].BuyDate
+			}
+			folded = append(folded, existing[i].ID)
 		}
-		newShares := oldShares + p.Shares
-		newCost := oldCost + p.Shares*p.BuyPrice
+		newShares := shares + p.Shares
+		newCost := cost + p.Shares*p.BuyPrice
+		primary.Currency = merged
 		primary.Shares = newShares
 		primary.BuyPrice = 0
 		if newShares != 0 {
@@ -382,22 +405,21 @@ func (h *handlers) repoCreate(ctx context.Context, p StockRequest, userID uuid.U
 			primary.Notes = p.Notes
 		}
 		primary.Category = stocksdb.AssetCategory(p.Category)
-		saved, err := q.UpdateManualStock(ctx, updateManualParams(primary, now))
+		saved, err = q.UpdateManualStock(ctx, updateManualParams(primary, now))
 		if err != nil {
-			return stocksdb.Stock{}, err
+			return err
 		}
-		for i := 1; i < len(existing); i++ {
-			if err := q.DeleteStock(ctx, existing[i].ID); err != nil {
-				return stocksdb.Stock{}, err
+		for _, id := range folded {
+			if err := q.DeleteStock(ctx, id); err != nil {
+				return err
 			}
 		}
-		return saved, nil
-	}
-	return q.InsertManualStock(ctx, stocksdb.InsertManualStockParams{
-		ID: uuid.New(), UserID: userID, PortfolioListID: listID, Symbol: symbol,
-		Shares: p.Shares, BuyPrice: p.BuyPrice, BuyDate: buyDate, Notes: p.Notes,
-		Category: stocksdb.AssetCategory(p.Category), Currency: p.Currency.Value, Now: now,
+		return nil
 	})
+	if err != nil {
+		return stocksdb.Stock{}, err
+	}
+	return saved, nil
 }
 
 func updateManualParams(s stocksdb.Stock, now time.Time) stocksdb.UpdateManualStockParams {
@@ -610,6 +632,8 @@ func costChange(before *stocksdb.Stock, p StockRequest) *float64 {
 
 // repoUpdate is DatabaseStocksRepository.update: moving onto a row with the
 // same symbol in the target list merges into that row and deletes this one.
+// An in-place edit (same list, same symbol) merges only into a row whose
+// currency fits; with none it edits this row alone.
 func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest, userID uuid.UUID) (*stocksdb.Stock, error) {
 	stock, err := h.findStock(ctx, h.db, id, userID)
 	if err != nil || stock == nil {
@@ -624,57 +648,89 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 	if err != nil {
 		return nil, err
 	}
-	q := stocksdb.New(h.db)
-	now := portfolios.Now()
-	dups, err := q.DuplicateStockInList(ctx, stocksdb.DuplicateStockInListParams{UserID: userID, PortfolioListID: listID, Symbol: symbol, ExcludedID: stock.ID})
-	if err != nil {
-		return nil, err
-	}
-	if len(dups) > 0 {
-		d := dups[0]
-		// A currency the request sends (null included) is the user's
-		// correction; otherwise the two rows must agree. Checked before any
-		// write.
-		if p.Currency.Set {
-			d.Currency = p.Currency.Value
-		} else if d.Currency, err = mergedCurrency(d.Currency, stock.Currency); err != nil {
-			return nil, err
-		}
-		mergedShares := d.Shares + p.Shares
-		mergedCost := d.Shares*d.BuyPrice + p.Shares*p.BuyPrice
-		d.Shares = mergedShares
-		d.BuyPrice = 0
-		if mergedShares != 0 {
-			d.BuyPrice = mergedCost / mergedShares
-		}
-		if buyDate.Before(d.BuyDate) {
-			d.BuyDate = buyDate
-		}
-		if p.Notes != nil {
-			d.Notes = p.Notes
-		}
-		d.Category = stocksdb.AssetCategory(p.Category)
-		d.PortfolioListID = listID
-		saved, err := q.UpdateManualStock(ctx, updateManualParams(d, now))
+	var saved stocksdb.Stock
+	err = pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		q := stocksdb.New(tx)
+		now := portfolios.Now()
+		dups, err := q.DuplicateStockInList(ctx, stocksdb.DuplicateStockInListParams{UserID: userID, PortfolioListID: listID, Symbol: symbol, ExcludedID: stock.ID})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if err := q.DeleteStock(ctx, stock.ID); err != nil {
-			return nil, err
+		// An edit that neither moves nor renames the holding (stored values
+		// compared) is not a merge request: with no row that fits, the other
+		// same-symbol rows are a pair of another currency, left alone.
+		inPlace := listID == stock.PortfolioListID && symbol == stock.Symbol
+		// The row to merge into is the first whose currency fits the one the
+		// update carries: the sent code, else the holding's own. A move or
+		// rename sent with an explicit null falls back to the holding's own
+		// code for this choice only. In place, an explicit null carries none:
+		// it fits every row, so on a two-currency pair the merge rules answer
+		// with the 400.
+		carried := stock.Currency
+		if p.Currency.Set && (inPlace || p.Currency.Value != nil) {
+			carried = p.Currency.Value
 		}
-		return &saved, nil
-	}
-	stock.Symbol = symbol
-	stock.Shares = p.Shares
-	stock.BuyPrice = p.BuyPrice
-	stock.BuyDate = buyDate
-	stock.Notes = p.Notes
-	stock.Category = stocksdb.AssetCategory(p.Category)
-	stock.PortfolioListID = listID
-	if p.Currency.Set {
-		stock.Currency = p.Currency.Value
-	}
-	saved, err := q.UpdateManualStock(ctx, updateManualParams(*stock, now))
+		currencies := make([]*string, len(dups))
+		for i := range dups {
+			currencies[i] = dups[i].Currency
+		}
+		fit := portfolio.FirstFit(currencies, carried)
+		if len(dups) > 0 && (fit >= 0 || !inPlace) {
+			// A move or rename with no row that fits takes the first, so the
+			// rules below give their usual outcome.
+			d := dups[0]
+			if fit >= 0 {
+				d = dups[fit]
+			}
+			// A currency the request sends is the user's correction, so it wins
+			// over two different stored ones; an explicit null is not a currency
+			// and cannot choose between them. Otherwise the two rows must agree.
+			// Checked before any write.
+			merged, err := mergedCurrency(d.Currency, stock.Currency)
+			switch {
+			case p.Currency.Set && p.Currency.Value != nil:
+				d.Currency = p.Currency.Value
+			case err != nil:
+				return err
+			case p.Currency.Set:
+				d.Currency = nil
+			default:
+				d.Currency = merged
+			}
+			mergedShares := d.Shares + p.Shares
+			mergedCost := d.Shares*d.BuyPrice + p.Shares*p.BuyPrice
+			d.Shares = mergedShares
+			d.BuyPrice = 0
+			if mergedShares != 0 {
+				d.BuyPrice = mergedCost / mergedShares
+			}
+			if buyDate.Before(d.BuyDate) {
+				d.BuyDate = buyDate
+			}
+			if p.Notes != nil {
+				d.Notes = p.Notes
+			}
+			d.Category = stocksdb.AssetCategory(p.Category)
+			d.PortfolioListID = listID
+			if saved, err = q.UpdateManualStock(ctx, updateManualParams(d, now)); err != nil {
+				return err
+			}
+			return q.DeleteStock(ctx, stock.ID)
+		}
+		edit := *stock
+		edit.Symbol = symbol
+		edit.Shares = p.Shares
+		edit.BuyPrice = p.BuyPrice
+		edit.BuyDate = buyDate
+		edit.Notes = p.Notes
+		edit.Category = stocksdb.AssetCategory(p.Category)
+		edit.PortfolioListID = listID
+		if p.Currency.Set {
+			edit.Currency = p.Currency.Value
+		}
+		saved, err = q.UpdateManualStock(ctx, updateManualParams(edit, now))
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -762,6 +818,11 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		return StockResponse{}, httpx.BadRequest("Cannot sell more shares than owned.")
 	}
 	proceeds := p.SharesToSell * p.SellPrice
+	// Record books the proceeds in the sale currency's cash row.
+	saleCurrency, err := saleCurrencyOf(ctx, h.db, stock)
+	if err != nil {
+		return StockResponse{}, err
+	}
 
 	// Resolved before the transaction opens: a failure here must not abort
 	// the sale, and a failed statement inside the transaction would.
@@ -776,6 +837,7 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		results, err := LedgerTradeRecorder{}.Record(ctx, tx, []LedgerTrade{{
 			Symbol: stock.Symbol, Side: LedgerSell, Quantity: p.SharesToSell, Price: p.SellPrice,
 			TradeDate: tradeDate, InstrumentID: instrumentID, ExternalID: NewManualExternalID(), StockID: &id,
+			Currency: saleCurrency,
 		}}, userID, stock.PortfolioListID, nil, portfolios.AccountForManualEdit)
 		if err != nil {
 			return err
@@ -795,6 +857,37 @@ func (h *handlers) sell(ctx context.Context, id uuid.UUID, p sellStockRequest, u
 		return StockResponse{}, ledgerHTTPError(err)
 	}
 	return stockResponse(*stock), nil
+}
+
+// saleCurrencyOf is the currency a sale of the holding is in, by the rule the
+// valuation prices it with (portfolio.HoldingCurrency): its stored currency,
+// else its latest cached quote's, else the currency of the portfolio's manual
+// account. The quote is read from the quote cache only, never the provider.
+// The winning code is kept as written, so a minor unit (GBp, GBX) reaches the
+// ledger, which scales the proceeds into the major unit's cash row.
+func saleCurrencyOf(ctx context.Context, db stocksdb.DBTX, stock *stocksdb.Stock) (string, error) {
+	if stock.Currency != nil {
+		if _, _, ok := fx.Normalize(*stock.Currency); ok {
+			return strings.TrimSpace(*stock.Currency), nil
+		}
+	}
+	quoted := ""
+	rows, err := portfoliodb.New(db).LatestCachedQuotes(ctx, []string{portfolio.NormalizeSymbol(stock.Symbol)})
+	if err != nil {
+		return "", err
+	}
+	if len(rows) > 0 && rows[0].Price > 0 {
+		quoted = strings.TrimSpace(rows[0].Currency)
+	}
+	base, err := portfolios.ManualAccountCurrency(ctx, db, stock.PortfolioListID)
+	if err != nil {
+		return "", err
+	}
+	currency, _ := portfolio.HoldingCurrency(stock.Currency, quoted, base)
+	if iso, _, ok := fx.Normalize(quoted); ok && iso == currency {
+		return quoted, nil
+	}
+	return currency, nil
 }
 
 // emptyNotFound is `Response(status: .notFound)`: a 404 with no body.

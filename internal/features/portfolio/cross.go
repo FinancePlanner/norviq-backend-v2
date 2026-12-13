@@ -77,12 +77,13 @@ func (c CrossValuation) Investments() float64 {
 
 // ValueAcross values the user's actual portfolios (the all-portfolios set)
 // into their display currency in one run. Each list is valued on its own (its
-// base is the fallback currency, and its cash is in it), so each lot is priced
+// base is the fallback currency), so each lot is priced
 // by its own quote-else-close rule, and every amount converts once, straight
 // into the display currency, through one rate book shared by all lists. Each
-// list's cash is floored per account before conversion, as TotalCashBalance
-// always has; a list whose base has no rate leaves its cash out and lists the
-// base in FxMissing. The same symbol in the same currency across lists is one
+// list's cash converts per currency (portfolios.CashByCurrency: each row
+// floored at zero first, as TotalCashBalance always has); a currency with no
+// rate leaves that cash out and is listed in FxMissing, like a holding's. The
+// same symbol in the same currency across lists is one
 // holding; a lot left out unpriced is not merged, and its symbol is in
 // Unpriced (once, sorted) when any lot of it was left out.
 //
@@ -113,6 +114,7 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 	}
 
 	book := newRateBook(rates, display, asOf)
+	converting := fx.Converting(rates)
 	var holdings []HoldingValuation
 	merged := map[string]int{} // symbol + currency → index in holdings
 	unpriced := map[string]bool{}
@@ -122,8 +124,21 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 		if err != nil {
 			return CrossValuation{}, err
 		}
-		listCash, err := portfolios.TotalCashBalance(ctx, db, userID, &id)
-		if err != nil {
+		// Converting, each currency of the list's cash goes straight into the
+		// display currency through the book; otherwise the list's raw total,
+		// as before.
+		listCash := 0.0
+		if converting {
+			byCcy, err := portfolios.CashByCurrency(ctx, db, userID, id)
+			if err != nil {
+				return CrossValuation{}, err
+			}
+			converted, err := book.convertCash(ctx, byCcy)
+			if err != nil {
+				return CrossValuation{}, err
+			}
+			cash += converted
+		} else if listCash, err = portfolios.TotalCashBalance(ctx, db, userID, &id); err != nil {
 			return CrossValuation{}, err
 		}
 		v, err := s.valueWith(ctx, byList[id], listCash, list.BaseCurrency, book, asOf)
@@ -171,20 +186,6 @@ func (s ValuationService) ValueAcross(ctx context.Context, db portfoliodb.DBTX, 
 		v.DayChangePercent = &p
 	}
 	return CrossValuation{Valuation: v, DisplayCurrencySource: source, Components: []Component{investments, cashComp}, book: book}, nil
-}
-
-// convertCash is a list's cash (already floored per account, in from) in the
-// book's base; zero when the rate is missing, which the book records. No cash
-// looks nothing up, so it neither reports a missing rate nor a conversion.
-func convertCash(ctx context.Context, book *rateBook, from string, amount float64) (float64, error) {
-	if amount == 0 {
-		return 0, nil
-	}
-	r, ok, err := book.lookup(ctx, from)
-	if err != nil || !ok {
-		return 0, err
-	}
-	return amount * r.Value, nil
 }
 
 // noteMissingTarget lists the book's base itself in FxMissing when it has no

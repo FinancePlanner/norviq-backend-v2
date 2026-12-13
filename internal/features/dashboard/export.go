@@ -22,6 +22,7 @@ func SharedService(d *server.Deps) (*Service, error) {
 	return &Service{
 		Stats: statistics.NewRepository(d.DB, statistics.SharedCross(d)),
 		Q:     dashboarddb.New(d.DB),
+		DB:    d.DB,
 		Reports: func(ctx context.Context, userID uuid.UUID) ([]expenses.BudgetMonthSummaryResponse, error) {
 			return exp.GetMonthlyReports(ctx, d.DB, userID, nil, nil)
 		},

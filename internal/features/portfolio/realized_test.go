@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"norviq-api/internal/features/portfolio"
@@ -217,5 +218,80 @@ func TestRealizedPnlFromDisposalsAndSellsFlagOff(t *testing.T) {
 	ok(t, r, 200)
 	if !strings.Contains(string(r.Body), `"realizedPnl":0`) {
 		t.Fatalf("%s", r.Body)
+	}
+}
+
+// recordingFx is a stub FX source that remembers every pair it was asked for.
+type recordingFx struct {
+	rates map[string]float64
+	mu    sync.Mutex
+	asked []string
+}
+
+func (f *recordingFx) Fx(_ context.Context, pair string) (marketdata.FxRateResponse, error) {
+	f.mu.Lock()
+	f.asked = append(f.asked, pair)
+	f.mu.Unlock()
+	rate, ok := f.rates[pair]
+	if !ok {
+		return marketdata.FxRateResponse{}, context.DeadlineExceeded
+	}
+	return marketdata.FxRateResponse{Base: pair[:3], Quote: pair[3:], Rate: rate}, nil
+}
+
+// Owner decision 2026-12-10 ("Normalise now"): flag-off realized P&L converts
+// a minor-unit row (pence) through its major currency, scaled by the minor
+// factor; the source is never asked for a pence pair. Every other code keeps
+// the legacy path: upper-cased, blank is the base, 1:1 (logged) without a rate.
+func TestRealizedLegacyNormalisesMinorUnits(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "") // flag off, whatever the shell exports
+	const gbpusd = 1.25
+	cases := []struct {
+		name     string
+		base     string
+		currency string
+		want     float64
+		asked    []string
+	}{
+		{"GBp pence to pounds", "USD", "GBp", 10 * gbpusd, []string{"GBPUSD"}},
+		{"GBX pence to pounds", "USD", "GBX", 10 * gbpusd, []string{"GBPUSD"}},
+		{"USD label unchanged", "USD", "USD", 1000, nil},
+		{"lower-case usd as today", "USD", "usd", 1000, nil},
+		{"upper-case GBP not scaled", "USD", "GBP", 1000 * gbpusd, []string{"GBPUSD"}},
+		{"lower-case gbp not scaled", "USD", "gbp", 1000 * gbpusd, []string{"GBPUSD"}},
+		{"blank is base", "USD", "", 1000, nil},
+		{"odd-length code as today", "USD", "USDX", 1000, []string{"USDXUSD"}},
+		{"base GBP with GBp row, no FX", "GBP", "GBp", 10, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &recordingFx{rates: map[string]float64{"GBPUSD": gbpusd}}
+			q := &stubQuotes{fail: true}
+			app := testutil.NewApp(t, []server.Feature{portfolio.Feature{Quotes: q, Fx: src}})
+			h := &harness{App: app, quotes: q}
+			user := h.CreateUser("realized-minor@example.com")
+			list := h.listIn(user, "Main", tc.base, true)
+			h.stock(user, list, "AAPL", 1, 100)
+			inst := uuid.New()
+			h.exec(`INSERT INTO instruments (id, conid, symbol, exchange, currency, created_at) VALUES ($1, 'm1', 'AAPL', 'NASDAQ', 'USD', now())`, inst)
+			acct := h.account(user, &list, "manual")
+			h.exec(`INSERT INTO transactions (id, account_id, instrument_id, type, quantity, price, currency, trade_date, realized_pnl, created_at)
+				VALUES ($1, $2, $3, 'sell', 1, 1, $4, '2026-03-01', 1000, now())`, uuid.New(), acct, inst, tc.currency)
+
+			var s struct {
+				RealizedPnl float64 `json:"realizedPnl"`
+			}
+			r := h.Do(http.MethodGet, "/v1/portfolio/summary?portfolioId="+list.String(), h.Token(user), nil)
+			ok(t, r, 200)
+			r.JSON(t, &s)
+			if math.Abs(s.RealizedPnl-tc.want) > 1e-9 {
+				t.Fatalf("realizedPnl = %v, want %v: %s", s.RealizedPnl, tc.want, r.Body)
+			}
+			src.mu.Lock()
+			defer src.mu.Unlock()
+			if strings.Join(src.asked, ",") != strings.Join(tc.asked, ",") {
+				t.Fatalf("FX pairs asked = %v, want %v", src.asked, tc.asked)
+			}
+		})
 	}
 }

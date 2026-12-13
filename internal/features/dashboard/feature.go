@@ -84,6 +84,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		svc: &Service{
 			Stats: stats,
 			Q:     q,
+			DB:    d.DB,
 			Reports: func(ctx context.Context, userID uuid.UUID) ([]expenses.BudgetMonthSummaryResponse, error) {
 				return exp.GetMonthlyReports(ctx, d.DB, userID, nil, nil)
 			},
@@ -115,7 +116,7 @@ func (h *handlers) insights(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.svc.Insights(c.Request().Context(), s.UserID)
+	out, err := h.svc.InsightsFor(c.Request().Context(), s.UserID, c.Request().Header.Get("Accept-Language"))
 	if err != nil {
 		return err
 	}

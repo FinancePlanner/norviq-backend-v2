@@ -172,10 +172,12 @@ type snapshotRow struct {
 	// dailyChange is the holding's absolute day change in the display
 	// currency. rate converts its stored closes into the display currency,
 	// and calendarOut leaves it out of the calendar when there is no such
-	// rate.
-	dailyChange *float64
-	rate        *float64
-	calendarOut bool
+	// rate; calendarMissing names the currency when it is out for want of a
+	// rate ("" when out for want of a cached quote).
+	dailyChange     *float64
+	rate            *float64
+	calendarOut     bool
+	calendarMissing string
 }
 
 type quote struct {
@@ -258,14 +260,20 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 	if err != nil {
 		return ViewModel{}, err
 	}
-	return ViewModel{
+	missing, err := calendarFxMissing(ctx, cv, snapshots, history)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	m := ViewModel{
 		GeneratedAt:    generatedAt,
 		ImportedStocks: buildImportedStocks(snapshots, notesBySymbol, history, asOf),
 		Watchlist:      buildWatchlist(watchlistSymbols, notesBySymbol, targetsBySymbol, opts.Top),
 		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
-	}.withRun(cv), nil
+	}.withRun(cv)
+	m.CalendarFxMissing = missing
+	return m, nil
 }
 
 // overviewLegacy is the overview while FX valuation is disabled: every stock
@@ -547,6 +555,19 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 	}
 }
 
+// calendarFallback is the calendar's one point when no row adds a stored
+// close: every row's market value, as before. On the converting path a row's
+// market value is already in the display currency (a holding with no rate
+// into it is not a row), so a row out of the calendar for want of a rate for
+// its closes' unit still counts here.
+func calendarFallback(rows []snapshotRow) float64 {
+	var fallback float64
+	for _, r := range rows {
+		fallback += r.marketValue
+	}
+	return fallback
+}
+
 func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time) []CalendarPoint {
 	byDate := map[time.Time]float64{}
 	for _, r := range rows {
@@ -564,11 +585,7 @@ func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time)
 		}
 	}
 	if len(byDate) == 0 {
-		var fallback float64
-		for _, r := range rows {
-			fallback += r.marketValue
-		}
-		byDate[startOfDay(asOf)] = fallback
+		byDate[startOfDay(asOf)] = calendarFallback(rows)
 	}
 	days := make([]time.Time, 0, len(byDate))
 	for d := range byDate {

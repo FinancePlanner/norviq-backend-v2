@@ -127,6 +127,53 @@ func (q *Queries) AdjustedCloses(ctx context.Context, arg AdjustedClosesParams) 
 	return items, nil
 }
 
+const adjustedClosesForKeys = `-- name: AdjustedClosesForKeys :many
+SELECT instrument_key, date, adjusted_close, currency FROM market_price_bars
+WHERE instrument_key = ANY($1::text[])
+  AND date BETWEEN $2::date AND $3::date
+ORDER BY instrument_key ASC, date ASC
+`
+
+type AdjustedClosesForKeysParams struct {
+	InstrumentKeys []string
+	FromDay        time.Time
+	ToDay          time.Time
+}
+
+type AdjustedClosesForKeysRow struct {
+	InstrumentKey string
+	Date          time.Time
+	AdjustedClose float64
+	Currency      string
+}
+
+// AdjustedCloses for many instruments in one query: rows ordered by key, then
+// date ascending, so a caller groups them by instrument_key.
+func (q *Queries) AdjustedClosesForKeys(ctx context.Context, arg AdjustedClosesForKeysParams) ([]AdjustedClosesForKeysRow, error) {
+	rows, err := q.db.Query(ctx, adjustedClosesForKeys, arg.InstrumentKeys, arg.FromDay, arg.ToDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AdjustedClosesForKeysRow{}
+	for rows.Next() {
+		var i AdjustedClosesForKeysRow
+		if err := rows.Scan(
+			&i.InstrumentKey,
+			&i.Date,
+			&i.AdjustedClose,
+			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const brokerConnectionsForList = `-- name: BrokerConnectionsForList :many
 
 SELECT id FROM broker_connections
@@ -274,7 +321,7 @@ func (q *Queries) DeleteStock(ctx context.Context, id uuid.UUID) error {
 const duplicateStockInList = `-- name: DuplicateStockInList :many
 SELECT id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency FROM stocks
 WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3 AND id <> $4::uuid
-LIMIT 1
+ORDER BY created_at, id
 `
 
 type DuplicateStockInListParams struct {
@@ -951,7 +998,7 @@ func (q *Queries) StocksForUserLists(ctx context.Context, arg StocksForUserLists
 
 const updateMergedStock = `-- name: UpdateMergedStock :exec
 UPDATE stocks
-SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7
+SET shares = $2, buy_price = $3, buy_date = $4, notes = $5, category = $6, updated_at = $7, currency = $8
 WHERE id = $1
 `
 
@@ -963,6 +1010,7 @@ type UpdateMergedStockParams struct {
 	Notes     *string
 	Category  AssetCategory
 	UpdatedAt *time.Time
+	Currency  *string
 }
 
 func (q *Queries) UpdateMergedStock(ctx context.Context, arg UpdateMergedStockParams) error {
@@ -974,6 +1022,7 @@ func (q *Queries) UpdateMergedStock(ctx context.Context, arg UpdateMergedStockPa
 		arg.Notes,
 		arg.Category,
 		arg.UpdatedAt,
+		arg.Currency,
 	)
 	return err
 }

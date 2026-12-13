@@ -12,6 +12,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const accountBaseCurrencies = `-- name: AccountBaseCurrencies :many
+SELECT id, base_currency FROM accounts WHERE id = ANY($1::uuid[])
+`
+
+type AccountBaseCurrenciesRow struct {
+	ID           uuid.UUID
+	BaseCurrency string
+}
+
+func (q *Queries) AccountBaseCurrencies(ctx context.Context, accountIds []uuid.UUID) ([]AccountBaseCurrenciesRow, error) {
+	rows, err := q.db.Query(ctx, accountBaseCurrencies, accountIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AccountBaseCurrenciesRow{}
+	for rows.Next() {
+		var i AccountBaseCurrenciesRow
+		if err := rows.Scan(&i.ID, &i.BaseCurrency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accountByUserPortfolioBroker = `-- name: AccountByUserPortfolioBroker :many
 SELECT id, user_id, external_id, broker, display_name, base_currency, created_at, updated_at, tax_wrapper, tax_jurisdiction, tax_owner_member_id, lot_selection_method, portfolio_id FROM accounts
 WHERE user_id = $1 AND portfolio_id = $2 AND broker = $3
@@ -311,6 +340,26 @@ func (q *Queries) DeleteCashBalancesForAccountID(ctx context.Context, accountID 
 	return err
 }
 
+const deleteMergedManualUSDCash = `-- name: DeleteMergedManualUSDCash :exec
+DELETE FROM cash_balances AS u
+USING cash_balances AS t
+WHERE u.account_id = $1
+  AND u.currency = 'USD'
+  AND t.account_id = u.account_id
+  AND t.currency = $2::text
+  AND t.as_of = u.as_of
+`
+
+type DeleteMergedManualUSDCashParams struct {
+	AccountID uuid.UUID
+	Base      string
+}
+
+func (q *Queries) DeleteMergedManualUSDCash(ctx context.Context, arg DeleteMergedManualUSDCashParams) error {
+	_, err := q.db.Exec(ctx, deleteMergedManualUSDCash, arg.AccountID, arg.Base)
+	return err
+}
+
 const deleteStocksInListBySource = `-- name: DeleteStocksInListBySource :exec
 DELETE FROM stocks WHERE portfolio_list_id = $1 AND source_provider = $2
 `
@@ -572,6 +621,32 @@ func (q *Queries) LegacyAccountByUserBroker(ctx context.Context, arg LegacyAccou
 	return items, nil
 }
 
+const mergeManualUSDCashIntoBase = `-- name: MergeManualUSDCashIntoBase :exec
+
+UPDATE cash_balances AS t
+SET balance = t.balance + u.balance, updated_at = $1
+FROM cash_balances AS u
+WHERE u.account_id = $2
+  AND u.currency = 'USD'
+  AND t.account_id = u.account_id
+  AND t.currency = $3::text
+  AND t.as_of = u.as_of
+`
+
+type MergeManualUSDCashIntoBaseParams struct {
+	Now       *time.Time
+	AccountID uuid.UUID
+	Base      string
+}
+
+// Relabelling an adopted legacy manual account's USD cash to the portfolio's
+// base: the same three steps, in the same order, as migration 00013 runs for
+// manual accounts that already had a portfolio.
+func (q *Queries) MergeManualUSDCashIntoBase(ctx context.Context, arg MergeManualUSDCashIntoBaseParams) error {
+	_, err := q.db.Exec(ctx, mergeManualUSDCashIntoBase, arg.Now, arg.AccountID, arg.Base)
+	return err
+}
+
 const oldestPortfolioListExcluding = `-- name: OldestPortfolioListExcluding :many
 SELECT id, user_id, name, is_default, created_at, updated_at, purpose, ownership, mode, base_currency, source_portfolio_id, cloned_at, archived_at FROM portfolio_lists
 WHERE user_id = $1 AND NOT (id = ANY($2::uuid[]))
@@ -642,6 +717,35 @@ func (q *Queries) PortfolioCashPositionBalances(ctx context.Context, portfolioID
 	return items, nil
 }
 
+const portfolioCashPositionsByCurrency = `-- name: PortfolioCashPositionsByCurrency :many
+SELECT currency, balance FROM portfolio_cash_positions WHERE portfolio_id = $1
+`
+
+type PortfolioCashPositionsByCurrencyRow struct {
+	Currency string
+	Balance  float64
+}
+
+func (q *Queries) PortfolioCashPositionsByCurrency(ctx context.Context, portfolioID uuid.UUID) ([]PortfolioCashPositionsByCurrencyRow, error) {
+	rows, err := q.db.Query(ctx, portfolioCashPositionsByCurrency, portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PortfolioCashPositionsByCurrencyRow{}
+	for rows.Next() {
+		var i PortfolioCashPositionsByCurrencyRow
+		if err := rows.Scan(&i.Currency, &i.Balance); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const portfolioListNames = `-- name: PortfolioListNames :many
 SELECT name FROM portfolio_lists WHERE user_id = $1
 `
@@ -664,6 +768,54 @@ func (q *Queries) PortfolioListNames(ctx context.Context, userID uuid.UUID) ([]s
 		return nil, err
 	}
 	return items, nil
+}
+
+const relabelManualUSDCash = `-- name: RelabelManualUSDCash :exec
+UPDATE cash_balances SET currency = $1::text, updated_at = $2
+WHERE account_id = $3 AND currency = 'USD'
+`
+
+type RelabelManualUSDCashParams struct {
+	Base      string
+	Now       *time.Time
+	AccountID uuid.UUID
+}
+
+func (q *Queries) RelabelManualUSDCash(ctx context.Context, arg RelabelManualUSDCashParams) error {
+	_, err := q.db.Exec(ctx, relabelManualUSDCash, arg.Base, arg.Now, arg.AccountID)
+	return err
+}
+
+const setAccountBaseCurrency = `-- name: SetAccountBaseCurrency :one
+UPDATE accounts SET base_currency = $2, updated_at = $3 WHERE id = $1
+RETURNING id, user_id, external_id, broker, display_name, base_currency, created_at, updated_at, tax_wrapper, tax_jurisdiction, tax_owner_member_id, lot_selection_method, portfolio_id
+`
+
+type SetAccountBaseCurrencyParams struct {
+	ID           uuid.UUID
+	BaseCurrency string
+	UpdatedAt    *time.Time
+}
+
+func (q *Queries) SetAccountBaseCurrency(ctx context.Context, arg SetAccountBaseCurrencyParams) (Account, error) {
+	row := q.db.QueryRow(ctx, setAccountBaseCurrency, arg.ID, arg.BaseCurrency, arg.UpdatedAt)
+	var i Account
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.ExternalID,
+		&i.Broker,
+		&i.DisplayName,
+		&i.BaseCurrency,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TaxWrapper,
+		&i.TaxJurisdiction,
+		&i.TaxOwnerMemberID,
+		&i.LotSelectionMethod,
+		&i.PortfolioID,
+	)
+	return i, err
 }
 
 const setAccountPortfolio = `-- name: SetAccountPortfolio :one

@@ -148,8 +148,9 @@ type insightsEnv struct {
 }
 
 // newInsightsEnv mounts the feature with stub Sources, a scripted provider,
-// an in-memory cap counter and an in-memory response cache.
-func newInsightsEnv(t *testing.T, env map[string]string, content *string) *insightsEnv {
+// an in-memory cap counter and an in-memory response cache; mutate runs after
+// that setup.
+func newInsightsEnv(t *testing.T, env map[string]string, content *string, mutate ...func(*server.Deps)) *insightsEnv {
 	t.Helper()
 	// No market provider: the markets scope must never reach a real API.
 	t.Setenv("FMP_API_KEY", "")
@@ -169,6 +170,9 @@ func newInsightsEnv(t *testing.T, env map[string]string, content *string) *insig
 		e.p = p
 		aiplatform.SetPlatform(d, p)
 		assistant.SetViewSummaryCache(d, e.cache)
+		for _, m := range mutate {
+			m(d)
+		}
 	})
 	return e
 }

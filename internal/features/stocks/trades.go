@@ -318,12 +318,18 @@ func (h *handlers) symbolConfirmed(ctx context.Context, symbol string) (bool, er
 	return false, nil
 }
 
-// tradeWarnings finds the issues that don't stop a save. With no account yet,
-// the comparison is against the currency that account will be created in.
-func (h *handlers) tradeWarnings(ctx context.Context, rows []tradeRow, account *portfoliocoredb.Account) ([]TradeRowIssue, error) {
-	base := portfolios.ManualAccountBaseCurrency
+// tradeWarnings finds the issues that don't stop a save. A row's currency is
+// compared with the account's, or with portfolios.ManualAccountCurrency (the
+// portfolio's base) when the save would open the account.
+func (h *handlers) tradeWarnings(ctx context.Context, listID uuid.UUID, rows []tradeRow, account *portfoliocoredb.Account) ([]TradeRowIssue, error) {
+	var base string
 	if account != nil {
 		base = account.BaseCurrency
+	} else {
+		var err error
+		if base, err = portfolios.ManualAccountCurrency(ctx, h.db, listID); err != nil {
+			return nil, err
+		}
 	}
 	base = swiftUpper(base)
 	var issues []TradeRowIssue
@@ -381,7 +387,7 @@ func (a *Actions) PreviewTrades(ctx context.Context, userID uuid.UUID, listID *s
 	if err != nil {
 		return TradesPreview{}, err
 	}
-	warnings, err := h.tradeWarnings(ctx, valid, account)
+	warnings, err := h.tradeWarnings(ctx, *list, valid, account)
 	if err != nil {
 		return TradesPreview{}, err
 	}

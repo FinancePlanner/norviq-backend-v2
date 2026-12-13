@@ -198,6 +198,84 @@ func TestOneNumberAcrossEndpoints(t *testing.T) {
 			t.Errorf("net-worth history %+v (%d converted), performance points %+v; want the same 3 days, 1 converted", nw.History, converted, perf.Points)
 		}
 	})
+
+	// A second user, so the first user's bodies stay as they are: a EUR-base
+	// portfolio (the default, so EUR is the display currency) with 250 USD and
+	// 1000 JPY of cash and a holding nothing prices (seedForeignCash). USD
+	// converts at 1.25 to 200; JPY has no rate and is left out and listed.
+	t.Run("flag on: foreign cash and an unpriced holding", func(t *testing.T) {
+		parityEnv(t, "true")
+		a := parityApp(t)
+		paritySeed(t, a)
+		user := uuid.MustParse("00000000-0000-4000-8000-0000000000a2")
+		list := uuid.MustParse("00000000-0000-4000-8000-0000000000b3")
+		parityExec(t, a, `INSERT INTO users (id, email, password_hash, created_at, is_verified) VALUES ($1, 'parity-foreign-cash@example.com', 'x', now(), true)`, user)
+		parityExec(t, a, `INSERT INTO portfolio_lists (id, user_id, name, is_default, created_at, updated_at, mode, base_currency)
+			VALUES ($1, $2, 'Euro', true, now(), now(), 'actual', 'EUR')`, list, user)
+		seedForeignCash(func(sql string, args ...any) { t.Helper(); parityExec(t, a, sql, args...) }, user, list)
+		tok := a.Token(user)
+		get := func(path string, v any) {
+			t.Helper()
+			r := a.Do(http.MethodGet, path, tok, nil)
+			if r.Status != http.StatusOK {
+				t.Fatalf("%s: status %d: %s", path, r.Status, r.Body)
+			}
+			r.JSON(t, v)
+		}
+
+		var nw struct {
+			Currency  string   `json:"currency"`
+			FxMissing []string `json:"fxMissing"`
+			Unpriced  []string `json:"unpriced"`
+			Latest    struct {
+				Value float64 `json:"value"`
+			} `json:"latest"`
+			Components []struct {
+				Kind  string  `json:"kind"`
+				Value float64 `json:"value"`
+			} `json:"components"`
+		}
+		type summaryBody struct {
+			BaseCurrency string   `json:"baseCurrency"`
+			TotalValue   float64  `json:"totalValue"`
+			CashBalance  float64  `json:"cashBalance"`
+			FxMissing    []string `json:"fxMissing"`
+		}
+		var all, single summaryBody
+		var dash struct {
+			Unpriced []string `json:"unpriced"`
+		}
+		get("/v1/net-worth", &nw)
+		get("/v1/portfolio/summary", &all)
+		get("/v1/portfolio/summary?portfolioId="+list.String(), &single)
+		get("/v1/dashboard", &dash)
+
+		cash := -1.0
+		for _, c := range nw.Components {
+			if c.Kind == "cash" {
+				cash = c.Value
+			}
+		}
+		if nw.Currency != "EUR" || cash != 200 {
+			t.Errorf("net worth %s cash %v, want EUR 200", nw.Currency, cash)
+		}
+		for name, missing := range map[string][]string{"net worth": nw.FxMissing, "summary": all.FxMissing, "single-portfolio summary": single.FxMissing} {
+			if !slices.Contains(missing, "JPY") {
+				t.Errorf("%s fxMissing = %v, want JPY in it", name, missing)
+			}
+		}
+		for name, unpriced := range map[string][]string{"net worth": nw.Unpriced, "dashboard": dash.Unpriced} {
+			if !slices.Contains(unpriced, foreignCashSymbol) {
+				t.Errorf("%s unpriced = %v, want %s in it", name, unpriced, foreignCashSymbol)
+			}
+		}
+		if nw.Latest.Value != all.TotalValue || all.TotalValue != 200 {
+			t.Errorf("net worth latest %v, summary totalValue %v; want 200 both", nw.Latest.Value, all.TotalValue)
+		}
+		if single.BaseCurrency != "EUR" || single.CashBalance != 200 || single.TotalValue != 200 {
+			t.Errorf("single-portfolio summary %+v, want EUR cash 200 total 200", single)
+		}
+	})
 }
 
 // The decision to drop changes.ytd agrees with the production builder: run on

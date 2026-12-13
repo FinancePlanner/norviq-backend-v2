@@ -1,6 +1,7 @@
 package statistics
 
 import (
+	"slices"
 	"time"
 
 	"norviq-api/internal/apijson"
@@ -156,9 +157,15 @@ type ViewModel struct {
 	// While FX valuation is enabled every amount is in Currency, the display
 	// currency, from one cross-portfolio run; these say where it came from.
 	// All nil while it is disabled.
-	Currency              *string
-	Fx                    *portfolio.Provenance
-	FxMissing             []string // currencies with no rate; their holdings are left out
+	Currency  *string
+	Fx        *portfolio.Provenance
+	FxMissing []string // the run's: currencies with no rate; their holdings are left out
+	// CalendarFxMissing lists the currencies (sorted, unique) only the
+	// calendar lacked a rate for: a holding counted in every amount but
+	// whose stored closes, quoted in that currency, are left out of the
+	// calendar. DTO merges it into fxMissing only while the view carries the
+	// calendar; other readers (the dashboard) take FxMissing alone.
+	CalendarFxMissing     []string
 	DisplayCurrencySource *string
 	// Unpriced lists the symbols (sorted, unique) the run left out with no
 	// live quote and no usable stored close; empty, not nil, when none.
@@ -232,9 +239,20 @@ func (m ViewModel) DTO() StatisticsDTO {
 			Heatmap:            nonNil(m.Market.Heatmap),
 		},
 		Currency:  m.Currency,
-		FxMissing: m.FxMissing,
+		FxMissing: m.fxMissing(),
 		Unpriced:  m.Unpriced,
 	}
+}
+
+// fxMissing is the response's fxMissing: the run's, plus the calendar's
+// own misses while the view carries the calendar (trimmed views set it nil).
+func (m ViewModel) fxMissing() []string {
+	if len(m.CalendarFxMissing) == 0 || m.ImportedStocks.CalendarPerformance == nil {
+		return m.FxMissing
+	}
+	out := slices.Concat(m.FxMissing, m.CalendarFxMissing)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func nonNil[T any](s []T) []T {

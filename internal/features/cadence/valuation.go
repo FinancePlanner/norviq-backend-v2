@@ -3,6 +3,7 @@ package cadence
 import (
 	"math"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -14,6 +15,18 @@ const (
 	LensTrend     Lens = "trend"
 	LensValuation Lens = "valuation"
 )
+
+// ParseLens reads CADENCE_ZONE_LENS. Blank means trend; an unknown value is
+// trend too, with ok false.
+func ParseLens(raw string) (l Lens, ok bool) {
+	switch Lens(strings.ToLower(strings.TrimSpace(raw))) {
+	case "", LensTrend:
+		return LensTrend, true
+	case LensValuation:
+		return LensValuation, true
+	}
+	return LensTrend, false
+}
 
 // Metric is one valuation multiple.
 type Metric string
@@ -211,6 +224,27 @@ func (v Valuation) ranks() (ranks []float64, ok bool) {
 		ranks = append(ranks, *m.Percentile)
 	}
 	return ranks, valid >= minValidMultiples
+}
+
+// hasMultiples reports whether any multiple has a value or used to have one.
+func (v Valuation) hasMultiples() bool {
+	for _, m := range v.Multiples {
+		if m.Value != nil || m.Percentile != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// sampleCount is the smallest window among the valid multiples.
+func (v Valuation) sampleCount() int {
+	n := 0
+	for _, m := range v.Multiples {
+		if m.Status == MultipleValid && (n == 0 || len(m.window) < n) {
+			n = len(m.window)
+		}
+	}
+	return n
 }
 
 // valuationWindow returns the defined multiples before month i that fall

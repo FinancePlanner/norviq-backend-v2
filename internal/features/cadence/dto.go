@@ -68,6 +68,56 @@ type RulesDTO struct {
 	X2           float64 `json:"x2"`
 	Extended     float64 `json:"extended"`
 	VeryExtended float64 `json:"veryExtended"`
+	Lens         Lens    `json:"lens"`
+}
+
+// ValuationDTO explains a valuation reading: each multiple, and the price
+// where each zone starts. The zones job stores it as JSON on the rows the API
+// serves, so reading it calls no provider.
+type ValuationDTO struct {
+	AsOf        string         `json:"asOf"`
+	Disagree    bool           `json:"disagree"`
+	Multiples   []MultipleDTO  `json:"multiples"`
+	PriceLevels PriceLevelsDTO `json:"priceLevels"`
+}
+
+// MultipleDTO is one multiple. Percentile is 1 when the status is
+// "undefined"; value is then null.
+type MultipleDTO struct {
+	Metric     Metric         `json:"metric"`
+	Status     MultipleStatus `json:"status"`
+	Value      *float64       `json:"value"`
+	Median     *float64       `json:"median"`
+	Percentile *float64       `json:"percentile"`
+	QuarterEnd *string        `json:"quarterEnd"`
+}
+
+// PriceLevelsDTO must keep the field order and types of PriceLevels
+// (converted directly). A null level is one no price reaches.
+type PriceLevelsDTO struct {
+	X4           *float64 `json:"x4"`
+	X3           *float64 `json:"x3"`
+	X2           *float64 `json:"x2"`
+	Extended     *float64 `json:"extended"`
+	VeryExtended *float64 `json:"veryExtended"`
+}
+
+func valuationDTO(v Valuation, r RuleSet, price float64) ValuationDTO {
+	out := ValuationDTO{
+		AsOf:        v.AsOf.Format(dateLayout),
+		Disagree:    v.Disagree,
+		Multiples:   make([]MultipleDTO, 0, len(v.Multiples)),
+		PriceLevels: PriceLevelsDTO(v.PriceLevels(r, price)),
+	}
+	for _, m := range v.Multiples {
+		d := MultipleDTO{Metric: m.Metric, Status: m.Status, Value: m.Value, Median: m.Median, Percentile: m.Percentile}
+		if m.QuarterEnd != nil {
+			q := m.QuarterEnd.Format(dateLayout)
+			d.QuarterEnd = &q
+		}
+		out.Multiples = append(out.Multiples, d)
+	}
+	return out
 }
 
 // DetailDTO is GET /v1/cadence/zones/:symbol.

@@ -43,9 +43,22 @@ type Bar struct {
 type RuleSet struct {
 	Version                            int
 	X4, X3, X2, Extended, VeryExtended float64
+	// Lens leads the monthly zone. The other timeframes are always trend.
+	Lens Lens
 }
 
-var DefaultRules = RuleSet{Version: 1, X4: 0.03, X3: 0.10, X2: 0.25, Extended: 0.90, VeryExtended: 0.97}
+// DefaultRules is the trend lens, rule version 1.
+var DefaultRules = RuleSet{Version: 1, X4: 0.03, X3: 0.10, X2: 0.25, Extended: 0.90, VeryExtended: 0.97, Lens: LensTrend}
+
+// RulesFor returns the rule set led by l: version 1 for trend, 2 for
+// valuation. The cut-offs are the same.
+func RulesFor(l Lens) RuleSet {
+	r := DefaultRules
+	if l == LensValuation {
+		r.Version, r.Lens = 2, LensValuation
+	}
+	return r
+}
 
 // Reading is the engine's output for one timeframe period.
 type Reading struct {

@@ -168,7 +168,7 @@ func newest(rows []cadencedb.CadenceZone) cadencedb.CadenceZone { return rows[le
 
 func compute(t *testing.T, app *testutil.App, svc *marketdata.Service, symbol string, now time.Time) {
 	t.Helper()
-	if err := cadence.ComputeSymbol(context.Background(), app.Deps, svc, symbol, now); err != nil {
+	if err := cadence.ComputeSymbol(context.Background(), app.Deps, cadence.ComputeOptions{Growth: svc, Rules: cadence.DefaultRules}, symbol, now); err != nil {
 		t.Fatalf("ComputeSymbol: %v", err)
 	}
 }
@@ -483,7 +483,7 @@ func TestComputeSymbolSkipsWhenNoAnchor(t *testing.T) {
 	// Rows stored earlier stay exactly as they were.
 	existing := cadencedb.UpsertZoneParams{
 		Symbol: "AAPL", Timeframe: "M", PeriodEnd: day(2026, time.October, 31), AsOf: day(2026, time.October, 30),
-		Close: 1, SampleCount: 3, Zone: "steady", CappedZone: "steady", Confirmed: true, RuleVersion: 1,
+		Close: 1, SampleCount: 3, Zone: "steady", CappedZone: "steady", Confirmed: true, RuleVersion: 1, Basis: "trend",
 	}
 	if err := cadencedb.New(app.Deps.DB).UpsertZone(context.Background(), existing); err != nil {
 		t.Fatal(err)
@@ -583,13 +583,13 @@ func TestZonesJobOffByDefault(t *testing.T) {
 	}
 }
 
-func seedAutobuy(t *testing.T, app *testutil.App, ticker string, active bool) {
+func seedAutobuy(t *testing.T, app *testutil.App, ticker string) {
 	t.Helper()
 	user := app.CreateUser(uuid.NewString() + "@example.com")
 	if _, err := app.Deps.DB.Exec(context.Background(),
 		`INSERT INTO autobuys (id, user_id, ticker, label, amount, cadence, percent, active, created_at, updated_at)
-		 VALUES ($1, $2, $3, 'Plan', 100, 'monthly', NULL, $4, now(), now())`,
-		uuid.New(), user, ticker, active); err != nil {
+		 VALUES ($1, $2, $3, 'Plan', 100, 'monthly', NULL, true, now(), now())`,
+		uuid.New(), user, ticker); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -597,7 +597,7 @@ func seedAutobuy(t *testing.T, app *testutil.App, ticker string, active bool) {
 func TestSweepComputesAutobuyTicker(t *testing.T) {
 	app, svc := newEnv(t, newGrowthStub(t, 200, "[]"))
 	seedHistory(t, app, barsStart, false)
-	seedAutobuy(t, app, "aapl", true)
+	seedAutobuy(t, app, "aapl")
 
 	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
 
@@ -634,7 +634,7 @@ func TestSweepComputesLargeCapsWithoutGrowth(t *testing.T) {
 	app, svc := newEnv(t, stub)
 	seedHistory(t, app, barsStart, false)
 	copyHistory(t, app, "KO")
-	seedAutobuy(t, app, "AAPL", true)
+	seedAutobuy(t, app, "AAPL")
 
 	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
 
@@ -654,7 +654,7 @@ func TestSweepYahooSourceSkipsGrowth(t *testing.T) {
 	stub := newGrowthStub(t, 200, weakGrowth)
 	app, svc := newEnv(t, stub)
 	seedHistory(t, app, barsStart, false)
-	seedAutobuy(t, app, "AAPL", true)
+	seedAutobuy(t, app, "AAPL")
 
 	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
 

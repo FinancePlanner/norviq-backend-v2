@@ -632,8 +632,9 @@ func costChange(before *stocksdb.Stock, p StockRequest) *float64 {
 
 // repoUpdate is DatabaseStocksRepository.update: moving onto a row with the
 // same symbol in the target list merges into that row and deletes this one.
-// An in-place edit (same list, same symbol) merges only into a row whose
-// currency fits; with none it edits this row alone.
+// An in-place edit (same list, same symbol), or a move or rename that sends a
+// currency, merges only into a row whose currency fits; with none this row
+// stays its own row.
 func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest, userID uuid.UUID) (*stocksdb.Stock, error) {
 	stock, err := h.findStock(ctx, h.db, id, userID)
 	if err != nil || stock == nil {
@@ -657,9 +658,12 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 			return err
 		}
 		// An edit that neither moves nor renames the holding (stored values
-		// compared) is not a merge request: with no row that fits, the other
-		// same-symbol rows are a pair of another currency, left alone.
+		// compared) is not a merge request, and neither is a move or rename
+		// that says which currency the holding is in: with no row that fits,
+		// the other same-symbol rows are a pair of another currency, left
+		// alone.
 		inPlace := listID == stock.PortfolioListID && symbol == stock.Symbol
+		sent := p.Currency.Set && p.Currency.Value != nil
 		// The row to merge into is the first whose currency fits the one the
 		// update carries: the sent code, else the holding's own. A move or
 		// rename sent with an explicit null falls back to the holding's own
@@ -667,7 +671,7 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 		// it fits every row, so on a two-currency pair the merge rules answer
 		// with the 400.
 		carried := stock.Currency
-		if p.Currency.Set && (inPlace || p.Currency.Value != nil) {
+		if sent || (p.Currency.Set && inPlace) {
 			carried = p.Currency.Value
 		}
 		currencies := make([]*string, len(dups))
@@ -675,20 +679,21 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 			currencies[i] = dups[i].Currency
 		}
 		fit := portfolio.FirstFit(currencies, carried)
-		if len(dups) > 0 && (fit >= 0 || !inPlace) {
-			// A move or rename with no row that fits takes the first, so the
-			// rules below give their usual outcome.
+		if len(dups) > 0 && (fit >= 0 || (!inPlace && !sent)) {
+			// A move or rename that sends no code and fits no row takes the
+			// first, so the rules below answer with the 400.
 			d := dups[0]
 			if fit >= 0 {
 				d = dups[fit]
 			}
-			// A currency the request sends is the user's correction, so it wins
-			// over two different stored ones; an explicit null is not a currency
-			// and cannot choose between them. Otherwise the two rows must agree.
-			// Checked before any write.
+			// A currency the request sends is the user's correction of this
+			// holding's, and d fits it, so it is the merged row's. An explicit
+			// null is not a currency and cannot choose between two different
+			// stored ones. Otherwise the two rows must agree. Checked before
+			// any write.
 			merged, err := mergedCurrency(d.Currency, stock.Currency)
 			switch {
-			case p.Currency.Set && p.Currency.Value != nil:
+			case sent:
 				d.Currency = p.Currency.Value
 			case err != nil:
 				return err

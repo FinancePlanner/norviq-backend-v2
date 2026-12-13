@@ -9823,6 +9823,15 @@ paths:
     get:
       operationId: comparePortfolios
       tags: [Portfolio]
+      description: >-
+        Compares the cost (shares x buy price) of two portfolios. While FX
+        valuation is on, each side's `totalValue` and `cashBalance` are in
+        that portfolio's base currency; `leftValue`, `rightValue` and
+        `valueDifference` are in the left portfolio's base, returned as
+        `currency`. Currencies with no rate are left out of the totals and
+        listed in `fxMissing`, and a symbol with such a holding is not in
+        `holdings`. While it is off nothing is converted and neither field
+        is present.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: left, in: query, required: true, schema: { type: string, format: uuid } }

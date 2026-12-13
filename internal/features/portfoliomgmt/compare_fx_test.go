@@ -150,6 +150,46 @@ func TestCompareLeavesOutAMissingRate(t *testing.T) {
 	}
 }
 
+// A holding that states no valid currency is in its quote's, else in its stored
+// close's, as the portfolio's own valuation reads it, before its list's base.
+// No shares cost nothing, so they need no rate.
+func TestCompareReadsAnUncodedHoldingAsTheValuationDoes(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "1")
+	e := newEnv(t)
+	userID, token := e.user("compare-uncoded@example.com")
+	e.rate("USD", "2")
+	left := e.basedList(userID, "Euro", true, "EUR")
+	right := e.basedList(userID, "Other", false, "EUR")
+	closed := func(symbol, code string, daysAgo int) {
+		e.exec(`INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+			VALUES ($1, $2, 1, 1, 1, 1, 1, $3, 'test')`, symbol, time.Now().UTC().AddDate(0, 0, -daysAgo).Format(time.DateOnly), code)
+	}
+	quoted := func(symbol, code string) {
+		e.exec(`INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at) VALUES ($1, 'test', $2, $3, 1, now(), now())`, uuid.New(), symbol, code)
+	}
+	e.coded(userID, left, "CLS", 40, "")
+	closed("CLS", "USD", 1)
+	e.coded(userID, left, "OLD", 40, "")
+	closed("OLD", "USD", 400)
+	e.coded(userID, left, "BTH", 40, "")
+	closed("BTH", "EUR", 1)
+	quoted("BTH", "USD")
+	e.coded(userID, left, "BAD", 40, "N/A")
+	quoted("BAD", "USD")
+	e.coded(userID, left, "NIL", 40, "DKK")
+	e.exec(`UPDATE stocks SET shares = 0 WHERE symbol = 'NIL' AND user_id = $1`, userID)
+	got, body := e.compare(t, token, left, right)
+	want := map[string]float64{"CLS": 20, "OLD": 40, "BTH": 20, "BAD": 20, "NIL": 0}
+	if len(got.Holdings) != len(want) || got.FxMissing != nil || !near(got.Left.TotalValue, 100) {
+		t.Errorf("%s", body)
+	}
+	for _, h := range got.Holdings {
+		if !near(h.LeftValue, want[h.Symbol]) {
+			t.Errorf("%s: %v, want %v", h.Symbol, h.LeftValue, want[h.Symbol])
+		}
+	}
+}
+
 // A right-hand base with no rate: its column still adds up in that base, and
 // its holdings, which can't reach the left's currency, are left out.
 func TestCompareWhenTheBasesHaveNoRateBetweenThem(t *testing.T) {

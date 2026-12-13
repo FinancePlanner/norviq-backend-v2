@@ -2,7 +2,7 @@ package portfolio
 
 import (
 	"context"
-	"strings"
+	"slices"
 	"time"
 
 	"norviq-api/internal/platform/fx"
@@ -29,19 +29,24 @@ type CostTotals struct {
 
 // Costs converts rows' cost (shares x buy price) into to at day's rates, each
 // row on its own, so two rows of a symbol in different currencies never add
-// raw. A row is in its stored currency, else its latest cached quote's, else
-// base, its list's base (HoldingCurrency). A row with no rate is left out,
-// never counted 1:1. Call it only with converting rates.
+// raw. A row is in its stored currency, else its latest cached quote's, else its
+// last stored close's (LastCloses), else base, its list's base, as the
+// converting valuation reads it. A row with no rate is left out, never counted
+// 1:1. Call it only with converting rates.
 func Costs(ctx context.Context, db portfoliodb.DBTX, rows []CostRow, base, to string, rates fx.Rates, day time.Time) (CostTotals, error) {
 	out := CostTotals{BySymbol: map[string]float64{}, Incomplete: map[string]bool{}}
-	quoted, err := quoteCurrencies(ctx, db, rows)
+	priced, err := priceCurrencies(ctx, db, rows, day)
 	if err != nil {
 		return out, err
 	}
 	book := newRateBook(rates, to, day)
 	for _, row := range rows {
 		symbol := NormalizeSymbol(row.Symbol)
-		currency, _ := HoldingCurrency(row.Currency, quoted[symbol], base)
+		if row.Shares == 0 {
+			out.BySymbol[symbol] += 0 // listed, and costs nothing in any currency
+			continue
+		}
+		currency, _ := HoldingCurrency(row.Currency, priced[symbol], base)
 		rate, ok, err := book.lookup(ctx, currency)
 		if err != nil {
 			return out, err
@@ -61,27 +66,37 @@ func Costs(ctx context.Context, db portfoliodb.DBTX, rows []CostRow, base, to st
 	return out, nil
 }
 
-// quoteCurrencies is the currency of the latest cached quote with a price, for
-// the symbols of the rows that store no currency.
-func quoteCurrencies(ctx context.Context, db portfoliodb.DBTX, rows []CostRow) (map[string]string, error) {
+// priceCurrencies is the currency of the price of each symbol with a row that
+// states no valid currency: its latest cached quote's, else its last stored
+// close's. A symbol with neither is absent.
+func priceCurrencies(ctx context.Context, db portfoliodb.DBTX, rows []CostRow, day time.Time) (map[string]string, error) {
 	var symbols []string
 	for _, row := range rows {
-		if row.Currency == nil {
-			symbols = append(symbols, NormalizeSymbol(row.Symbol))
+		if row.Currency != nil {
+			if _, _, ok := fx.Normalize(*row.Currency); ok {
+				continue
+			}
 		}
+		symbols = append(symbols, NormalizeSymbol(row.Symbol))
 	}
-	if len(symbols) == 0 {
-		return nil, nil
-	}
-	quotes, err := portfoliodb.New(db).LatestCachedQuotes(ctx, symbols)
+	valuator := SnapshotValuator{DB: db}
+	quotes, err := valuator.latestQuotes(ctx, symbols)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
 	for _, q := range quotes {
-		if q.Price > 0 {
-			out[NormalizeSymbol(q.Symbol)] = strings.TrimSpace(q.Currency)
+		if iso, _, ok := fx.Normalize(q.currency); ok {
+			out[q.symbol] = iso
 		}
+	}
+	symbols = slices.DeleteFunc(symbols, func(symbol string) bool { return out[symbol] != "" })
+	closes, err := valuator.LastCloses(ctx, symbols, day)
+	if err != nil {
+		return nil, err
+	}
+	for symbol, c := range closes {
+		out[symbol] = c.Currency
 	}
 	return out, nil
 }

@@ -113,6 +113,9 @@ existing responses return. Everything else keeps its value:
     else to the oldest row with none; one that states none goes to the oldest row. When the symbol is held
     only in other currencies, the trade is refused, bought or sold, with the blocking issue
     `currency_conflict`. Before, it was averaged into the oldest row or sold from it.
+  - A trade that states a currency and lands on a row with none, whose cached quote is in another
+    currency, gets the warning `currency_unset` and still saves (owner decision, 2026-12-13). A
+    buy then sets the row to the trade's currency.
   - The transaction of a trade that states no currency takes the holding's code, else its cached
     quote's, else the portfolio's base (the sale rule). Before, it took the account's base.
     Transactions already stored are not changed.

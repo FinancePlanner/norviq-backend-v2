@@ -19359,7 +19359,8 @@ components:
             The action's stored arguments as JSON. For `record_trades`, `base_currency` is the portfolio's manual
             account currency, or, before the first save opens that account, the currency it will be opened in: the
             portfolio's base currency. Trade currencies that differ from it carry a `currency_mismatch` warning. A
-            trade in another currency than the holding's carries the blocking issue `currency_conflict`.
+            trade in another currency than the holding's carries the blocking issue `currency_conflict`; one on a
+            holding with no currency whose quote is in another carries the warning `currency_unset`.
         status:
           $ref: '#/components/schemas/AIActionStatus'
         expiresAt:

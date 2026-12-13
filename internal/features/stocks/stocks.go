@@ -882,13 +882,9 @@ func saleCurrencyOf(ctx context.Context, db stocksdb.DBTX, stock *stocksdb.Stock
 			return strings.TrimSpace(*stock.Currency), nil
 		}
 	}
-	quoted := ""
-	rows, err := portfoliodb.New(db).LatestCachedQuotes(ctx, []string{portfolio.NormalizeSymbol(stock.Symbol)})
+	quoted, err := cachedQuoteCurrency(ctx, db, stock.Symbol)
 	if err != nil {
 		return "", err
-	}
-	if len(rows) > 0 && rows[0].Price > 0 {
-		quoted = strings.TrimSpace(rows[0].Currency)
 	}
 	base, err := portfolios.ManualAccountCurrency(ctx, db, stock.PortfolioListID)
 	if err != nil {
@@ -899,6 +895,16 @@ func saleCurrencyOf(ctx context.Context, db stocksdb.DBTX, stock *stocksdb.Stock
 		return quoted, nil
 	}
 	return currency, nil
+}
+
+// cachedQuoteCurrency is the currency of the symbol's latest cached quote, ""
+// when it has none with a price.
+func cachedQuoteCurrency(ctx context.Context, db stocksdb.DBTX, symbol string) (string, error) {
+	rows, err := portfoliodb.New(db).LatestCachedQuotes(ctx, []string{portfolio.NormalizeSymbol(symbol)})
+	if err != nil || len(rows) == 0 || !(rows[0].Price > 0) {
+		return "", err
+	}
+	return strings.TrimSpace(rows[0].Currency), nil
 }
 
 // emptyNotFound is `Response(status: .notFound)`: a 404 with no body.

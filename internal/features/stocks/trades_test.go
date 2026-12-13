@@ -848,6 +848,7 @@ func TestTradeRowIssueBlocking(t *testing.T) {
 		stocks.TradeIssueCurrencyConflict:  true,
 		stocks.TradeIssueSymbolUnconfirmed: false,
 		stocks.TradeIssueCurrencyMismatch:  false,
+		stocks.TradeIssueCurrencyUnset:     false,
 	} {
 		if got := (stocks.TradeRowIssue{Code: code}).Blocking(); got != want {
 			t.Fatalf("%s blocking = %v", code, got)
@@ -861,6 +862,7 @@ func TestTradeRowIssueBlocking(t *testing.T) {
 		stocks.TradeIssueCurrencyConflict:  "currency_conflict",
 		stocks.TradeIssueSymbolUnconfirmed: "symbol_unconfirmed",
 		stocks.TradeIssueCurrencyMismatch:  "currency_mismatch",
+		stocks.TradeIssueCurrencyUnset:     "currency_unset",
 	} {
 		if code != literal {
 			t.Fatalf("code %q, want %q", code, literal)

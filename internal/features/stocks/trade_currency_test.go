@@ -3,6 +3,7 @@ package stocks_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -184,6 +185,49 @@ func TestLoggedTradePrefersItsOwnCurrencyOverNone(t *testing.T) {
 	// With no row in its currency, the trade takes the one with none.
 	e.record(t, in(buy("AAA", 5, 20, "2024-03-02"), "DKK"))
 	e.wantHeld(t, "AAA", "10|15|DKK", "2|30|SEK")
+}
+
+// A holding with no currency is valued in its quote's, so a trade in another
+// one gets a warning, and still saves (owner decision, 2026-12-13).
+func TestLoggedTradeWarnsWhenAnUnsetHoldingIsQuotedElsewhere(t *testing.T) {
+	e := newTradesEnv(t)
+	seedInstruments(t, e, "AAA", "SLD", "SAM", "SET", "NOQ", "PNC", "NEW")
+	for _, symbol := range []string{"AAA", "SLD", "SAM", "NOQ", "PNC"} {
+		e.hold(t, symbol, 10, 100, "", 0)
+	}
+	e.hold(t, "SET", 10, 100, "EUR", 0)
+	for _, symbol := range []string{"AAA", "SLD", "SET", "NEW"} {
+		e.cachedQuote(t, symbol, "USD")
+	}
+	e.cachedQuote(t, "SAM", "EUR")
+	e.cachedQuote(t, "PNC", "GBp")
+	rows := []stocks.TradeInput{
+		in(buy("AAA", 1, 90, "2024-03-01"), "EUR"),
+		in(buy("AAA", 1, 90, "2024-03-02"), "EUR"), // the first buy set the currency
+		in(sell("SLD", 1, 90, "2024-03-01"), "EUR"),
+		in(buy("SAM", 1, 90, "2024-03-01"), "EUR"),
+		in(buy("SET", 1, 90, "2024-03-01"), "EUR"),
+		in(buy("NOQ", 1, 90, "2024-03-01"), "EUR"), // no quote to disagree with
+		in(buy("PNC", 1, 90, "2024-03-01"), "GBX"),
+		in(buy("NEW", 1, 90, "2024-03-01"), "EUR"),
+		buy("SLD", 1, 90, "2024-03-02"),
+	}
+	got := map[int]string{}
+	for _, issue := range e.preview(t, rows...).Issues {
+		if issue.Code == stocks.TradeIssueCurrencyUnset {
+			got[issue.Index] = issue.Message
+		}
+	}
+	want := map[int]string{
+		0: "Your AAA holding has no currency and is quoted in USD, but this trade is in EUR. Saving it sets the holding to EUR.",
+		2: "Your SLD holding has no currency and is quoted in USD, but this trade is in EUR. Its profit may be wrong.",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("warnings %v, want %v", got, want)
+	}
+	e.record(t, rows...)
+	e.wantHeld(t, "AAA", "12|98.33333333333333|EUR")
+	e.wantHeld(t, "SLD", "10|99|NULL")
 }
 
 // The preview walks currencies through a batch as the recorder books it: the

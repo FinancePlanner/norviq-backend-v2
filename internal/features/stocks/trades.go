@@ -31,8 +31,9 @@ const MaxTradeRows = 25
 
 // TradeRowIssue codes. Blocking: invalid, already_recorded, exceeds_holding,
 // no_holding, currency_conflict. Warning: symbol_unconfirmed,
-// currency_mismatch. currency_conflict is a trade in another currency than the
-// holding's; currency_mismatch only says it differs from the account's.
+// currency_mismatch, currency_unset. currency_conflict is a trade in another
+// currency than the holding's; currency_mismatch only says it differs from the
+// account's; currency_unset, that the holding has none and its quote's differs.
 const (
 	TradeIssueInvalid           = "invalid"
 	TradeIssueAlreadyRecorded   = "already_recorded"
@@ -41,6 +42,7 @@ const (
 	TradeIssueCurrencyConflict  = "currency_conflict"
 	TradeIssueSymbolUnconfirmed = "symbol_unconfirmed"
 	TradeIssueCurrencyMismatch  = "currency_mismatch"
+	TradeIssueCurrencyUnset     = "currency_unset"
 )
 
 // IBKRSyncedRefusal is the reason RecordTrades refuses a list under live IBKR
@@ -66,7 +68,7 @@ type TradeRowIssue struct {
 // known warnings let a row through.
 func (i TradeRowIssue) Blocking() bool {
 	switch i.Code {
-	case TradeIssueSymbolUnconfirmed, TradeIssueCurrencyMismatch:
+	case TradeIssueSymbolUnconfirmed, TradeIssueCurrencyMismatch, TradeIssueCurrencyUnset:
 		return false
 	}
 	return true
@@ -147,6 +149,9 @@ type tradeRow struct {
 	currency   string // as a holding stores it; blank states none
 	fees       *float64
 	externalID string
+	// intoUnset is set by walkTrade: the trade states a currency and changes a
+	// holding with none.
+	intoUnset bool
 }
 
 func positiveFinite(v float64) bool { return v > 0 && !math.IsInf(v, 1) }
@@ -244,8 +249,8 @@ type tradeHeldRow struct {
 
 // walkTrade applies one trade to a symbol's rows the way LedgerTradeRecorder
 // does (tradeHolding, applyBuy, applySell) and returns the rows after it, or
-// the rows as they were and the issue that stops it.
-func walkTrade(rows []tradeHeldRow, t tradeRow) (after []tradeHeldRow, code, message string) {
+// the rows as they were and the issue that stops it. It sets t.intoUnset.
+func walkTrade(rows []tradeHeldRow, t *tradeRow) (after []tradeHeldRow, code, message string) {
 	stated := statedCurrency(t.currency)
 	if len(rows) == 0 {
 		if t.side == LedgerSell {
@@ -269,6 +274,7 @@ func walkTrade(rows []tradeHeldRow, t tradeRow) (after []tradeHeldRow, code, mes
 	}
 	after = slices.Clone(rows)
 	row := &after[fit]
+	t.intoUnset = stated != nil && row.currency == nil
 	switch {
 	case t.side == LedgerBuy:
 		row.shares += t.quantity
@@ -315,7 +321,8 @@ func (h *handlers) checkTrades(ctx context.Context, userID, listID uuid.UUID, ac
 
 	// held has an entry once a symbol is loaded: its rows, oldest first.
 	held := map[string][]tradeHeldRow{}
-	for _, row := range valid {
+	for i := range valid {
+		row := &valid[i]
 		if recorded[row.externalID] {
 			issues = append(issues, TradeRowIssue{Index: row.index, Code: TradeIssueAlreadyRecorded, Message: row.symbol + ": this trade is already recorded."})
 			continue
@@ -326,8 +333,8 @@ func (h *handlers) checkTrades(ctx context.Context, userID, listID uuid.UUID, ac
 			if err != nil {
 				return nil, nil, err
 			}
-			for i := range existing {
-				rows = append(rows, tradeHeldRow{shares: existing[i].Shares, currency: existing[i].Currency})
+			for j := range existing {
+				rows = append(rows, tradeHeldRow{shares: existing[j].Shares, currency: existing[j].Currency})
 			}
 		}
 		after, code, message := walkTrade(rows, row)
@@ -384,6 +391,23 @@ func (h *handlers) tradeWarnings(ctx context.Context, listID uuid.UUID, rows []t
 				Index: row.index, Code: TradeIssueCurrencyMismatch,
 				Message: row.symbol + " is in " + row.currency + " but this portfolio's account is in " + base + ".",
 			})
+		}
+		if row.intoUnset {
+			quoted, err := cachedQuoteCurrency(ctx, h.db, row.symbol)
+			if err != nil {
+				return nil, err
+			}
+			if _, _, valid := fx.Normalize(quoted); valid && !sameUnit(quoted, row.currency) {
+				effect := "Saving it sets the holding to " + row.currency + "."
+				if row.side == LedgerSell {
+					effect = "Its profit may be wrong."
+				}
+				issues = append(issues, TradeRowIssue{
+					Index: row.index, Code: TradeIssueCurrencyUnset,
+					Message: "Your " + row.symbol + " holding has no currency and is quoted in " + quoted +
+						", but this trade is in " + row.currency + ". " + effect,
+				})
+			}
 		}
 		ok, seen := confirmed[row.symbol]
 		if !seen {

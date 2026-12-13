@@ -1290,7 +1290,10 @@ paths:
         are a 400 with nothing changed. When `currency` is null the merged holding's currency is
         cleared if the two holdings agree (or one has none), and two different
         stored currencies are the same 400. A `currency` code that is sent is
-        stored on the merged holding. With `null`, the row is chosen by the
+        this holding's currency: it merges only into a row that fits that
+        code, and is stored on the merged holding; when no row fits, the
+        holding moves as its own row, keeps its own id, and the rows already
+        there are left untouched. With `null`, the row is chosen by the
         holding's own code, and the merged row's code clears when the two
         agree. An edit that neither moves nor renames
         the holding (same portfolio, same symbol) merges only into a row of
@@ -19355,7 +19358,8 @@ components:
           description: >-
             The action's stored arguments as JSON. For `record_trades`, `base_currency` is the portfolio's manual
             account currency, or, before the first save opens that account, the currency it will be opened in: the
-            portfolio's base currency. Trade currencies that differ from it carry a `currency_mismatch` warning.
+            portfolio's base currency. Trade currencies that differ from it carry a `currency_mismatch` warning. A
+            trade in another currency than the holding's carries the blocking issue `currency_conflict`.
         status:
           $ref: '#/components/schemas/AIActionStatus'
         expiresAt:

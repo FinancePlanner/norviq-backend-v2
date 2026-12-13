@@ -605,3 +605,63 @@ func TestSweepComputesAutobuyTicker(t *testing.T) {
 		t.Fatal("no cadence_zones rows for an autobuy-only symbol")
 	}
 }
+
+// copyHistory gives symbol the bars and the anchor seedHistory stored for AAPL.
+func copyHistory(t *testing.T, app *testutil.App, symbol string) {
+	t.Helper()
+	mustExec(t, app, `INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+		SELECT $1, date, open, high, low, close, adjusted_close, currency, 'yahoo' FROM market_price_bars WHERE instrument_key = 'AAPL'`, symbol)
+	mustExec(t, app, `INSERT INTO market_history_anchors (instrument_key, anchor_date, anchor_close)
+		SELECT $1, anchor_date, anchor_close FROM market_history_anchors WHERE instrument_key = 'AAPL'`, symbol)
+}
+
+// guardOnNewest reports whether the newest monthly row of symbol was checked
+// against growth, failing when there is none.
+func guardOnNewest(t *testing.T, app *testutil.App, symbol string) bool {
+	t.Helper()
+	rows := rowsFor(t, app, symbol, "M")
+	if len(rows) == 0 {
+		t.Fatalf("no monthly zones for %s", symbol)
+	}
+	return newest(rows).GuardChecked
+}
+
+// Nobody holds KO. It gets zones for the screener and the backtest, but no
+// growth request: 150 more symbols would use up FMP's daily cap.
+func TestSweepComputesLargeCapsWithoutGrowth(t *testing.T) {
+	t.Setenv("CADENCE_HISTORY_SOURCE", "fmp_then_yahoo")
+	stub := newGrowthStub(t, 200, weakGrowth)
+	app, svc := newEnv(t, stub)
+	seedHistory(t, app, barsStart, false)
+	copyHistory(t, app, "KO")
+	seedAutobuy(t, app, "AAPL", true)
+
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+
+	if guardOnNewest(t, app, "KO") {
+		t.Error("KO's guard is checked, want it left unchecked")
+	}
+	if !guardOnNewest(t, app, "AAPL") {
+		t.Error("the user's AAPL must still be checked")
+	}
+	if n := stub.calls.Load(); n != 1 {
+		t.Errorf("%d growth requests, want only AAPL's", n)
+	}
+}
+
+func TestSweepYahooSourceSkipsGrowth(t *testing.T) {
+	t.Setenv("CADENCE_HISTORY_SOURCE", "yahoo")
+	stub := newGrowthStub(t, 200, weakGrowth)
+	app, svc := newEnv(t, stub)
+	seedHistory(t, app, barsStart, false)
+	seedAutobuy(t, app, "AAPL", true)
+
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+
+	if guardOnNewest(t, app, "AAPL") {
+		t.Error("AAPL's guard is checked, want it left unchecked")
+	}
+	if n := stub.calls.Load(); n != 0 {
+		t.Errorf("%d growth requests, want none: this environment spends no FMP quota", n)
+	}
+}

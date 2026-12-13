@@ -79,7 +79,8 @@ type handlers struct {
 }
 
 // Register implements server.Feature. It mounts nothing unless
-// CADENCE_ENABLED is true.
+// CADENCE_ENABLED is true. CADENCE_USER_ALLOWLIST then limits who sees the
+// routes.
 func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	s, err := config.Load[ZonesJobSettings]()
 	if err != nil {
@@ -101,9 +102,13 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if h.market, err = f.marketSource(d); err != nil {
 		return err
 	}
+	allowed, invalid := parseAllowlist(s.UserAllowlist)
+	if invalid > 0 {
+		d.Logger.Warn("cadence allowlist has invalid entries", "count", invalid)
+	}
 	g := r.V1.Group("/cadence",
 		d.Limiter.Limit(100, 60*time.Second, "ratelimit:cadence"),
-		d.Auth.Scoped(), auth.Guard(),
+		d.Auth.Scoped(), auth.Guard(), allowed.guard(),
 		// After auth the limiter keys per user (market does the same).
 		d.Limiter.Limit(120, 60*time.Second, "ratelimit:cadence"),
 	)

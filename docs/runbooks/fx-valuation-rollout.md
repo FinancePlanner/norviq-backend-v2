@@ -670,9 +670,9 @@ It also feeds `financialHealth`'s cash coverage.
   total. A holding with no stored currency is in its cached quote's, else that of its last
   stored close (at most 31 days old), else its portfolio's base. An amount with no rate into
   the currency it is shown in is left out, its currency is listed in the new `fxMissing`, and
-  its symbol is not in `holdings`. When the right portfolio's base has no rate, its total still
-  counts what is already in that base, and its symbols are not in `holdings`. With the flag off
-  the response is unchanged and has neither field. The iOS compare screen reads neither: it
+  its symbol is not in `holdings`. When the two bases differ and the right one has no rate, the
+  right total still counts what is already in that base, and the right-hand symbols are not in
+  `holdings`. With the flag off the response is unchanged and has neither field. The iOS compare screen reads neither: it
   shows the differences with no currency and leaves these symbols out without a notice.
 - Cross-portfolio totals (dashboard, why-moved, statistics overview, reports overview, the
   all-portfolios summary, performance and sector exposure, the planning prefill, net worth)

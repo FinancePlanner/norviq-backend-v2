@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/features/activity"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/portfoliocoredb"
 	"norviq-api/internal/store/stocksdb"
@@ -28,14 +30,19 @@ import (
 const MaxTradeRows = 25
 
 // TradeRowIssue codes. Blocking: invalid, already_recorded, exceeds_holding,
-// no_holding. Warning: symbol_unconfirmed, currency_mismatch.
+// no_holding, currency_conflict. Warning: symbol_unconfirmed,
+// currency_mismatch, currency_unset. currency_conflict is a trade in another
+// currency than the holding's; currency_mismatch only says it differs from the
+// account's; currency_unset, that the holding has none and its quote's differs.
 const (
 	TradeIssueInvalid           = "invalid"
 	TradeIssueAlreadyRecorded   = "already_recorded"
 	TradeIssueExceedsHolding    = "exceeds_holding"
 	TradeIssueNoHolding         = "no_holding"
+	TradeIssueCurrencyConflict  = "currency_conflict"
 	TradeIssueSymbolUnconfirmed = "symbol_unconfirmed"
 	TradeIssueCurrencyMismatch  = "currency_mismatch"
+	TradeIssueCurrencyUnset     = "currency_unset"
 )
 
 // IBKRSyncedRefusal is the reason RecordTrades refuses a list under live IBKR
@@ -61,7 +68,7 @@ type TradeRowIssue struct {
 // known warnings let a row through.
 func (i TradeRowIssue) Blocking() bool {
 	switch i.Code {
-	case TradeIssueSymbolUnconfirmed, TradeIssueCurrencyMismatch:
+	case TradeIssueSymbolUnconfirmed, TradeIssueCurrencyMismatch, TradeIssueCurrencyUnset:
 		return false
 	}
 	return true
@@ -139,23 +146,28 @@ type tradeRow struct {
 	quantity   float64
 	price      float64
 	date       time.Time
-	currency   string // uppercase; blank is the account's base currency
+	currency   string // as a holding stores it; blank states none
 	fees       *float64
 	externalID string
+	// intoUnset is set by walkTrade: the trade states a currency and changes a
+	// holding with none.
+	intoUnset bool
 }
 
 func positiveFinite(v float64) bool { return v > 0 && !math.IsInf(v, 1) }
 
-func isCurrencyCode(s string) bool {
-	if len(s) != 3 {
-		return false
+// NormalizeTradeCurrency is a trade's currency as a holding stores it: trimmed
+// and uppercased, except a minor unit such as GBp, which uppercased would be
+// pounds. ZAC is ZAc uppercased by a client. Blank is "".
+func NormalizeTradeCurrency(raw string) string {
+	code := trim(raw)
+	if code == "ZAC" {
+		return "ZAc"
 	}
-	for _, r := range s {
-		if r < 'A' || r > 'Z' {
-			return false
-		}
+	if _, factor, ok := fx.Normalize(code); ok && factor != 1 {
+		return code
 	}
-	return true
+	return swiftUpper(code)
 }
 
 // parseTradeRow validates one row on its own. A non-empty reason means the
@@ -191,9 +203,9 @@ func parseTradeRow(index int, t TradeInput, today time.Time) (row tradeRow, reas
 		return row, row.symbol + ": the fees can't be negative."
 	}
 	if t.Currency != nil {
-		row.currency = swiftUpper(trim(*t.Currency))
-		if row.currency != "" && !isCurrencyCode(row.currency) {
-			return row, row.symbol + ": the currency must be a 3-letter code."
+		row.currency = NormalizeTradeCurrency(*t.Currency)
+		if row.currency != "" && !isHoldingCurrency(row.currency) {
+			return row, row.symbol + ": the currency must be a 3-letter currency code."
 		}
 	}
 	return row, ""
@@ -229,9 +241,60 @@ func parseTradeRows(rows []TradeInput) ([]tradeRow, []TradeRowIssue) {
 	return valid, issues
 }
 
+// tradeHeldRow is one holding row as checkTrades walks it.
+type tradeHeldRow struct {
+	shares   float64
+	currency *string
+}
+
+// walkTrade applies one trade to a symbol's rows the way LedgerTradeRecorder
+// does (tradeHolding, applyBuy, applySell) and returns the rows after it, or
+// the rows as they were and the issue that stops it. It sets t.intoUnset.
+func walkTrade(rows []tradeHeldRow, t *tradeRow) (after []tradeHeldRow, code, message string) {
+	stated := statedCurrency(t.currency)
+	if len(rows) == 0 {
+		if t.side == LedgerSell {
+			return rows, TradeIssueNoHolding, "You don't hold any " + t.symbol + " to sell."
+		}
+		return []tradeHeldRow{{shares: t.quantity, currency: stated}}, "", ""
+	}
+	currencies := make([]*string, len(rows))
+	for i := range rows {
+		currencies[i] = rows[i].currency
+	}
+	fit := tradeFit(currencies, stated)
+	if fit < 0 {
+		// Only stated codes can fail to fit, so every row has one.
+		codes := make([]string, len(rows))
+		for i := range rows {
+			codes[i] = *rows[i].currency
+		}
+		return rows, TradeIssueCurrencyConflict, "You hold " + t.symbol + " in " + strings.Join(codes, " and ") +
+			", so a trade in " + t.currency + " can't be saved to it."
+	}
+	after = slices.Clone(rows)
+	row := &after[fit]
+	t.intoUnset = stated != nil && row.currency == nil
+	switch {
+	case t.side == LedgerBuy:
+		row.shares += t.quantity
+		if row.currency == nil {
+			row.currency = stated
+		}
+	case !(t.quantity <= row.shares+ledgerEpsilon):
+		return rows, TradeIssueExceedsHolding, "This sells " + formatTradeNumber(t.quantity) + " " + t.symbol +
+			" but only " + formatTradeNumber(row.shares) + " would be held."
+	case row.shares-t.quantity <= ledgerEpsilon:
+		after = slices.Delete(after, fit, fit+1)
+	default:
+		row.shares -= t.quantity
+	}
+	return after, "", ""
+}
+
 // checkTrades returns the valid rows in booking order and every blocking issue.
-// It walks the rows against an in-memory copy of the holdings, with the
-// arithmetic and tolerance of LedgerTradeRecorder, so what passes here books
+// It walks the rows against an in-memory copy of the holdings, with the row
+// choice, arithmetic and tolerance of LedgerTradeRecorder, so what passes here books
 // there. An already recorded row is in the holdings as they stand, so it is
 // neither applied again nor charged against them. A row that can't book changes
 // nothing, so later rows see the holding it left alone.
@@ -256,41 +319,29 @@ func (h *handlers) checkTrades(ctx context.Context, userID, listID uuid.UUID, ac
 		}
 	}
 
-	// shares has an entry once a symbol is loaded; nil means no holding.
-	shares := map[string]*float64{}
-	for _, row := range valid {
+	// held has an entry once a symbol is loaded: its rows, oldest first.
+	held := map[string][]tradeHeldRow{}
+	for i := range valid {
+		row := &valid[i]
 		if recorded[row.externalID] {
 			issues = append(issues, TradeRowIssue{Index: row.index, Code: TradeIssueAlreadyRecorded, Message: row.symbol + ": this trade is already recorded."})
 			continue
 		}
-		held, loaded := shares[row.symbol]
+		rows, loaded := held[row.symbol]
 		if !loaded {
-			existing, err := q.StockInList(ctx, stocksdb.StockInListParams{UserID: userID, PortfolioListID: listID, Symbol: row.symbol})
+			existing, err := q.StocksInList(ctx, stocksdb.StocksInListParams{UserID: userID, PortfolioListID: listID, Symbol: row.symbol})
 			if err != nil {
 				return nil, nil, err
 			}
-			if len(existing) > 0 {
-				held = &existing[0].Shares
+			for j := range existing {
+				rows = append(rows, tradeHeldRow{shares: existing[j].Shares, currency: existing[j].Currency})
 			}
 		}
-		switch {
-		case row.side == LedgerBuy && held == nil:
-			held = ptr(row.quantity)
-		case row.side == LedgerBuy:
-			*held += row.quantity
-		case held == nil:
-			issues = append(issues, TradeRowIssue{Index: row.index, Code: TradeIssueNoHolding, Message: "You don't hold any " + row.symbol + " to sell."})
-		case !(row.quantity <= *held+ledgerEpsilon):
-			issues = append(issues, TradeRowIssue{
-				Index: row.index, Code: TradeIssueExceedsHolding,
-				Message: "This sells " + formatTradeNumber(row.quantity) + " " + row.symbol + " but only " + formatTradeNumber(*held) + " would be held.",
-			})
-		case *held-row.quantity <= ledgerEpsilon:
-			held = nil
-		default:
-			*held -= row.quantity
+		after, code, message := walkTrade(rows, row)
+		if code != "" {
+			issues = append(issues, TradeRowIssue{Index: row.index, Code: code, Message: message})
 		}
-		shares[row.symbol] = held
+		held[row.symbol] = after
 	}
 	return valid, issues, nil
 }
@@ -335,11 +386,28 @@ func (h *handlers) tradeWarnings(ctx context.Context, listID uuid.UUID, rows []t
 	var issues []TradeRowIssue
 	confirmed := map[string]bool{}
 	for _, row := range rows {
-		if row.currency != "" && row.currency != base {
+		if row.currency != "" && !sameMajorCurrency(row.currency, base) {
 			issues = append(issues, TradeRowIssue{
 				Index: row.index, Code: TradeIssueCurrencyMismatch,
 				Message: row.symbol + " is in " + row.currency + " but this portfolio's account is in " + base + ".",
 			})
+		}
+		if row.intoUnset {
+			quoted, err := cachedQuoteCurrency(ctx, h.db, row.symbol)
+			if err != nil {
+				return nil, err
+			}
+			if _, _, valid := fx.Normalize(quoted); valid && !sameUnit(quoted, row.currency) {
+				effect := "Saving it sets the holding to " + row.currency + "."
+				if row.side == LedgerSell {
+					effect = "Its profit may be wrong."
+				}
+				issues = append(issues, TradeRowIssue{
+					Index: row.index, Code: TradeIssueCurrencyUnset,
+					Message: "Your " + row.symbol + " holding has no currency and is quoted in " + quoted +
+						", but this trade is in " + row.currency + ". " + effect,
+				})
+			}
 		}
 		ok, seen := confirmed[row.symbol]
 		if !seen {
@@ -354,6 +422,14 @@ func (h *handlers) tradeWarnings(ctx context.Context, listID uuid.UUID, rows []t
 		}
 	}
 	return issues, nil
+}
+
+// sameMajorCurrency reports whether two codes are units of one currency, as
+// GBp and GBP are.
+func sameMajorCurrency(a, b string) bool {
+	x, _, xOK := fx.Normalize(a)
+	y, _, yOK := fx.Normalize(b)
+	return xOK && yOK && x == y
 }
 
 func checkTradeBatchSize(rows []TradeInput) error {

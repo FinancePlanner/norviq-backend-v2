@@ -104,6 +104,29 @@ func TestRenderSharePageEscapes(t *testing.T) {
 	}
 }
 
+func TestTradeFit(t *testing.T) {
+	s := func(v string) *string { return &v }
+	for _, c := range []struct {
+		name   string
+		rows   []*string
+		stated *string
+		want   int
+	}{
+		{"no rows", nil, s("DKK"), -1},
+		{"none stated takes the oldest", []*string{s("DKK"), nil}, nil, 0},
+		{"equal codes", []*string{s("DKK"), s("SEK"), s("SEK")}, s("SEK"), 1},
+		{"its own currency before an older unset row", []*string{nil, s("SEK")}, s("SEK"), 1},
+		{"unset when no row has its currency", []*string{s("DKK"), nil, nil}, s("SEK"), 1},
+		{"other currencies only", []*string{s("DKK"), s("SEK")}, s("EUR"), -1},
+		{"pounds are not pence", []*string{s("GBP")}, s("GBp"), -1},
+		{"two spellings of pence", []*string{s("GBP"), s("GBp")}, s("GBX"), 1},
+	} {
+		if got := tradeFit(c.rows, c.stated); got != c.want {
+			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
 func TestLedgerHTTPError(t *testing.T) {
 	cases := map[string]struct {
 		status int
@@ -112,6 +135,7 @@ func TestLedgerHTTPError(t *testing.T) {
 		"holdingNotFound":    {404, "Stock not found."},
 		"insufficientShares": {400, "Cannot sell more shares than owned."},
 		"insufficientCash":   {422, "Not enough cash to buy AAPL."},
+		"currencyMismatch":   {422, "You hold AAPL in another currency."},
 	}
 	for kind, want := range cases {
 		var he *httpx.Error

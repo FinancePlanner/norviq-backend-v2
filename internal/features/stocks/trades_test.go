@@ -845,8 +845,10 @@ func TestTradeRowIssueBlocking(t *testing.T) {
 		stocks.TradeIssueAlreadyRecorded:   true,
 		stocks.TradeIssueExceedsHolding:    true,
 		stocks.TradeIssueNoHolding:         true,
+		stocks.TradeIssueCurrencyConflict:  true,
 		stocks.TradeIssueSymbolUnconfirmed: false,
 		stocks.TradeIssueCurrencyMismatch:  false,
+		stocks.TradeIssueCurrencyUnset:     false,
 	} {
 		if got := (stocks.TradeRowIssue{Code: code}).Blocking(); got != want {
 			t.Fatalf("%s blocking = %v", code, got)
@@ -857,8 +859,10 @@ func TestTradeRowIssueBlocking(t *testing.T) {
 		stocks.TradeIssueAlreadyRecorded:   "already_recorded",
 		stocks.TradeIssueExceedsHolding:    "exceeds_holding",
 		stocks.TradeIssueNoHolding:         "no_holding",
+		stocks.TradeIssueCurrencyConflict:  "currency_conflict",
 		stocks.TradeIssueSymbolUnconfirmed: "symbol_unconfirmed",
 		stocks.TradeIssueCurrencyMismatch:  "currency_mismatch",
+		stocks.TradeIssueCurrencyUnset:     "currency_unset",
 	} {
 		if code != literal {
 			t.Fatalf("code %q, want %q", code, literal)
@@ -1039,16 +1043,17 @@ func TestPreviewFlagsAlreadyRecorded(t *testing.T) {
 
 func TestPreviewCurrencyMismatch(t *testing.T) {
 	e := newTradesEnv(t)
-	seedInstruments(t, e, "AAA")
+	seedInstruments(t, e, "AAA", "BBB", "CCC")
 	eur, usd, lower := "EUR", "USD", "usd"
-	row := func(c *string) stocks.TradeInput {
-		r := buy("AAA", 1, 100, "2024-03-10")
+	// One symbol per currency: a symbol takes one currency per batch.
+	row := func(symbol string, c *string) stocks.TradeInput {
+		r := buy(symbol, 1, 100, "2024-03-10")
 		r.Currency = c
 		return r
 	}
 
 	// No account yet: it will be created in USD, so that is the comparison.
-	p := e.preview(t, row(&eur), row(&usd), row(nil))
+	p := e.preview(t, row("AAA", &eur), row("BBB", &usd), row("CCC", nil))
 	if p.BaseCurrency != "" || !hasIssue(p.Issues, 0, stocks.TradeIssueCurrencyMismatch) || len(issueCodes(p.Issues, 1)) != 0 || len(issueCodes(p.Issues, 2)) != 0 {
 		t.Fatalf("no account: %+v", p)
 	}
@@ -1057,7 +1062,7 @@ func TestPreviewCurrencyMismatch(t *testing.T) {
 		VALUES ($1, $2, $3, 'manual', 'EUR', $4, now())`, uuid.New(), e.userID, "manual-"+e.userID.String(), e.listID); err != nil {
 		t.Fatal(err)
 	}
-	p = e.preview(t, row(&eur), row(&lower), row(nil))
+	p = e.preview(t, row("AAA", &eur), row("BBB", &lower), row("CCC", nil))
 	if p.BaseCurrency != "EUR" || len(issueCodes(p.Issues, 0)) != 0 || !hasIssue(p.Issues, 1, stocks.TradeIssueCurrencyMismatch) || len(issueCodes(p.Issues, 2)) != 0 {
 		t.Fatalf("EUR account: %+v", p)
 	}

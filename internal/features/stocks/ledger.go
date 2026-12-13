@@ -40,12 +40,14 @@ type LedgerTrade struct {
 	// Transaction row is skipped.
 	InstrumentID *uuid.UUID
 	ExternalID   string
-	// StockID sells from this exact row; nil is the row for Symbol.
+	// StockID sells from this exact row; nil is the row for Symbol that tradeFit
+	// picks by the trade's currency.
 	StockID *uuid.UUID
-	// Currency is the trade's own currency, as quoted (GBX: price in pence).
-	// Blank books the cash in portfolios.ManualAccountCurrency (the
-	// portfolio's base when it is a currency code, else USD) and stores the
-	// account's base currency on the transaction.
+	// Currency is the trade's own currency, as quoted (GBX: price in pence). A
+	// buy stores it on the holding. Blank fits any row, leaves the holding's
+	// currency as it is, books the cash in portfolios.ManualAccountCurrency
+	// (the portfolio's base when it is a currency code, else USD) and labels
+	// the transaction with saleCurrencyOf the holding.
 	Currency string
 	// Fees is stored on the transaction as is; nil stores none.
 	Fees *float64
@@ -60,7 +62,7 @@ type LedgerTradeResult struct {
 // LedgerTradeError is LedgerTradeRecorderError. It is not an Abort: a
 // handler maps it with ledgerHTTPError (Vapor let it escape as a 500).
 type LedgerTradeError struct {
-	Kind   string // holdingNotFound, insufficientShares, insufficientCash
+	Kind   string // holdingNotFound, insufficientShares, insufficientCash, currencyMismatch
 	Symbol string
 }
 
@@ -81,6 +83,8 @@ func ledgerHTTPError(err error) error {
 		return httpx.BadRequest("Cannot sell more shares than owned.")
 	case "insufficientCash":
 		return httpx.Unprocessable("Not enough cash to buy " + le.Symbol + ".")
+	case "currencyMismatch":
+		return httpx.Unprocessable("You hold " + le.Symbol + " in another currency.")
 	}
 	return err
 }
@@ -115,8 +119,8 @@ func (r LedgerTradeRecorder) now() time.Time {
 // ManualAccountResolver.findOrCreate. Cash moves in the row for cashLeg of
 // the trade's currency (blank: portfolios.ManualAccountCurrency, the
 // portfolio's base when it is a currency code), so a GBX trade moves pounds
-// in the GBP row. The transaction row
-// keeps the trade's own currency, blank still being the account's.
+// in the GBP row. The transaction row keeps the trade's own currency; blank is
+// labeled with the holding's (saleCurrencyOf).
 func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trades []LedgerTrade, userID, portfolioID uuid.UUID, sourceProvider *string, resolve AccountResolver) ([]LedgerTradeResult, error) {
 	if resolve == nil {
 		resolve = portfolios.FindOrCreateManualAccount
@@ -169,12 +173,13 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 
 	results := make([]LedgerTradeResult, 0, len(trades))
 	for _, t := range trades {
+		var stock stocksdb.Stock
 		var remaining float64
 		var realized *float64
 		switch t.Side {
 		case LedgerSell:
 			var pnl float64
-			if remaining, pnl, err = r.applySell(ctx, q, t, userID, portfolioID); err != nil {
+			if stock, remaining, pnl, err = r.applySell(ctx, q, t, userID, portfolioID); err != nil {
 				return nil, err
 			}
 			realized = &pnl
@@ -198,9 +203,10 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 					return nil, &LedgerTradeError{Kind: "insufficientCash", Symbol: t.Symbol}
 				}
 			}
-			if remaining, err = r.applyBuy(ctx, q, t, userID, portfolioID, sourceProvider); err != nil {
+			if stock, err = r.applyBuy(ctx, q, t, userID, portfolioID, sourceProvider); err != nil {
 				return nil, err
 			}
+			remaining = stock.Shares
 			if !r.SkipCash {
 				cash.row.Balance -= cost
 			}
@@ -213,7 +219,9 @@ func (r LedgerTradeRecorder) Record(ctx context.Context, db stocksdb.DBTX, trade
 			ext, qty, price := t.ExternalID, t.Quantity, t.Price
 			currency := t.Currency
 			if currency == "" {
-				currency = account.BaseCurrency
+				if currency, err = saleCurrencyOf(ctx, db, &stock); err != nil {
+					return nil, err
+				}
 			}
 			if _, err := q.InsertTransaction(ctx, stocksdb.InsertTransactionParams{
 				ID: uuid.New(), AccountID: account.ID, InstrumentID: *t.InstrumentID, ExternalID: &ext,
@@ -255,63 +263,125 @@ func cashLeg(currency string, amount float64) (string, float64) {
 	return iso, amount * factor
 }
 
-// applySell reduces the holding and returns the shares left and the sale's
-// realized P&L, (sell price - average cost) x shares, which Record stores on
-// the sell transaction (transactions.realized_pnl). The row's buy price is
-// the weighted average cost (applyBuy keeps it so).
-func (r LedgerTradeRecorder) applySell(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userID, portfolioID uuid.UUID) (shares, realized float64, err error) {
-	var rows []stocksdb.Stock
+// tradeHolding is the row a trade with no StockID changes, picked by tradeFit.
+// nil means the symbol is not held; held only in other currencies is an error.
+func tradeHolding(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userID, portfolioID uuid.UUID) (*stocksdb.Stock, error) {
+	rows, err := q.StocksInList(ctx, stocksdb.StocksInListParams{UserID: userID, PortfolioListID: portfolioID, Symbol: t.Symbol})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	currencies := make([]*string, len(rows))
+	for i := range rows {
+		currencies[i] = rows[i].Currency
+	}
+	fit := tradeFit(currencies, statedCurrency(t.Currency))
+	if fit < 0 {
+		return nil, &LedgerTradeError{Kind: "currencyMismatch", Symbol: t.Symbol}
+	}
+	return &rows[fit], nil
+}
+
+// tradeFit is the index of the row a trade belongs to, rows passed oldest
+// first: the oldest priced in the unit it states, else the oldest with no
+// currency, else -1. A trade that states none takes the oldest row.
+func tradeFit(rows []*string, stated *string) int {
+	if stated == nil && len(rows) > 0 {
+		return 0
+	}
+	unset := -1
+	for i, code := range rows {
+		switch {
+		case code == nil:
+			if unset < 0 {
+				unset = i
+			}
+		case sameUnit(*code, *stated):
+			return i
+		}
+	}
+	return unset
+}
+
+// sameUnit reports whether two codes price in the same unit of one currency:
+// GBX and GBp do, GBP and GBp do not.
+func sameUnit(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, xFactor, xOK := fx.Normalize(a)
+	y, yFactor, yOK := fx.Normalize(b)
+	return xOK && yOK && x == y && xFactor == yFactor
+}
+
+// statedCurrency is a trade's currency as a holding stores it: nil for none.
+func statedCurrency(code string) *string {
+	if code == "" {
+		return nil
+	}
+	return &code
+}
+
+// applySell reduces the holding and returns it as it was, the shares left and
+// the sale's realized P&L, (sell price - average cost) x shares, which Record
+// stores on the sell transaction (transactions.realized_pnl). The row's buy
+// price is the weighted average cost (applyBuy keeps it so).
+func (r LedgerTradeRecorder) applySell(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userID, portfolioID uuid.UUID) (stock stocksdb.Stock, shares, realized float64, err error) {
+	var held *stocksdb.Stock
 	if t.StockID != nil {
+		var rows []stocksdb.Stock
 		rows, err = q.StockInListByID(ctx, stocksdb.StockInListByIDParams{UserID: userID, PortfolioListID: portfolioID, ID: *t.StockID})
+		if len(rows) > 0 {
+			held = &rows[0]
+		}
 	} else {
-		rows, err = q.StockInList(ctx, stocksdb.StockInListParams{UserID: userID, PortfolioListID: portfolioID, Symbol: t.Symbol})
+		held, err = tradeHolding(ctx, q, t, userID, portfolioID)
 	}
 	if err != nil {
-		return 0, 0, err
+		return stock, 0, 0, err
 	}
-	if len(rows) == 0 {
-		return 0, 0, &LedgerTradeError{Kind: "holdingNotFound", Symbol: t.Symbol}
+	if held == nil {
+		return stock, 0, 0, &LedgerTradeError{Kind: "holdingNotFound", Symbol: t.Symbol}
 	}
-	stock := rows[0]
+	stock = *held
 	if !(t.Quantity <= stock.Shares+ledgerEpsilon) {
-		return 0, 0, &LedgerTradeError{Kind: "insufficientShares", Symbol: t.Symbol}
+		return stock, 0, 0, &LedgerTradeError{Kind: "insufficientShares", Symbol: t.Symbol}
 	}
 	realized = (t.Price - stock.BuyPrice) * t.Quantity
 	if stock.Shares-t.Quantity <= ledgerEpsilon {
-		return 0, realized, q.DeleteStock(ctx, stock.ID)
+		return stock, 0, realized, q.DeleteStock(ctx, stock.ID)
 	}
 	shares = stock.Shares - t.Quantity
 	now := r.now()
-	return shares, realized, q.SetStockShares(ctx, stocksdb.SetStockSharesParams{ID: stock.ID, Shares: shares, UpdatedAt: &now})
+	return stock, shares, realized, q.SetStockShares(ctx, stocksdb.SetStockSharesParams{ID: stock.ID, Shares: shares, UpdatedAt: &now})
 }
 
-// applyBuy merges into an existing row the way the repository's create does:
-// shares add, cost basis becomes the weighted average, the earliest buy date
-// is kept.
-func (r LedgerTradeRecorder) applyBuy(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userID, portfolioID uuid.UUID, sourceProvider *string) (float64, error) {
-	rows, err := q.StockInList(ctx, stocksdb.StockInListParams{UserID: userID, PortfolioListID: portfolioID, Symbol: t.Symbol})
+// applyBuy merges into the row the trade fits the way the repository's create
+// does: shares add, cost basis becomes the weighted average, the earliest buy
+// date is kept, and a row with no currency gains the trade's. It returns the
+// stored row.
+func (r LedgerTradeRecorder) applyBuy(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userID, portfolioID uuid.UUID, sourceProvider *string) (stocksdb.Stock, error) {
+	held, err := tradeHolding(ctx, q, t, userID, portfolioID)
 	if err != nil {
-		return 0, err
+		return stocksdb.Stock{}, err
 	}
 	now := r.now()
-	if len(rows) > 0 {
-		e := rows[0]
-		total := e.Shares + t.Quantity
-		buyDate := e.BuyDate
-		if t.TradeDate.Before(buyDate) {
-			buyDate = t.TradeDate
-		}
-		_, err := q.UpdateStock(ctx, stocksdb.UpdateStockParams{
-			ID: e.ID, Symbol: e.Symbol, Shares: total,
-			BuyPrice: (e.Shares*e.BuyPrice + t.Quantity*t.Price) / total,
-			BuyDate:  buyDate, Notes: e.Notes, Category: e.Category, PortfolioListID: e.PortfolioListID, UpdatedAt: &now,
+	if held == nil {
+		return q.InsertManualStock(ctx, stocksdb.InsertManualStockParams{
+			ID: uuid.New(), UserID: userID, PortfolioListID: portfolioID, Symbol: t.Symbol,
+			Shares: t.Quantity, BuyPrice: t.Price, BuyDate: t.TradeDate.UTC(),
+			Category: stocksdb.AssetCategoryStock, SourceProvider: sourceProvider,
+			Currency: statedCurrency(t.Currency), Now: now,
 		})
-		return total, err
 	}
-	_, err = q.InsertStock(ctx, stocksdb.InsertStockParams{
-		ID: uuid.New(), UserID: userID, PortfolioListID: portfolioID, Symbol: t.Symbol,
-		Shares: t.Quantity, BuyPrice: t.Price, BuyDate: t.TradeDate.UTC(),
-		Category: stocksdb.AssetCategoryStock, SourceProvider: sourceProvider, Now: now,
-	})
-	return t.Quantity, err
+	e := *held
+	total := e.Shares + t.Quantity
+	e.BuyPrice = (e.Shares*e.BuyPrice + t.Quantity*t.Price) / total
+	e.Shares = total
+	if t.TradeDate.Before(e.BuyDate) {
+		e.BuyDate = t.TradeDate
+	}
+	if e.Currency == nil {
+		e.Currency = statedCurrency(t.Currency)
+	}
+	return q.UpdateManualStock(ctx, updateManualParams(e, now))
 }

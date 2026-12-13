@@ -236,7 +236,7 @@ var catalog = func() []actionDef {
 							"quantity":   param("number", "Shares, greater than 0."),
 							"price":      param("number", "Price per share, greater than 0."),
 							"trade_date": param("string", "YYYY-MM-DD"),
-							"currency":   param("string", "ISO currency code, if visible."),
+							"currency":   param("string", "ISO currency code, only if visible. GBX when the price is in pence."),
 							"fees":       param("number", "Commission and fees, if visible."),
 							"confidence": param("number", "How clearly this row could be read, from 0 to 1."),
 						},

@@ -26,8 +26,8 @@ func HoldingCurrency(stockCurrency *string, quoteCurrency, base string) (currenc
 // set, held before incoming. ok is false for two different stored codes,
 // since their costs cannot be averaged; that includes GBP and GBp, whose
 // costs are in different units. The deletion, update and create merges use
-// it (through FirstFit to pick the row). Logged buys (applyBuy) do not yet:
-// that waits on the owner's logged-trade decision.
+// it (through FirstFit to pick the row). Logged trades pick their row by unit
+// instead (tradeFit in the stocks package).
 func MergeCurrency(held, incoming *string) (merged *string, ok bool) {
 	if held == nil {
 		return incoming, true

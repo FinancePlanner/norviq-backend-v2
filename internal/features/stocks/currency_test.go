@@ -283,19 +283,79 @@ func TestUpdateMergeRejectsTwoCurrencies(t *testing.T) {
 	}
 }
 
-// A currency the request sends is written to the merged row whatever the two
-// rows hold: the update is the user's way to correct it.
-func TestUpdateMergeSentCurrencyWins(t *testing.T) {
+// A move that sends a currency merges only into a row of that currency or with
+// none: the sent code is the moved holding's, so it wins over the stored one.
+func TestUpdateMergeSentCurrencyMerges(t *testing.T) {
 	e := newEnv(t)
 	user, token := e.premiumUser(t, "cur")
-	_, movedID, destList := e.mergePair(t, user, token, "AAA", "DKK", "SEK")
-	body := stockBody("AAA", 3, 50, "2025-01-03")
-	body["portfolioListId"], body["currency"] = destList, "SEK"
-	if r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body); r.Status != 200 {
-		t.Fatalf("%d %s", r.Status, r.Body)
+	for _, tc := range []struct{ symbol, dest, moved, sent string }{
+		{"AAA", "SEK", "DKK", "SEK"},
+		{"BBB", "", "DKK", "SEK"},
+		{"CCC", "SEK", "", "SEK"},
+	} {
+		destID, movedID, destList := e.mergePair(t, user, token, tc.symbol, tc.dest, tc.moved)
+		body := stockBody(tc.symbol, 3, 50, "2025-01-03")
+		body["portfolioListId"], body["currency"] = destList, tc.sent
+		if r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body); r.Status != 200 {
+			t.Fatalf("%s: %d %s", tc.symbol, r.Status, r.Body)
+		}
+		want := strings.ToUpper(destID) + "|4|40|" + tc.sent + "|" + strings.ToUpper(destList)
+		if got := e.storedRows(t, user, tc.symbol); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: stored %v, want [%s]", tc.symbol, got, want)
+		}
 	}
-	if got := e.storedRows(t, user, "AAA"); len(got) != 1 || !strings.Contains(got[0], "|4|40|SEK|") {
-		t.Fatalf("stored %v", got)
+}
+
+// A move or rename whose sent currency fits no row of the symbol is not a
+// merge: the holding keeps its id and goes there as its own row, and the row
+// already there is left alone. Two currencies are never averaged.
+func TestUpdateSentCurrencyKeepsRowsApart(t *testing.T) {
+	e := newEnv(t)
+	user, token := e.premiumUser(t, "cur")
+	for _, tc := range []struct{ symbol, dest, moved, sent string }{
+		{"AAA", "SEK", "DKK", "DKK"},
+		{"BBB", "DKK", "SEK", "EUR"},
+		{"CCC", "DKK", "", "SEK"},
+		{"DDD", "GBP", "GBp", "GBp"},
+	} {
+		destID, movedID, destList := e.mergePair(t, user, token, tc.symbol, tc.dest, tc.moved)
+		body := stockBody(tc.symbol, 3, 50, "2025-01-03")
+		body["portfolioListId"], body["currency"] = destList, tc.sent
+		r := e.app.Do("PUT", "/v1/stocks/id/"+movedID, token, body)
+		if r.Status != 200 {
+			t.Fatalf("%s: %d %s", tc.symbol, r.Status, r.Body)
+		}
+		var s stocks.StockResponse
+		r.JSON(t, &s)
+		if !strings.EqualFold(s.ID, movedID) {
+			t.Errorf("%s: response id %s, want the moved row %s", tc.symbol, s.ID, movedID)
+		}
+		list := strings.ToUpper(destList)
+		want := []string{
+			strings.ToUpper(destID) + "|1|10|" + tc.dest + "|" + list,
+			strings.ToUpper(movedID) + "|3|50|" + tc.sent + "|" + list,
+		}
+		if got := e.storedRows(t, user, tc.symbol); !slices.Equal(got, want) {
+			t.Errorf("%s: stored %v, want %v", tc.symbol, got, want)
+		}
+	}
+
+	// A rename within the list follows the same rule.
+	dest := stockBody("EEE", 1, 10, "2025-01-02")
+	dest["currency"] = "DKK"
+	d := e.createStock(t, token, dest)
+	other := stockBody("FFF", 3, 50, "2025-01-03")
+	other["currency"] = "SEK"
+	m := e.createStock(t, token, other)
+	rename := stockBody("EEE", 3, 50, "2025-01-03")
+	rename["currency"] = "SEK"
+	if r := e.app.Do("PUT", "/v1/stocks/id/"+m.ID, token, rename); r.Status != 200 {
+		t.Fatalf("rename: %d %s", r.Status, r.Body)
+	}
+	list := strings.ToUpper(*d.PortfolioListID)
+	want := []string{strings.ToUpper(d.ID) + "|1|10|DKK|" + list, strings.ToUpper(m.ID) + "|3|50|SEK|" + list}
+	if got := e.storedRows(t, user, "EEE"); !slices.Equal(got, want) {
+		t.Errorf("rename: stored %v, want %v", got, want)
 	}
 }
 

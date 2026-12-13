@@ -60,8 +60,8 @@ existing responses return. Everything else keeps its value:
   counted the pence amount as pounds, and `GBX` found no legacy rate and fell back 1:1. Every other
   code is unchanged, including the legacy fallback for a code with no rate: it counts 1:1 and
   logs a warning on each request (the failure is not cached, so each request makes the failing
-  call again). A hand-logged trade with no currency stores its manual account's currency, now
-  the portfolio's base, and feeds `realizedPnl` the same way.
+  call again). A logged trade with no currency is labelled as described under "Logged
+  trades" below, and feeds `realizedPnl` the same way.
 - Currency merges never average two different stored currencies (owner decision G3; rule
   `portfolio.MergeCurrency`, `f3ebbc9`; row choice `portfolio.FirstFit`). Two rows fit when
   their stored codes are equal or either has none; the merged row keeps the code that is set
@@ -80,9 +80,11 @@ existing responses return. Everything else keeps its value:
     the sent code, else the holding's own. With `null`, the row is chosen by the holding's own
     code, and the merged row's code clears when the two agree. When no row fits and `currency`
     is omitted or `null`, two different stored codes are a 400 "Invalid currency code." and
-    nothing is written. A `currency` code that is sent still wins and
-    relabels the merged row (`b4c8bbb`; tests `TestUpdateMergePicksTheMatchingCurrencyRow`,
-    `TestUpdateMergeSentCurrencyWins`).
+    nothing is written. A `currency` code that is sent is the moved holding's: when no row fits
+    it, the holding moves as its own row and keeps its id (owner decision, 2026-12-13). Before,
+    it relabelled the target's row and averaged both (tests
+    `TestUpdateMergePicksTheMatchingCurrencyRow`, `TestUpdateMergeSentCurrencyMerges`,
+    `TestUpdateSentCurrencyKeepsRowsApart`).
   - An in-place edit (same list, same symbol) of one row of a two-currency pair edits that row
     only. When no other same-symbol row of the list fits the currency the edit carries, the
     row is edited in place under the usual `currency` rules, and the response carries its own
@@ -102,6 +104,24 @@ existing responses return. Everything else keeps its value:
     newer) and a `DKK` row, a sent `SEK` merges into the row with none, which takes the lot and
     gains `SEK`, and the `DKK` row stays (tests `TestCreateKeepsATwoCurrencyPairApart`,
     `TestPairCurrencyEdgeCases`).
+- Logged trades (the assistant's trade card; they change holdings and transactions, never cash)
+  follow the holding's currency (owner decision, 2026-12-13; `trade_currency_test.go`):
+  - A buy stores the currency it states on the holding it opens, or on a row with none. A
+    currency-less buy stores none: an instrument's own code may only be the search provider's
+    default, so it is never used.
+  - A trade goes to the oldest row of the symbol in its own currency (`GBX` and `GBp` are one),
+    else to the oldest row with none; one that states none goes to the oldest row. When the symbol is held
+    only in other currencies, the trade is refused, bought or sold, with the blocking issue
+    `currency_conflict`. Before, it was averaged into the oldest row or sold from it.
+  - A trade that states a currency and lands on a row with none, whose cached quote is in another
+    currency, gets the warning `currency_unset` and still saves (owner decision, 2026-12-13). A
+    buy then sets the row to the trade's currency.
+  - The transaction of a trade that states no currency takes the holding's code, else its cached
+    quote's, else the portfolio's base (the sale rule). Before, it took the account's base.
+    Transactions already stored are not changed.
+  - The code must be one a holding may store. The card proposes pence as `GBX`; before, `GBp`
+    was read as `GBP`. A `GBp` typed by hand still arrives as `GBP`, because the iOS and web
+    cards uppercase the code.
 - Manual accounts take their portfolio's base currency (owner decision (a): manual ledger cash
   is in the portfolio's base currency, whatever the stored `USD` label said). Migration
   `00013` relabels existing accounts. A new manual account is opened in the portfolio's base
@@ -110,7 +130,7 @@ existing responses return. Everything else keeps its value:
   - `TradesPreview` mismatch warnings and the trade card's base currency (`baseCurrency` stays
     `""` before the first manual account exists);
   - the tax account option;
-  - the default currency of a logged trade's transaction;
+  - the last fallback for the currency of a logged trade's transaction (see "Logged trades");
   - scenario snapshot cash, which no longer gets a false `USD` to base conversion;
   - `GET /v1/portfolios/{id}/accounts`, which returns the manual account's new `baseCurrency`
     and `updatedAt` after `00013` or adoption.
@@ -504,14 +524,12 @@ merges) are done: see "At the flip" and the flag-off list above.
 2. Portfolio compare (`GET /v1/portfolios/compare`) returns raw holdings and raw cash,
    unconverted, with the flag on or off. With the flag on it shows mixed-currency cash as one
    number.
-3. Logged trades (an import, or the assistant's trade logging) never store a currency on the
-   holding they create, whatever the trade carries: the holding is valued in its quote
-   currency, while the cash moves in the trade's currency (blank: the portfolio's base). A buy
-   into an existing same-symbol row averages into it without a currency check, and the trade
-   code is upper-cased, so `GBp` is read as `GBP`. Owner decision pending: store the trade's
-   (or the instrument's) currency on the holding and refuse a buy into a row of another
-   currency, or reject a trade whose currency differs from the instrument's (an unknown CSV
-   symbol gets a hard-coded `USD` instrument, `internal/features/stocks/transactions.go:102`).
+3. Resolved: logged trades (the assistant's trade card) stored no currency on the holding,
+   averaged a buy into a row of any currency, and labelled the transaction of a trade that
+   states none with the account's base, so its realized P&L counted 1:1. See "Logged trades"
+   in the flag-off list above. CSV import does not go through this path: it stores no currency
+   on the holding, which is then valued in its quote's, and it averages only the rows of its
+   own file.
 4. Owner decisions R-a and R-c (below), with the counts from checks (8) and (9) recorded
    (decision G2 is the owner's sign-off on both at the flip).
 5. A blank cash-position currency. A manual cash position may be saved with a blank currency,
@@ -529,15 +547,14 @@ currency, not the account's real base), the scenario capture 1:1 fallback (it ca
 spending in the expense domain's own currency), and two same-symbol rows of different
 currencies in one list (first item below):
 
-- Two same-symbol rows of different currencies in one list, which a portfolio deletion can now
-  leave (G3), are not separated everywhere. Valuation (`valueWith`) and the daily snapshot
+- Two same-symbol rows of different currencies in one list, which a portfolio deletion
+  (G3) or a move that sends a currency can leave, are not separated everywhere. Valuation (`valueWith`) and the daily snapshot
   group them by symbol under the currency of whichever row the unordered query returns first,
   so the label can change from one request to the next. With the flag on, a label that
-  differs from the quote currency makes the whole symbol a listing mismatch. Logged trades
-  (import, the assistant) find their row by symbol and take the oldest same-symbol row
-  (`StockInList` orders by creation): a buy averages into that row whatever its currency, and
-  a sale reduces it but books in the trade's currency (or the base). The sell route addresses
-  the row by id and books in that row's currency. Realized P&L is keyed by symbol.
+  differs from the quote currency makes the whole symbol a listing mismatch. A logged
+  trade that states a currency reaches the row of that currency if there is one; one that states none takes
+  the oldest row. The sell route addresses the row by id and books in that row's currency.
+  Realized P&L is keyed by symbol.
 - A holding with no stored currency and no cached quote, but with stored closes, is valued in
   the closes' currency (flag on), while its sale books in the portfolio's base currency (the
   fallback of the sale-currency rule above).

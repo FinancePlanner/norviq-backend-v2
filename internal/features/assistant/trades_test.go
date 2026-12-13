@@ -289,6 +289,20 @@ func TestProposalStoresPreviewAndSummary(t *testing.T) {
 	}
 }
 
+// The card's code comes back uppercased when the user confirms, so pence are
+// proposed as GBX: GBp would come back as pounds.
+func TestProposalKeepsPenceThroughTheClient(t *testing.T) {
+	h := newTradesHarness(t)
+	action := h.card(`{"trades":[{"symbol":"AAPL","side":"buy","quantity":1,"price":950,"trade_date":"2024-03-10","currency":"GBp"}]}`)
+	var got clientTrades
+	if err := json.Unmarshal([]byte(action.Arguments), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Trades) != 1 || got.Trades[0].Currency == nil || *got.Trades[0].Currency != "GBX" {
+		t.Fatalf("arguments = %s", action.Arguments)
+	}
+}
+
 func TestProposalWithNoAccountReportsTheCurrencyItWouldOpen(t *testing.T) {
 	h := newTradesHarness(t)
 	action := h.card(modelArgs(modelRow("AAPL", "buy", 1, 100)))

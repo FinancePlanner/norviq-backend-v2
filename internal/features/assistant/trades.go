@@ -84,7 +84,12 @@ func proposedCurrency(a actionArgs) (*string, bool) {
 	if !ok {
 		return nil, false
 	}
-	code := strings.ToUpper(portfolios.TrimSwift(raw))
+	code := stocks.NormalizeTradeCurrency(raw)
+	// The clients uppercase the code when the user confirms, which would turn
+	// GBp into pounds. GBX is the same unit and survives it.
+	if code == "GBp" {
+		code = "GBX"
+	}
 	if code == "" {
 		return nil, true
 	}

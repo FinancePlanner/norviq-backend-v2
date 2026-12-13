@@ -484,7 +484,7 @@ type InsertManualStockParams struct {
 	Now             time.Time
 }
 
-// A manually entered holding: like InsertStock, plus the user-declared currency.
+// A holding the user entered or logged, with the currency they declared (NULL: none).
 func (q *Queries) InsertManualStock(ctx context.Context, arg InsertManualStockParams) (Stock, error) {
 	row := q.db.QueryRow(ctx, insertManualStock,
 		arg.ID,
@@ -499,66 +499,6 @@ func (q *Queries) InsertManualStock(ctx context.Context, arg InsertManualStockPa
 		arg.SourceProvider,
 		arg.SourceAccountID,
 		arg.Currency,
-		arg.Now,
-	)
-	var i Stock
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Symbol,
-		&i.Shares,
-		&i.BuyPrice,
-		&i.BuyDate,
-		&i.Notes,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Category,
-		&i.SourceProvider,
-		&i.SourceAccountID,
-		&i.PortfolioListID,
-		&i.Currency,
-	)
-	return i, err
-}
-
-const insertStock = `-- name: InsertStock :one
-INSERT INTO stocks (
-    id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, notes,
-    category, source_provider, source_account_id, created_at, updated_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12
-)
-RETURNING id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency
-`
-
-type InsertStockParams struct {
-	ID              uuid.UUID
-	UserID          uuid.UUID
-	PortfolioListID uuid.UUID
-	Symbol          string
-	Shares          float64
-	BuyPrice        float64
-	BuyDate         time.Time
-	Notes           *string
-	Category        AssetCategory
-	SourceProvider  *string
-	SourceAccountID *uuid.UUID
-	Now             time.Time
-}
-
-func (q *Queries) InsertStock(ctx context.Context, arg InsertStockParams) (Stock, error) {
-	row := q.db.QueryRow(ctx, insertStock,
-		arg.ID,
-		arg.UserID,
-		arg.PortfolioListID,
-		arg.Symbol,
-		arg.Shares,
-		arg.BuyPrice,
-		arg.BuyDate,
-		arg.Notes,
-		arg.Category,
-		arg.SourceProvider,
-		arg.SourceAccountID,
 		arg.Now,
 	)
 	var i Stock
@@ -1068,6 +1008,7 @@ func (q *Queries) StockSymbolsByRecency(ctx context.Context, userID uuid.UUID) (
 
 const stocksInList = `-- name: StocksInList :many
 SELECT id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2 AND symbol = $3
+ORDER BY created_at, id
 `
 
 type StocksInListParams struct {
@@ -1076,6 +1017,7 @@ type StocksInListParams struct {
 	Symbol          string
 }
 
+// Every row of the symbol, oldest first: it can have one per currency.
 func (q *Queries) StocksInList(ctx context.Context, arg StocksInListParams) ([]Stock, error) {
 	rows, err := q.db.Query(ctx, stocksInList, arg.UserID, arg.PortfolioListID, arg.Symbol)
 	if err != nil {
@@ -1194,8 +1136,7 @@ type UpdateManualStockParams struct {
 	Currency        *string
 }
 
-// Like UpdateStock, plus the user-declared currency (the caller passes the
-// final value, NULL clears it).
+// The caller passes the final currency; NULL clears it.
 func (q *Queries) UpdateManualStock(ctx context.Context, arg UpdateManualStockParams) (Stock, error) {
 	row := q.db.QueryRow(ctx, updateManualStock,
 		arg.ID,
@@ -1208,58 +1149,6 @@ func (q *Queries) UpdateManualStock(ctx context.Context, arg UpdateManualStockPa
 		arg.PortfolioListID,
 		arg.UpdatedAt,
 		arg.Currency,
-	)
-	var i Stock
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Symbol,
-		&i.Shares,
-		&i.BuyPrice,
-		&i.BuyDate,
-		&i.Notes,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Category,
-		&i.SourceProvider,
-		&i.SourceAccountID,
-		&i.PortfolioListID,
-		&i.Currency,
-	)
-	return i, err
-}
-
-const updateStock = `-- name: UpdateStock :one
-UPDATE stocks SET
-    symbol = $2, shares = $3, buy_price = $4, buy_date = $5, notes = $6,
-    category = $7, portfolio_list_id = $8, updated_at = $9
-WHERE id = $1
-RETURNING id, user_id, symbol, shares, buy_price, buy_date, notes, created_at, updated_at, category, source_provider, source_account_id, portfolio_list_id, currency
-`
-
-type UpdateStockParams struct {
-	ID              uuid.UUID
-	Symbol          string
-	Shares          float64
-	BuyPrice        float64
-	BuyDate         time.Time
-	Notes           *string
-	Category        AssetCategory
-	PortfolioListID uuid.UUID
-	UpdatedAt       *time.Time
-}
-
-func (q *Queries) UpdateStock(ctx context.Context, arg UpdateStockParams) (Stock, error) {
-	row := q.db.QueryRow(ctx, updateStock,
-		arg.ID,
-		arg.Symbol,
-		arg.Shares,
-		arg.BuyPrice,
-		arg.BuyDate,
-		arg.Notes,
-		arg.Category,
-		arg.PortfolioListID,
-		arg.UpdatedAt,
 	)
 	var i Stock
 	err := row.Scan(

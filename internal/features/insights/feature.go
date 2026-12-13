@@ -47,6 +47,7 @@ type Settings struct {
 	DeepAPIMaxCostUSD  string
 	DeepAPISocial      bool
 	StocktwitsDirect   bool // STOCKTWITS_DIRECT_INGEST_ENABLED
+	SentimentXIngest   bool // SENTIMENT_X_INGEST_ENABLED
 	RedditClientID     *string
 	RedditClientSecret *string
 	RedditUserAgent    string
@@ -142,6 +143,12 @@ func LoadSettings() Settings {
 	if v, ok := os.LookupEnv("STOCKTWITS_DIRECT_INGEST_ENABLED"); ok {
 		if b, err := strconv.ParseBool(v); err == nil {
 			s.StocktwitsDirect = b
+		}
+	}
+	// The daily aggregation asks for x only when the value parses true.
+	if v, ok := os.LookupEnv("SENTIMENT_X_INGEST_ENABLED"); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			s.SentimentXIngest = b
 		}
 	}
 	if v, ok := os.LookupEnv("FINNHUB_API_KEY"); ok {
@@ -298,7 +305,8 @@ func buildBundle(d *server.Deps, o Options) (*bundle, error) {
 				userTierLimit: s.UserTierLimit, trendingTierLimit: s.TrendingTierLimit, now: now,
 			},
 			themes: themes, windowDays: s.SentimentWindowDays, batchSize: s.BatchSize,
-			postsPerSymbol: s.PostsPerSymbol, maxThemeSymbols: s.MaxThemeSymbols, logger: d.Logger, now: now,
+			postsPerSymbol: s.PostsPerSymbol, maxThemeSymbols: s.MaxThemeSymbols, xIngest: s.SentimentXIngest,
+			logger: d.Logger, now: now,
 		},
 		seeder: &IndexSeeder{
 			q: q, fmpAPIKey: s.FMPAPIKey, fmpBaseURL: fmpBase, overrideSymbol: s.SP500Symbols,

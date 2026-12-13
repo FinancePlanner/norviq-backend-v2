@@ -30,8 +30,26 @@ type Aggregator struct {
 	batchSize       int
 	postsPerSymbol  int
 	maxThemeSymbols int
-	logger          *slog.Logger
-	now             func() time.Time
+	// xIngest is SENTIMENT_X_INGEST_ENABLED: off, the run never asks for x,
+	// so neither Hermes nor DeepAPI is called.
+	xIngest bool
+	logger  *slog.Logger
+	now     func() time.Time
+}
+
+// sourcesFor is what the run asks the providers for in tier.
+func (a *Aggregator) sourcesFor(tier string) []string {
+	sources := tierSources(tier)
+	if a.xIngest {
+		return sources
+	}
+	out := make([]string, 0, len(sources))
+	for _, s := range sources {
+		if s != SourceX {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // RunDailyAggregation is runDailyAggregation(on:).
@@ -75,7 +93,7 @@ func (a *Aggregator) RunDailyAggregation(ctx context.Context) (SentimentSyncSumm
 			chunks = [][]string{symbols}
 		}
 		for _, chunk := range chunks {
-			batches, err := fetchSymbolPosts(ctx, provider, a.logger, chunk, tierSources(tier), a.windowDays, a.postsPerSymbol, a.now)
+			batches, err := fetchSymbolPosts(ctx, provider, a.logger, chunk, a.sourcesFor(tier), a.windowDays, a.postsPerSymbol, a.now)
 			if err != nil {
 				summary.SymbolsFailed += len(chunk)
 				a.logger.Warn(fmt.Sprintf("sentiment.aggregate batch failed tier=%s count=%d error=%s", tier, len(chunk), describe(err)))

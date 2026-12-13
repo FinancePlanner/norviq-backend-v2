@@ -554,10 +554,6 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 	called, skipped := 0, 0
 	for i, p := range f.Providers {
 		name := p.Label()
-		if f.Cooldowns.IsCoolingDown(name) {
-			skipped++
-			continue
-		}
 		want := []string{}
 		for _, src := range intersect(sources, sentimentSources(p)) {
 			for _, sym := range symbols {
@@ -577,6 +573,12 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 			}
 		}
 		if len(want) == 0 || len(ask) == 0 {
+			continue
+		}
+		// Checked only now: a cooling provider that serves nothing asked for
+		// is not why there was no answer.
+		if f.Cooldowns.IsCoolingDown(name) {
+			skipped++
 			continue
 		}
 		batches, err := fetchSymbolPosts(ctx, p, logger, ask, want, days, limit, now)

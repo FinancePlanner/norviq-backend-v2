@@ -323,6 +323,7 @@ func TestAggregationIngestsOnlyUserTier(t *testing.T) {
 	chat := &stubChat{reply: `{"summary":"Momentum chatter.","themes":[{"label":"Breakout","stance":"Bullish","evidenceCount":9}],"contrarianFlag":false}`}
 	s := testSettings()
 	s.SP500Symbols = []string{"MSFT"}
+	s.SentimentXIngest = true // the provider serves only x
 	app := testutil.NewApp(t, []server.Feature{Feature{Options: &Options{Settings: s, Provider: prov, Quotes: stubQuotes{}, Chat: chat}}})
 	holder := app.CreateUser("agg-holder@example.com")
 	holdStock(t, app, holder, "AAPL", 10, 150)

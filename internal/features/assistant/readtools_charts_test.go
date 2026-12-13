@@ -267,6 +267,50 @@ func TestBuildChartHeadlineOnlySingleSymbol(t *testing.T) {
 	}
 }
 
+// With several companies asked for, a panel that shows one of them names it,
+// even when the others were dropped. With one company the caption stays short.
+func TestBuildChartHeadlineNamesCompany(t *testing.T) {
+	panel := func(metric string, symbols ...string) string {
+		quoted, _ := json.Marshal(symbols)
+		return `{"title":"P","kind":"line","metric":"` + metric + `","symbols":` + string(quoted) + `}`
+	}
+	for _, c := range []struct {
+		name   string
+		panels []string
+		want   []string // the headline caption per panel, "" for none
+	}{
+		{"one company", []string{panel("grossProfitMargin", "AAPL")}, []string{"Gross Profit Margin · FY2024"}},
+		{"one company in two panels", []string{panel("revenue", "AAPL"), panel("netIncome", "aapl", "AAPL")}, []string{"Revenue · FY2024", "Net Income · FY2024"}},
+		{"two companies in one panel", []string{panel("revenue", "AAPL", "MSFT")}, []string{""}},
+		{"one company per panel", []string{panel("revenue", "AAPL"), panel("revenue", "MSFT")}, []string{"AAPL · Revenue · FY2024", "MSFT · Revenue · FY2024"}},
+		{"company unavailable", []string{panel("revenue", "AAPL", "BAD")}, []string{"AAPL · Revenue · FY2024"}},
+		{"company without values", []string{panel("revenue", "AAPL", "JPM")}, []string{"AAPL · Revenue · FY2024"}},
+		{"panel of the other company dropped", []string{panel("revenue", "AAPL"), panel("revenue", "BAD")}, []string{"AAPL · Revenue · FY2024"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newChartStub()
+			s.missing = map[string]string{"BAD": "unavailable"}
+			s.values["revenue"]["JPM"] = []*float64{nil, nil, nil}
+			slot := &chartSlot{}
+			runChart(t, chartTools(s), slot, `{"title":"T","period":"annual","years":3,"panels":[`+strings.Join(c.panels, ",")+`]}`)
+			if slot.chart == nil {
+				t.Fatal("no chart")
+			}
+			var got []string
+			for _, p := range slot.chart.Panels {
+				caption := ""
+				if p.Headline != nil {
+					caption = p.Headline.Caption
+				}
+				got = append(got, caption)
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("captions = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestBuildChartDropsAllNilSeries(t *testing.T) {
 	s := newChartStub()
 	s.values["sellingAndMarketingExpenses"] = map[string][]*float64{

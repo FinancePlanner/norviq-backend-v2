@@ -117,6 +117,9 @@ type chartSpec struct {
 	period   string
 	years    int
 	panels   []chartPanelSpec
+	// manySymbols is whether the panels together ask for more than one
+	// company, whatever is left of them later.
+	manySymbols bool
 }
 
 type chartPanelSpec struct {
@@ -186,6 +189,7 @@ func parseChartArgs(args actionArgs) (chartSpec, string) {
 	if len(distinct) > chartMaxSymbols {
 		return spec, fmt.Sprintf("a chart can show at most %d distinct symbols across all panels; this one asks for %d", chartMaxSymbols, len(distinct))
 	}
+	spec.manySymbols = len(distinct) > 1
 	return spec, ""
 }
 
@@ -350,7 +354,7 @@ func (r *readTools) buildChart(ctx context.Context, args actionArgs, userID uuid
 				return chartUnavailablePayload, nil
 			}
 		}
-		ap := assemblePanel(ps, resp)
+		ap := assemblePanel(ps, resp, spec.manySymbols)
 		for _, s := range ap.noData {
 			missing = append(missing, chartNote{Symbol: s.Symbol, Reason: "no_data", Metric: s.Label})
 		}

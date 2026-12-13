@@ -18,8 +18,10 @@ const (
 
 	symbolSentimentBasis    = "news sentiment"
 	trendingSentimentBasis  = "Norviq tracked-symbol news sentiment"
-	sentimentUntrackedNote  = "Norviq does not track sentiment for this symbol yet."
+	sentimentUntrackedNote  = "Norviq has no recent sentiment reading for this symbol. Symbols that users hold or watch are picked up by the next daily run."
 	sentimentNoCoverageNote = "No recent coverage for this symbol."
+	sentimentHistoryNote    = "Daily history is part of Norviq Pro."
+	trendingEmptyNote       = "No sentiment readings are available right now."
 	sentimentBadSymbol      = "symbol must be a ticker: a letter, then up to 9 letters, digits, dots or dashes, for example AAPL or BRK.B"
 
 	// SentimentHistoryLimit is the most daily readings a Pro result carries.
@@ -49,7 +51,7 @@ type SentimentReading struct {
 // SymbolSentimentResult is get_symbol_sentiment's data.
 type SymbolSentimentResult struct {
 	Symbol  string             `json:"symbol"`
-	Tracked bool               `json:"tracked"` // false when the symbol has no daily row
+	Tracked bool               `json:"tracked"` // false when the symbol has no recent daily row
 	Latest  *SentimentReading  `json:"latest,omitempty"`
 	History []SentimentReading `json:"history,omitempty"` // Pro only, newest first, ≤30
 }
@@ -79,9 +81,8 @@ func sentimentToolDefinitions() []ai.Tool {
 	return []ai.Tool{
 		readTool(symbolSentimentToolName,
 			"Norviq's stored news sentiment for one stock: the latest daily reading (score, label, confidence, post count, "+
-				"one-day change) and the sources it counts. Some users also get recent daily history. Attribute it exactly as "+
-				"the result's basis and sources say. Never quote post text. If the result says the symbol is not tracked, say "+
-				"so; there is no other source.",
+				"one-day change) and the sources it counts. Attribute it exactly as the result's basis and sources say. Never "+
+				"quote post text. If the result has no reading, say so; there is no other source.",
 			map[string]ai.Parameter{"symbol": param("string", "Ticker, for example AAPL.")},
 			"symbol"),
 		readTool(trendingSentimentToolName,
@@ -189,11 +190,15 @@ type symbolSentimentToolResult struct {
 	SymbolSentimentResult
 	Basis string `json:"basis"`
 	Note  string `json:"note,omitempty"`
+	// HistoryNote says why a reading comes without history. A turn whose plan
+	// lookup failed gets it too, since pro is false then.
+	HistoryNote string `json:"historyNote,omitempty"`
 }
 
 type trendingSentimentToolResult struct {
 	TrendingSentimentResult
 	Basis string `json:"basis"`
+	Note  string `json:"note,omitempty"`
 }
 
 // executeSentiment runs a sentiment tool. Callers have already checked that
@@ -208,7 +213,11 @@ func (r *readTools) executeSentiment(ctx context.Context, name string, args acti
 		if err != nil {
 			return "", err
 		}
-		return untrustedPayload(trendingSentimentToolResult{TrendingSentimentResult: res, Basis: trendingSentimentBasis})
+		out := trendingSentimentToolResult{TrendingSentimentResult: res, Basis: trendingSentimentBasis}
+		if len(res.MostDiscussed)+len(res.Bullish)+len(res.Bearish)+len(res.BiggestSwings) == 0 {
+			out.Note = trendingEmptyNote
+		}
+		return untrustedPayload(out)
 	}
 	if r.src.SymbolSentiment == nil {
 		return "", errSourceUnwired
@@ -231,6 +240,9 @@ func (r *readTools) executeSentiment(ctx context.Context, name string, args acti
 		out.Latest, out.History, out.Note = nil, nil, sentimentUntrackedNote
 	case res.Latest == nil || res.Latest.PostCount == 0:
 		out.Note = sentimentNoCoverageNote
+	}
+	if !pro && out.Latest != nil {
+		out.HistoryNote = sentimentHistoryNote
 	}
 	return untrustedPayload(out)
 }

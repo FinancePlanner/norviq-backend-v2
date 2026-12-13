@@ -383,6 +383,18 @@ func httpClient(c *http.Client) *http.Client {
 	return c
 }
 
+// sleepCtx waits d, or returns ctx's error when it ends first.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 func itoa(n int) string { return fmt.Sprintf("%d", n) }
 
 // creditsExhaustedError is InsightsProviderError.creditsExhausted: a 502
@@ -532,6 +544,7 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 	const label = "symbol-posts"
 	served := map[string]map[string]bool{}
 	merged := map[string][]ingestedPost{}
+	newsFailed := map[string]bool{}
 	for _, sym := range symbols {
 		served[sym] = map[string]bool{}
 	}
@@ -541,10 +554,6 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 	called, skipped := 0, 0
 	for i, p := range f.Providers {
 		name := p.Label()
-		if f.Cooldowns.IsCoolingDown(name) {
-			skipped++
-			continue
-		}
 		want := []string{}
 		for _, src := range intersect(sources, sentimentSources(p)) {
 			for _, sym := range symbols {
@@ -564,6 +573,12 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 			}
 		}
 		if len(want) == 0 || len(ask) == 0 {
+			continue
+		}
+		// Checked only now: a cooling provider that serves nothing asked for
+		// is not why there was no answer.
+		if f.Cooldowns.IsCoolingDown(name) {
+			skipped++
 			continue
 		}
 		batches, err := fetchSymbolPosts(ctx, p, logger, ask, want, days, limit, now)
@@ -591,6 +606,9 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 		for _, b := range batches {
 			if _, known := served[b.Symbol]; !known {
 				continue
+			}
+			if b.NewsFailed {
+				newsFailed[b.Symbol] = true
 			}
 			for j := range b.Posts {
 				post := b.Posts[j]
@@ -642,7 +660,7 @@ func (f FallbackProvider) symbolPosts(ctx context.Context, logger *slog.Logger, 
 		if posts == nil {
 			posts = []ingestedPost{}
 		}
-		out = append(out, symbolPostBatch{Symbol: sym, Posts: posts})
+		out = append(out, symbolPostBatch{Symbol: sym, Posts: posts, NewsFailed: newsFailed[sym] && lacks(sym, SourceNews)})
 	}
 	return out, nil
 }

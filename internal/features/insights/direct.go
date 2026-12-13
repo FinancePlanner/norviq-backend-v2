@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"norviq-api/internal/apijson"
@@ -146,15 +148,22 @@ func (d DirectProvider) fetchSymbolPosts(ctx context.Context, symbols, sources [
 	}
 
 	newsBySymbol := map[string][]newsItem{}
+	newsFailed := map[string]bool{}
 	if has(SourceNews) && d.News != nil {
-		items, err := d.News.Fetch(ctx, symbols)
-		if err != nil {
-			d.Logger.Warn("direct.symbol-posts news failed error=" + describe(err))
-		} else {
-			for _, it := range items {
-				k := strings.ToUpper(it.Symbol)
-				newsBySymbol[k] = append(newsBySymbol[k], it)
+		news, err := d.News.Fetch(ctx, symbols)
+		for _, it := range news.Items {
+			k := strings.ToUpper(it.Symbol)
+			newsBySymbol[k] = append(newsBySymbol[k], it)
+		}
+		for _, s := range news.Failed {
+			newsFailed[s] = true
+		}
+		if news.FirstErr != nil {
+			line := fmt.Sprintf("direct.symbol-posts news failed error=%s failed=%d of=%d", describe(news.FirstErr), len(news.Failed), len(symbols))
+			if err != nil {
+				line += " stopped=" + describe(err)
 			}
+			d.Logger.Warn(line)
 		}
 	}
 
@@ -202,7 +211,7 @@ func (d DirectProvider) fetchSymbolPosts(ctx context.Context, symbols, sources [
 				})
 			}
 		}
-		batches = append(batches, symbolPostBatch{Symbol: symbol, Posts: posts})
+		batches = append(batches, symbolPostBatch{Symbol: symbol, Posts: posts, NewsFailed: newsFailed[strings.ToUpper(symbol)]})
 	}
 	return batches
 }
@@ -484,7 +493,25 @@ type FinnhubNews struct {
 	APIKey  string
 	HTTP    *http.Client
 	Now     func() time.Time
+	// MinInterval is the least time between the starts of two requests, for
+	// every caller of this client together; zero means no pacing.
+	MinInterval time.Duration
+	// RetryWait is the wait after a 429 without a usable Retry-After.
+	RetryWait time.Duration
+
+	mu        sync.Mutex
+	lastStart time.Time // guarded by mu; the wall clock, never Now
 }
+
+const (
+	finnhubNewsPath = "/company-news"
+	// finnhubMinInterval is 50 requests a minute. The plan allows 60, and the
+	// news feature shares the key.
+	finnhubMinInterval = 1200 * time.Millisecond
+	finnhubRetryAfter  = 30 * time.Second
+	// finnhubMaxRetryWait caps the wait after a 429, whatever Finnhub asks for.
+	finnhubMaxRetryWait = 60 * time.Second
+)
 
 type finnhubArticle struct {
 	Datetime *float64 `json:"datetime"`
@@ -494,9 +521,58 @@ type finnhubArticle struct {
 	URL      *string  `json:"url"`
 }
 
+// newsFetch is what one Fetch got.
+type newsFetch struct {
+	Items []newsItem
+	// Failed are the symbols whose news could not be read, uppercased and
+	// sorted; FirstErr is why the first of them failed.
+	Failed   []string
+	FirstErr error
+}
+
+func (n *newsFetch) fail(err error, symbols ...string) {
+	if n.FirstErr == nil {
+		n.FirstErr = err
+	}
+	n.Failed = append(n.Failed, symbols...)
+}
+
+// finnhubStatusError is an answer other than 200. It leaves out the body,
+// which is Finnhub's to fill.
+type finnhubStatusError struct {
+	status     int
+	retryAfter string // the Retry-After header
+}
+
+func (e *finnhubStatusError) Error() string {
+	if e.status == http.StatusUnauthorized {
+		return "Finnhub rejected the request. Check FINNHUB_API_KEY."
+	}
+	return fmt.Sprintf("Finnhub request failed for %s with status %d.", finnhubNewsPath, e.status)
+}
+
+// finnhubRetryWait is how long to wait after a 429: Retry-After when it is a
+// positive number of seconds, else fallback, and at most finnhubMaxRetryWait.
+func finnhubRetryWait(retryAfter string, fallback time.Duration) time.Duration {
+	maxSeconds := int(finnhubMaxRetryWait / time.Second)
+	if n, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && n > 0 {
+		return time.Duration(min(n, maxSeconds)) * time.Second
+	}
+	return min(fallback, finnhubMaxRetryWait)
+}
+
 // Fetch is FinnhubNewsProvider.fetch(symbols:): /company-news for each
 // distinct symbol over the last 7 UTC days, at most 25 articles each.
-func (f *FinnhubNews) Fetch(ctx context.Context, symbols []string) ([]newsItem, error) {
+//
+// A symbol that fails is reported in the result and the others go on; Finnhub
+// answers 403 for a symbol outside the plan. A 429 is waited out and retried
+// once, and a second one ends the fetch, as the limit is the key's. A fetch
+// for one symbol never waits on a 429, because a user may be waiting for it.
+//
+// The error is for what ends the fetch early: a missing or rejected key, or
+// the end of ctx. The result then still holds what was fetched, and the
+// symbols not reached count as failed.
+func (f *FinnhubNews) Fetch(ctx context.Context, symbols []string) (newsFetch, error) {
 	set := map[string]struct{}{}
 	for _, s := range symbols {
 		if s = strings.ToUpper(strings.TrimSpace(s)); s != "" {
@@ -508,69 +584,117 @@ func (f *FinnhubNews) Fetch(ctx context.Context, symbols []string) ([]newsItem, 
 		normalized = append(normalized, s)
 	}
 	sort.Strings(normalized)
+	out := newsFetch{Items: []newsItem{}}
 	if len(normalized) == 0 {
-		return []newsItem{}, nil
+		return out, nil
 	}
+	if strings.TrimSpace(f.APIKey) == "" {
+		err := httpx.Abort(http.StatusServiceUnavailable, "FINNHUB_API_KEY is not configured.")
+		out.fail(err, normalized...)
+		return out, err
+	}
+
+	for i, symbol := range normalized {
+		items, err := f.fetchSymbol(ctx, symbol)
+		var refused *finnhubStatusError
+		if len(normalized) > 1 && errors.As(err, &refused) && refused.status == http.StatusTooManyRequests {
+			if err = sleepCtx(ctx, finnhubRetryWait(refused.retryAfter, f.RetryWait)); err == nil {
+				items, err = f.fetchSymbol(ctx, symbol)
+			}
+			if errors.As(err, &refused) && refused.status == http.StatusTooManyRequests {
+				out.fail(err, normalized[i:]...)
+				return out, nil
+			}
+		}
+		if err == nil {
+			out.Items = append(out.Items, items...)
+			continue
+		}
+		// Ask ctx, not err: a client timeout also wraps DeadlineExceeded, and
+		// that is only this symbol's failure.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			out.fail(ctxErr, normalized[i:]...)
+			return out, ctxErr
+		}
+		if errors.As(err, &refused) && refused.status == http.StatusUnauthorized {
+			out.fail(err, normalized[i:]...)
+			return out, err
+		}
+		out.fail(err, symbol)
+	}
+	return out, nil
+}
+
+// pace waits until a request may start, MinInterval after the one before it.
+// The lock is not held during the wait, and a caller that gives up takes no
+// slot.
+func (f *FinnhubNews) pace(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		wait := f.MinInterval - time.Since(f.lastStart)
+		if wait <= 0 {
+			f.lastStart = time.Now()
+		}
+		f.mu.Unlock()
+		if wait <= 0 {
+			return nil
+		}
+		if err := sleepCtx(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+// fetchSymbol is one paced /company-news request.
+func (f *FinnhubNews) fetchSymbol(ctx context.Context, symbol string) ([]newsItem, error) {
 	now := time.Now
 	if f.Now != nil {
 		now = f.Now
 	}
 	today := now().UTC()
 	from, to := today.AddDate(0, 0, -6).Format("2006-01-02"), today.Format("2006-01-02")
-
-	items := []newsItem{}
-	for _, symbol := range normalized {
-		if strings.TrimSpace(f.APIKey) == "" {
-			return nil, httpx.Abort(http.StatusServiceUnavailable, "FINNHUB_API_KEY is not configured.")
+	u := strings.TrimSuffix(f.BaseURL, "/") + finnhubNewsPath + "?" + encodeQueryItems([][2]string{{"symbol", symbol}, {"from", from}, {"to", to}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, httpx.Abort(http.StatusInternalServerError, "Invalid Finnhub base URL configuration.")
+	}
+	req.Header.Set("X-Finnhub-Token", f.APIKey)
+	req.Header.Set("Accept", "application/json")
+	if err := f.pace(ctx); err != nil {
+		return nil, err
+	}
+	resp, err := httpClient(f.HTTP).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &finnhubStatusError{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var payload []finnhubArticle
+	if err := apijson.Unmarshal(body, &payload); err != nil {
+		return nil, httpx.Abort(http.StatusBadGateway, "Failed to decode Finnhub response for "+finnhubNewsPath+".")
+	}
+	if len(payload) > 25 {
+		payload = payload[:25]
+	}
+	items := make([]newsItem, 0, len(payload))
+	for _, a := range payload {
+		it := newsItem{Symbol: symbol, Source: a.Source, URL: a.URL, Summary: a.Summary, PublishedAt: now()}
+		if a.Headline != nil {
+			it.Headline = *a.Headline
 		}
-		path := "/company-news"
-		u := strings.TrimSuffix(f.BaseURL, "/") + path + "?" + encodeQueryItems([][2]string{{"symbol", symbol}, {"from", from}, {"to", to}})
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return nil, httpx.Abort(http.StatusInternalServerError, "Invalid Finnhub base URL configuration.")
+		if a.Datetime != nil {
+			it.PublishedAt = time.Unix(0, int64(*a.Datetime*1e9))
 		}
-		req.Header.Set("X-Finnhub-Token", f.APIKey)
-		req.Header.Set("Accept", "application/json")
-		resp, err := httpClient(f.HTTP).Do(req)
-		if err != nil {
-			return nil, err
-		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		switch resp.StatusCode {
-		case http.StatusOK:
-		case http.StatusNotFound:
-			return nil, httpx.Abort(http.StatusNotFound, "Finnhub resource not found for "+path+".")
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return nil, httpx.Abort(http.StatusBadGateway, "Finnhub rejected the request. Check FINNHUB_API_KEY.")
-		default:
-			text := strings.TrimSpace(string(body))
-			reason := fmt.Sprintf("Finnhub request failed for %s with status %d.", path, resp.StatusCode)
-			if text != "" {
-				reason = fmt.Sprintf("Finnhub request failed for %s with status %d: %s", path, resp.StatusCode, text)
-			}
-			return nil, httpx.Abort(http.StatusBadGateway, reason)
-		}
-		var payload []finnhubArticle
-		if err := apijson.Unmarshal(body, &payload); err != nil {
-			return nil, httpx.Abort(http.StatusBadGateway, "Failed to decode Finnhub response for "+path+".")
-		}
-		for i, a := range payload {
-			if i >= 25 {
-				break
-			}
-			it := newsItem{Symbol: symbol, Source: a.Source, URL: a.URL, Summary: a.Summary, PublishedAt: now()}
-			if a.Headline != nil {
-				it.Headline = *a.Headline
-			}
-			if a.Datetime != nil {
-				it.PublishedAt = time.Unix(0, int64(*a.Datetime*1e9))
-			}
-			items = append(items, it)
-		}
+		items = append(items, it)
 	}
 	return items, nil
 }

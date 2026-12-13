@@ -236,6 +236,8 @@ type SentimentSyncSummary struct {
 	RowsUpserted      int    `json:"rowsUpserted"`
 	ThemesGenerated   int    `json:"themesGenerated"`
 	ThemesSkipped     int    `json:"themesSkipped"`
+	// NewsFailed is for the job's log line only, not part of the answer.
+	NewsFailed int `json:"-"`
 }
 
 // SeedIndexResponse is POST /v1/insights/sentiment/seed-index's answer.

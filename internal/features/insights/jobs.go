@@ -142,11 +142,16 @@ func SentimentAggregationOnce(ctx context.Context, d *server.Deps, a *Aggregator
 		if onDone != nil {
 			onDone(summary.AsOfDate)
 		}
-		line := fmt.Sprintf("sentiment_aggregation ok date=%s considered=%d ingested=%d failed=%d posts_fetched=%d posts_inserted=%d rows=%d themes=%d themes_skipped=%d",
+		line := fmt.Sprintf("sentiment_aggregation ok date=%s considered=%d ingested=%d failed=%d posts_fetched=%d posts_inserted=%d rows=%d themes=%d themes_skipped=%d news_failed=%d",
 			summary.AsOfDate, summary.SymbolsConsidered, summary.SymbolsIngested, summary.SymbolsFailed,
-			summary.PostsFetched, summary.PostsInserted, summary.RowsUpserted, summary.ThemesGenerated, summary.ThemesSkipped)
+			summary.PostsFetched, summary.PostsInserted, summary.RowsUpserted, summary.ThemesGenerated, summary.ThemesSkipped, summary.NewsFailed)
 		if summary.PostsFetched == 0 && summary.SymbolsConsidered > 0 {
 			d.Logger.Warn(line + " — no provider produced a single post; retail sentiment is not ingesting.")
+			return
+		}
+		// Those symbols' rows hold older posts only, so the run is degraded.
+		if summary.NewsFailed > 0 {
+			d.Logger.Warn(line)
 			return
 		}
 		d.Logger.Info(line)

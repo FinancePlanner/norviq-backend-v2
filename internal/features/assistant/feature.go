@@ -57,7 +57,7 @@ type handlers struct {
 
 	// chartTool is ASSISTANT_CHART_TOOL_ENABLED and sentimentTools is
 	// ASSISTANT_SENTIMENT_TOOLS_ENABLED; qChartsAllowlist is
-	// ASSISTANT_Q_CHARTS_ALLOWLIST. See qToolsAllowed.
+	// ASSISTANT_Q_CHARTS_ALLOWLIST. See qToolsAllowed and chartToolAllowed.
 	chartTool, sentimentTools bool
 	qChartsAllowlist          map[uuid.UUID]bool
 

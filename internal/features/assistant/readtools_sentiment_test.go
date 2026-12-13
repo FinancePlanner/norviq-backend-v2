@@ -13,8 +13,10 @@ import (
 	"norviq-api/internal/features/insights"
 	"norviq-api/internal/platform/ai"
 	"norviq-api/internal/server"
+	"norviq-api/internal/store/billingdb"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var sentimentOn = map[string]string{sentimentToolsEnv: "true"}
@@ -140,6 +142,147 @@ func TestSymbolSentimentHistoryOnlyForPro(t *testing.T) {
 	}
 }
 
+func TestSentimentToolDescriptionsAreHonest(t *testing.T) {
+	description := sentimentToolDefinitions()[0].Function.Description
+	if !strings.HasSuffix(description, "If the result has no reading, say so; there is no other source.") {
+		t.Fatalf("description = %q", description)
+	}
+	for _, bad := range []string{"not tracked", "Some users"} {
+		if strings.Contains(description, bad) {
+			t.Fatalf("description has %q: %q", bad, description)
+		}
+	}
+}
+
+// proHistory is a Batch and History answer for SOFI, history oldest first.
+func proHistory() SymbolSentimentResult {
+	reading := func(day string, posts int) insights.SymbolSentimentResponse {
+		return insights.SymbolSentimentResponse{
+			Symbol: "SOFI", AsOfDate: day, PostCount: posts, Score: f64(0.2), Label: "positive",
+			SourceCounts: insights.SourceCounts{News: posts},
+		}
+	}
+	history := []insights.SymbolSentimentResponse{reading("2026-12-10", 3), reading("2026-12-11", 4), reading("2026-12-12", 5)}
+	batch := insights.SymbolSentimentBatchResponse{Symbols: map[string]insights.SymbolSentimentResponse{"SOFI": history[2]}}
+	return ProjectSymbolSentiment("SOFI", batch, history)
+}
+
+func TestProTurnReadsHistoryNewestFirst(t *testing.T) {
+	sh := newSentimentHarness(t, sentimentOn)
+	sh.stub.symbol = proHistory()
+	user, conv := sh.proConversation("pro-history@example.com")
+	sh.chat(sh.Token(user), conv, callTool("1", symbolSentimentToolName, `{"symbol":"SOFI"}`), say("Positive for three days."))
+
+	if got := sh.stub.calls(); !reflect.DeepEqual(got, []symbolSentimentCall{{"SOFI", true}}) {
+		t.Fatalf("calls = %+v", got)
+	}
+	out := sh.toolResult()
+	data := decodeUntrusted(t, out)
+	history, _ := data["history"].([]any)
+	var days []string
+	for _, h := range history {
+		days = append(days, h.(map[string]any)["asOf"].(string))
+	}
+	if !reflect.DeepEqual(days, []string{"2026-12-12", "2026-12-11", "2026-12-10"}) {
+		t.Fatalf("history days = %v in %s", days, out)
+	}
+	if _, ok := data["historyNote"]; ok {
+		t.Fatalf("a Pro result carries the upsell: %s", out)
+	}
+}
+
+// secondPlanLookupFails lets the turn's allowance check read the plan and
+// fails the next read, which is the history gate's.
+type secondPlanLookupFails struct {
+	billingdb.DBTX
+	lookups int
+}
+
+func (d *secondPlanLookupFails) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "-- name: EntitlementByUser ") {
+		if d.lookups++; d.lookups > 1 {
+			return linkRow{err: errors.New("db down")}
+		}
+	}
+	return d.DBTX.QueryRow(ctx, sql, args...)
+}
+
+func TestFailedPlanLookupDropsHistoryNotTheTurn(t *testing.T) {
+	sh := newSentimentHarness(t, sentimentOn)
+	sh.stub.symbol = proHistory()
+	user, conv := sh.proConversation("plan-lookup@example.com")
+	db := &secondPlanLookupFails{DBTX: sh.Deps.DB}
+	sh.h.sentimentTools, sh.h.ent = true, sh.h.ent.WithDB(db) // sh.h is not the registered handler.
+	sh.client.replies = []ai.Message{callTool("1", symbolSentimentToolName, `{"symbol":"SOFI"}`), say("Positive.")}
+
+	out, err := sh.h.runCoordinator(context.Background(), func() error { return nil }, user, uuid.MustParse(conv),
+		"what is the sentiment on SOFI?", turnFiles{}, false, clientContext{}, nil)
+	if err != nil || out.text != "Positive." {
+		t.Fatalf("turn = %+v, %v", out, err)
+	}
+	if db.lookups != 2 || !strings.Contains(sh.logs.String(), "ai_sentiment_entitlement_lookup_failed") {
+		t.Fatalf("plan lookups = %d, log = %s", db.lookups, sh.logs)
+	}
+	if got := sh.stub.calls(); !reflect.DeepEqual(got, []symbolSentimentCall{{"SOFI", false}}) {
+		t.Fatalf("calls = %+v", got)
+	}
+	data := decodeUntrusted(t, sh.toolResult())
+	if _, ok := data["history"]; ok || data["latest"] == nil {
+		t.Fatalf("result = %v", data)
+	}
+	// The turn cannot tell a failed lookup from a free plan.
+	if data["historyNote"] != "Daily history is part of Norviq Pro." {
+		t.Fatalf("historyNote = %v", data["historyNote"])
+	}
+}
+
+func TestHistoryNoteOnlyOnFreeReadings(t *testing.T) {
+	reading := proHistory()
+	for _, c := range []struct {
+		name string
+		res  SymbolSentimentResult
+		pro  bool
+		want any
+	}{
+		{"free with a reading", reading, false, "Daily history is part of Norviq Pro."},
+		{"pro with a reading", reading, true, nil},
+		{"free without a reading", SymbolSentimentResult{Symbol: "SOFI"}, false, nil},
+	} {
+		stub := &sentimentStub{symbol: c.res}
+		out, err := runSentiment(t, stub.sources(), symbolSentimentToolName, `{"symbol":"SOFI"}`, c.pro)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeUntrusted(t, out)["historyNote"]; got != c.want {
+			t.Errorf("%s: historyNote = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTrendingSentimentEmptyNote(t *testing.T) {
+	one := []TrendingSentimentEntry{{Symbol: "NVDA", PostCount: 2}}
+	for _, c := range []struct {
+		name string
+		res  TrendingSentimentResult
+		want any
+	}{
+		{"empty", ProjectTrendingSentiment(insights.TrendingResponse{}), "No sentiment readings are available right now."},
+		{"most discussed only", TrendingSentimentResult{MostDiscussed: one}, nil},
+		{"bullish only", TrendingSentimentResult{Bullish: one}, nil},
+		{"bearish only", TrendingSentimentResult{Bearish: one}, nil},
+		{"swings only", TrendingSentimentResult{BiggestSwings: one}, nil},
+	} {
+		stub := &sentimentStub{trending: c.res}
+		out, err := runSentiment(t, stub.sources(), trendingSentimentToolName, `{}`, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeUntrusted(t, out)["note"]; got != c.want {
+			t.Errorf("%s: note = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestSentimentProSkipsEntitlementsWhenToolsAreOff(t *testing.T) {
 	// A nil entitlements service panics when asked.
 	if (&handlers{}).sentimentHistoryForTurn(context.Background(), uuid.New(), false) {
@@ -147,7 +290,7 @@ func TestSentimentProSkipsEntitlementsWhenToolsAreOff(t *testing.T) {
 	}
 }
 
-func TestUntrackedSymbolSaysNotTracked(t *testing.T) {
+func TestSymbolWithoutReadingSaysSo(t *testing.T) {
 	batch := insights.SymbolSentimentBatchResponse{Symbols: map[string]insights.SymbolSentimentResponse{}}
 	history := []insights.SymbolSentimentResponse{{Symbol: "XYZ", AsOfDate: "2026-11-01", PostCount: 3}}
 	res := ProjectSymbolSentiment("XYZ", batch, history)
@@ -161,7 +304,7 @@ func TestUntrackedSymbolSaysNotTracked(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := decodeUntrusted(t, out)
-	if data["tracked"] != false || data["note"] != "Norviq does not track sentiment for this symbol yet." || data["basis"] != "news sentiment" {
+	if data["tracked"] != false || data["note"] != "Norviq has no recent sentiment reading for this symbol. Symbols that users hold or watch are picked up by the next daily run." || data["basis"] != "news sentiment" {
 		t.Fatalf("result = %s", out)
 	}
 	if _, ok := data["latest"]; ok {
@@ -388,12 +531,12 @@ func (sh *sentimentHarness) chat(token, conv string, replies ...ai.Message) {
 	}
 }
 
-// toolResult is the tool message the model read at the start of round n.
-func (sh *sentimentHarness) toolResult(n int) string {
+// toolResult is the tool message the model read in its second call.
+func (sh *sentimentHarness) toolResult() string {
 	sh.T.Helper()
-	m := lastMessage(sh.client.seen[n])
+	m := lastMessage(sh.client.seen[1])
 	if m.Role != "tool" || m.Content == nil {
-		sh.T.Fatalf("round %d: last message = %+v", n, m)
+		sh.T.Fatalf("second call: last message = %+v", m)
 	}
 	return *m.Content
 }
@@ -429,7 +572,7 @@ func TestSentimentToolsExcludedOnFileReadOnlyScoped(t *testing.T) {
 		if strings.Contains(sh.systemPrompt(0), symbolSentimentToolName) {
 			t.Fatalf("%s: prompt describes tools it does not offer", name)
 		}
-		if got := sh.toolResult(1); got != want {
+		if got := sh.toolResult(); got != want {
 			t.Fatalf("%s: tool result = %s", name, got)
 		}
 		if n := len(sh.stub.calls()); n != 0 {
@@ -507,7 +650,7 @@ func TestSentimentToolErrorDegradesHonestly(t *testing.T) {
 		if err != nil || res.text != "Sentiment is unavailable right now." {
 			t.Fatalf("call %d: result = %+v, %v", i, res, err)
 		}
-		if got := sh.toolResult(1); got != readToolFailure || !strings.Contains(got, "unavailable") {
+		if got := sh.toolResult(); got != readToolFailure || !strings.Contains(got, "unavailable") {
 			t.Fatalf("call %d: tool result = %s", i, got)
 		}
 		name := call.ToolCalls[0].Function.Name

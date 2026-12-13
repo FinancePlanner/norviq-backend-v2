@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
@@ -41,8 +40,8 @@ type LedgerTrade struct {
 	// Transaction row is skipped.
 	InstrumentID *uuid.UUID
 	ExternalID   string
-	// StockID sells from this exact row; nil is the oldest row for Symbol whose
-	// currency fits the trade's (portfolio.FirstFit).
+	// StockID sells from this exact row; nil is the row for Symbol that tradeFit
+	// picks by the trade's currency.
 	StockID *uuid.UUID
 	// Currency is the trade's own currency, as quoted (GBX: price in pence). A
 	// buy stores it on the holding. Blank fits any row, leaves the holding's
@@ -264,9 +263,8 @@ func cashLeg(currency string, amount float64) (string, float64) {
 	return iso, amount * factor
 }
 
-// tradeHolding is the row a trade with no StockID changes: the oldest of the
-// symbol whose currency fits the trade's, by the rule every merge uses. nil
-// means the symbol is not held; held only in other currencies is an error.
+// tradeHolding is the row a trade with no StockID changes, picked by tradeFit.
+// nil means the symbol is not held; held only in other currencies is an error.
 func tradeHolding(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userID, portfolioID uuid.UUID) (*stocksdb.Stock, error) {
 	rows, err := q.StocksInList(ctx, stocksdb.StocksInListParams{UserID: userID, PortfolioListID: portfolioID, Symbol: t.Symbol})
 	if err != nil || len(rows) == 0 {
@@ -276,11 +274,43 @@ func tradeHolding(ctx context.Context, q *stocksdb.Queries, t LedgerTrade, userI
 	for i := range rows {
 		currencies[i] = rows[i].Currency
 	}
-	fit := portfolio.FirstFit(currencies, statedCurrency(t.Currency))
+	fit := tradeFit(currencies, statedCurrency(t.Currency))
 	if fit < 0 {
 		return nil, &LedgerTradeError{Kind: "currencyMismatch", Symbol: t.Symbol}
 	}
 	return &rows[fit], nil
+}
+
+// tradeFit is the index of the row a trade belongs to, rows passed oldest
+// first: the oldest priced in the unit it states, else the oldest with no
+// currency, else -1. A trade that states none takes the oldest row.
+func tradeFit(rows []*string, stated *string) int {
+	if stated == nil && len(rows) > 0 {
+		return 0
+	}
+	unset := -1
+	for i, code := range rows {
+		switch {
+		case code == nil:
+			if unset < 0 {
+				unset = i
+			}
+		case sameUnit(*code, *stated):
+			return i
+		}
+	}
+	return unset
+}
+
+// sameUnit reports whether two codes price in the same unit of one currency:
+// GBX and GBp do, GBP and GBp do not.
+func sameUnit(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, xFactor, xOK := fx.Normalize(a)
+	y, yFactor, yOK := fx.Normalize(b)
+	return xOK && yOK && x == y && xFactor == yFactor
 }
 
 // statedCurrency is a trade's currency as a holding stores it: nil for none.
@@ -350,6 +380,8 @@ func (r LedgerTradeRecorder) applyBuy(ctx context.Context, q *stocksdb.Queries, 
 	if t.TradeDate.Before(e.BuyDate) {
 		e.BuyDate = t.TradeDate
 	}
-	e.Currency, _ = portfolio.MergeCurrency(e.Currency, statedCurrency(t.Currency))
+	if e.Currency == nil {
+		e.Currency = statedCurrency(t.Currency)
+	}
 	return q.UpdateManualStock(ctx, updateManualParams(e, now))
 }

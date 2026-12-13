@@ -15,7 +15,6 @@ import (
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/features/activity"
-	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
@@ -258,7 +257,7 @@ func walkTrade(rows []tradeHeldRow, t tradeRow) (after []tradeHeldRow, code, mes
 	for i := range rows {
 		currencies[i] = rows[i].currency
 	}
-	fit := portfolio.FirstFit(currencies, stated)
+	fit := tradeFit(currencies, stated)
 	if fit < 0 {
 		// Only stated codes can fail to fit, so every row has one.
 		codes := make([]string, len(rows))
@@ -273,7 +272,9 @@ func walkTrade(rows []tradeHeldRow, t tradeRow) (after []tradeHeldRow, code, mes
 	switch {
 	case t.side == LedgerBuy:
 		row.shares += t.quantity
-		row.currency, _ = portfolio.MergeCurrency(row.currency, stated)
+		if row.currency == nil {
+			row.currency = stated
+		}
 	case !(t.quantity <= row.shares+ledgerEpsilon):
 		return rows, TradeIssueExceedsHolding, "This sells " + formatTradeNumber(t.quantity) + " " + t.symbol +
 			" but only " + formatTradeNumber(row.shares) + " would be held."

@@ -68,7 +68,7 @@ existing responses return. Everything else keeps its value:
   (so a destination row with none gains the moved row's code, or the new lot's). That gained
   code is itself a stored change with the flag off: before, a merge into a row with no
   currency left it with none, so a holding valued in its quote currency can now be stored in
-  another code. The comparison is by unit, so `GBP` and `GBp` do not fit, and `GBX` and `GBp` do. Where several rows
+  another code. The comparison is exact, so `GBP` and `GBp` do not fit. Where several rows
   fit, the oldest wins (an unset row can win over an exact match). The rule covers all three
   merges: deletion, update and create.
   - Deleting a portfolio no longer averages a holding into a same-symbol holding of a
@@ -109,13 +109,16 @@ existing responses return. Everything else keeps its value:
   - A buy stores the currency it states on the holding it opens, or on a row with none. A
     currency-less buy stores none: an instrument's own code may only be the search provider's
     default, so it is never used.
-  - A trade goes to the oldest row of the symbol whose currency fits. When the symbol is held
+  - A trade goes to the oldest row of the symbol in its own currency (`GBX` and `GBp` are one),
+    else to the oldest row with none; one that states none goes to the oldest row. When the symbol is held
     only in other currencies, the trade is refused, bought or sold, with the blocking issue
     `currency_conflict`. Before, it was averaged into the oldest row or sold from it.
   - The transaction of a trade that states no currency takes the holding's code, else its cached
     quote's, else the portfolio's base (the sale rule). Before, it took the account's base.
     Transactions already stored are not changed.
-  - The code must be one a holding may store. Pence stay pence: `GBp` was read as `GBP`.
+  - The code must be one a holding may store. The card proposes pence as `GBX`; before, `GBp`
+    was read as `GBP`. A `GBp` typed by hand still arrives as `GBP`, because the iOS and web
+    cards uppercase the code.
 - Manual accounts take their portfolio's base currency (owner decision (a): manual ledger cash
   is in the portfolio's base currency, whatever the stored `USD` label said). Migration
   `00013` relabels existing accounts. A new manual account is opened in the portfolio's base
@@ -546,7 +549,7 @@ currencies in one list (first item below):
   group them by symbol under the currency of whichever row the unordered query returns first,
   so the label can change from one request to the next. With the flag on, a label that
   differs from the quote currency makes the whole symbol a listing mismatch. A logged
-  trade that states a currency reaches the row of that currency; one that states none takes
+  trade that states a currency reaches the row of that currency if there is one; one that states none takes
   the oldest row. The sell route addresses the row by id and books in that row's currency.
   Realized P&L is keyed by symbol.
 - A holding with no stored currency and no cached quote, but with stored closes, is valued in

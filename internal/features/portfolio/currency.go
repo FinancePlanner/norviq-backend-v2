@@ -23,28 +23,19 @@ func HoldingCurrency(stockCurrency *string, quoteCurrency, base string) (currenc
 }
 
 // MergeCurrency is the currency of one row made from two: the first that is
-// set, held before incoming. ok is false for two different units, since their
-// costs cannot be averaged; that includes GBP and GBp. GBX and GBp are two
-// spellings of one unit and fit: the held one stays. The deletion, update and
-// create merges and logged trades use it (through FirstFit to pick the row).
+// set, held before incoming. ok is false for two different stored codes,
+// since their costs cannot be averaged; that includes GBP and GBp, whose
+// costs are in different units. The deletion, update and create merges use
+// it (through FirstFit to pick the row). Logged trades pick their row by unit
+// instead (tradeFit in the stocks package).
 func MergeCurrency(held, incoming *string) (merged *string, ok bool) {
 	if held == nil {
 		return incoming, true
 	}
-	if incoming != nil && !sameUnit(*held, *incoming) {
+	if incoming != nil && *incoming != *held {
 		return nil, false
 	}
 	return held, true
-}
-
-// sameUnit reports whether two codes price in the same unit of one currency.
-func sameUnit(a, b string) bool {
-	if a == b {
-		return true
-	}
-	x, xFactor, xOK := fx.Normalize(a)
-	y, yFactor, yOK := fx.Normalize(b)
-	return xOK && yOK && x == y && xFactor == yFactor
 }
 
 // FirstFit returns the index of the first row in rows (callers pass them

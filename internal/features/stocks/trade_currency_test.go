@@ -165,6 +165,27 @@ func TestLoggedTradesOnACurrencyPair(t *testing.T) {
 	e.wantHeld(t, "AAA")
 }
 
+// A row with no currency beside one in the trade's currency: the trade belongs
+// to the latter, however old the former is.
+func TestLoggedTradePrefersItsOwnCurrencyOverNone(t *testing.T) {
+	e := newTradesEnv(t)
+	seedInstruments(t, e, "AAA", "BBB")
+	for _, symbol := range []string{"AAA", "BBB"} {
+		e.hold(t, symbol, 5, 10, "", 0)
+		e.hold(t, symbol, 8, 30, "SEK", 1)
+	}
+	e.record(t, in(sell("AAA", 6, 40, "2024-03-01"), "SEK"), in(buy("BBB", 2, 40, "2024-03-01"), "SEK"))
+	e.wantHeld(t, "AAA", "5|10|NULL", "2|30|SEK")
+	e.wantHeld(t, "BBB", "5|10|NULL", "10|32|SEK")
+	if n := e.count(t, `SELECT count(*) FROM transactions tx JOIN accounts a ON a.id = tx.account_id
+		WHERE a.user_id = $1 AND tx.type = 'sell' AND tx.realized_pnl = 60`, e.userID); n != 1 {
+		t.Error("the sale did not realize 6 x (40 - 30)")
+	}
+	// With no row in its currency, the trade takes the one with none.
+	e.record(t, in(buy("AAA", 5, 20, "2024-03-02"), "DKK"))
+	e.wantHeld(t, "AAA", "10|15|DKK", "2|30|SEK")
+}
+
 // The preview walks currencies through a batch as the recorder books it: the
 // first buy decides the new holding's currency, and selling everything frees
 // the symbol for another one.

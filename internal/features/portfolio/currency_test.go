@@ -47,7 +47,6 @@ func TestFirstFit(t *testing.T) {
 		{"different codes", []*string{s("DKK")}, s("SEK"), -1},
 		{"pounds and pence differ", []*string{s("GBP")}, s("GBp"), -1},
 		{"pence and pounds differ", []*string{s("GBp")}, s("GBP"), -1},
-		{"two spellings of pence fit", []*string{s("GBP"), s("GBp")}, s("GBX"), 1},
 		{"first fit in order, past a misfit", []*string{s("DKK"), s("SEK"), s("SEK")}, s("SEK"), 1},
 		{"an unset row before an exact match wins", []*string{s("DKK"), nil, s("SEK")}, s("SEK"), 1},
 		{"nil carried takes the first row", []*string{s("DKK"), s("SEK")}, nil, 0},

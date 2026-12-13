@@ -58,29 +58,35 @@ func gateHandlers(db linkDB, allow map[uuid.UUID]bool) *handlers {
 	}
 }
 
-func TestQToolsAllowedMatrix(t *testing.T) {
+// sentiment is the shared gate, charts the same one plus the messaging link.
+func TestQToolGatesMatrix(t *testing.T) {
 	user, other := uuid.New(), uuid.New()
 	cases := []struct {
-		name   string
-		db     linkDB
-		allow  map[uuid.UUID]bool
-		flag   bool
-		scoped bool
-		want   bool
+		name      string
+		db        linkDB
+		allow     map[uuid.UUID]bool
+		flag      bool
+		scoped    bool
+		sentiment bool
+		charts    bool
 	}{
-		{"flag on", linkDB{}, nil, true, false, true},
-		{"flag off allowlisted", linkDB{}, map[uuid.UUID]bool{user: true}, false, false, true},
-		{"flag off other user allowlisted", linkDB{}, map[uuid.UUID]bool{other: true}, false, false, false},
-		{"flag off empty allowlist", linkDB{}, nil, false, false, false},
-		{"scoped", linkDB{}, map[uuid.UUID]bool{user: true}, true, true, false},
-		{"messaging linked", linkDB{bound: true}, map[uuid.UUID]bool{user: true}, true, false, false},
-		{"link lookup error", linkDB{err: errors.New("boom")}, map[uuid.UUID]bool{user: true}, true, false, false},
+		{"flag on", linkDB{}, nil, true, false, true, true},
+		{"flag off allowlisted", linkDB{}, map[uuid.UUID]bool{user: true}, false, false, true, true},
+		{"flag off other user allowlisted", linkDB{}, map[uuid.UUID]bool{other: true}, false, false, false, false},
+		{"flag off empty allowlist", linkDB{}, nil, false, false, false, false},
+		{"scoped", linkDB{}, map[uuid.UUID]bool{user: true}, true, true, false, false},
+		{"messaging linked", linkDB{bound: true}, map[uuid.UUID]bool{user: true}, true, false, true, false},
+		{"link lookup error", linkDB{err: errors.New("boom")}, map[uuid.UUID]bool{user: true}, true, false, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			h := gateHandlers(c.db, c.allow)
-			if got := h.qToolsAllowed(context.Background(), c.flag, user, c.scoped, uuid.New()); got != c.want {
-				t.Fatalf("qToolsAllowed = %v, want %v", got, c.want)
+			h.chartTool = c.flag
+			if got := h.qToolsAllowed(c.flag, user, c.scoped); got != c.sentiment {
+				t.Fatalf("qToolsAllowed = %v, want %v", got, c.sentiment)
+			}
+			if got := h.chartToolAllowed(context.Background(), user, c.scoped, uuid.New()); got != c.charts {
+				t.Fatalf("chartToolAllowed = %v, want %v", got, c.charts)
 			}
 		})
 	}
@@ -98,16 +104,17 @@ func TestParseUUIDAllowlist(t *testing.T) {
 	}
 }
 
-func TestQToolsAllowedSkipsLookupWhenOff(t *testing.T) {
+func TestChartToolAllowedSkipsLookupWhenOff(t *testing.T) {
 	queries := 0
 	h := gateHandlers(linkDB{queries: &queries}, map[uuid.UUID]bool{uuid.New(): true})
-	if h.qToolsAllowed(context.Background(), false, uuid.New(), false, uuid.New()) {
+	if h.chartToolAllowed(context.Background(), uuid.New(), false, uuid.New()) {
 		t.Fatal("flag off and not allowlisted must deny")
 	}
 	if queries != 0 {
 		t.Fatalf("queries = %d, want 0", queries)
 	}
-	if h.qToolsAllowed(context.Background(), true, uuid.New(), true, uuid.New()); queries != 0 {
+	h.chartTool = true
+	if h.chartToolAllowed(context.Background(), uuid.New(), true, uuid.New()); queries != 0 {
 		t.Fatalf("scoped queried: %d", queries)
 	}
 }

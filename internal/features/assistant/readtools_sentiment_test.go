@@ -407,7 +407,7 @@ func (sh *sentimentHarness) systemPrompt(n int) string {
 	return *m.Content
 }
 
-func TestSentimentToolsExcludedOnFileReadOnlyScopedTelegram(t *testing.T) {
+func TestSentimentToolsExcludedOnFileReadOnlyScoped(t *testing.T) {
 	sh := newSentimentHarness(t, map[string]string{sentimentToolsEnv: "true", "ASSISTANT_IMAGES_ENABLED": "true"})
 	user, conv := sh.proConversation("excluded@example.com")
 	convID := uuid.MustParse(conv)
@@ -484,7 +484,12 @@ func TestSentimentToolsExcludedOnFileReadOnlyScopedTelegram(t *testing.T) {
 	sh.exec(`INSERT INTO messaging_links (id, user_id, platform, external_id, created_at, conversation_id)
 		VALUES ($1, $2, 'telegram', '4243', now(), $3)`, uuid.New(), user, linked)
 	sh.chat(sh.Token(user), linked, call, say("No reading."))
-	refused("conversation a messaging chat reads", unknownToolPayload)
+	if offered := offeredTools(sh.turnHarness); !offered[symbolSentimentToolName] || !offered[trendingSentimentToolName] {
+		t.Fatalf("conversation a messaging chat reads: offered = %v", offered)
+	}
+	if n := len(sh.stub.calls()); n != 1 {
+		t.Fatalf("conversation a messaging chat reads: SymbolSentiment called %d times", n)
+	}
 }
 
 func TestSentimentToolErrorDegradesHonestly(t *testing.T) {

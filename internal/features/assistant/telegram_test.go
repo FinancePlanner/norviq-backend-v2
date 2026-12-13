@@ -111,11 +111,19 @@ type tgHarness struct {
 
 func newTGHarness(t *testing.T, cfg *telegram.Config, env map[string]string, mutate ...func(*server.Deps)) *tgHarness {
 	t.Helper()
+	return newTGHarnessWith(t, cfg, env, stubSources, mutate...)
+}
+
+func newTGHarnessWith(t *testing.T, cfg *telegram.Config, env map[string]string, sources SourcesFunc, mutate ...func(*server.Deps)) *tgHarness {
+	t.Helper()
 	th := &tgHarness{tg: newTGStub(t), client: &scripted{}, secret: "s3cret"}
 	if cfg == nil {
 		cfg = &telegram.Config{BotToken: "TOKEN", WebhookSecret: &th.secret}
 	}
-	f := Feature{Sources: stubSources, memo: stubMemo{}, Telegram: cfg, TelegramBaseURL: th.tg.srv.URL}
+	f := Feature{
+		Sources: sources, memo: stubMemo{}, Telegram: cfg, TelegramBaseURL: th.tg.srv.URL,
+		Env: func(k string) string { return env[k] },
+	}
 	th.App = testutil.NewApp(t, []server.Feature{f}, func(d *server.Deps) {
 		for _, m := range mutate {
 			m(d)
@@ -359,6 +367,53 @@ func TestTelegramPairingCommandsAndTurns(t *testing.T) {
 	}
 	if th.count(`SELECT count(*) FROM messaging_links WHERE user_id = $1`, user) != 0 {
 		t.Fatal("link kept")
+	}
+}
+
+// A Telegram turn can read stored market sentiment, which answers in text. It
+// cannot show a chart, so it is never offered one. The in-app turn is the
+// control: the same Pro user is offered both there.
+func TestTelegramTurnOffersSentimentNotCharts(t *testing.T) {
+	stub := &sentimentStub{symbol: SymbolSentimentResult{
+		Symbol: "SOFI", Tracked: true, Latest: &SentimentReading{AsOfDate: "2026-12-12", PostCount: 4, Label: "positive", Sources: []string{"news"}},
+	}}
+	th := newTGHarnessWith(t, nil, map[string]string{sentimentToolsEnv: "true", chartToolEnv: "true"}, func(d *server.Deps) (Sources, error) {
+		src, err := stubSources(d)
+		src.SymbolSentiment, src.TrendingSentiment = stub.symbolFn, stub.trendingFn
+		src.ChartData = newChartStub().fn
+		return src, err
+	})
+	user := th.CreateUser("tg-sentiment@example.com")
+	th.exec(`INSERT INTO entitlements (id, user_id, level, created_at, updated_at) VALUES ($1, $2, 'pro', now(), now())`, uuid.New(), user)
+
+	var conv struct{ ID string }
+	th.Do("POST", "/v1/ai/assistant/conversations", th.Token(user), map[string]any{"title": "t"}).JSON(t, &conv)
+	th.client.replies = []ai.Message{say("Fine.")}
+	if r := th.Do("POST", chatPath(conv.ID), th.Token(user), map[string]any{"content": "hello"}); r.Status != 200 {
+		t.Fatalf("in-app turn = %d %s", r.Status, r.Body)
+	}
+	if got := toolNames(th.client.tools[0]); got[buildChartToolName] != 1 || got[symbolSentimentToolName] != 1 {
+		t.Fatalf("in-app turn offered %v", got)
+	}
+
+	const chat = 4343
+	th.issueCode(user, "ABCD2345")
+	th.text(chat, "/start abcd-2345")
+	th.tg.sent(t, 1)
+	th.client.replies = []ai.Message{callTool("1", symbolSentimentToolName, `{"symbol":"SOFI"}`), say("News on SOFI is positive.")}
+	th.text(chat, "what is the sentiment on SOFI?")
+	if got := th.tg.sent(t, 2)[1].body["text"]; got != "News on SOFI is positive." {
+		t.Fatalf("reply = %v", got)
+	}
+	offered := toolNames(th.client.tools[1])
+	if offered[symbolSentimentToolName] != 1 || offered[trendingSentimentToolName] != 1 || offered[buildChartToolName] != 0 {
+		t.Fatalf("telegram turn offered %v", offered)
+	}
+	if n := th.count(`SELECT count(*) FROM messaging_links WHERE user_id = $1 AND conversation_id IS NOT NULL`, user); n != 1 {
+		t.Fatalf("conversations bound to the chat = %d", n)
+	}
+	if got := stub.calls(); len(got) != 1 || got[0].symbol != "SOFI" {
+		t.Fatalf("sentiment reads = %+v", got)
 	}
 }
 

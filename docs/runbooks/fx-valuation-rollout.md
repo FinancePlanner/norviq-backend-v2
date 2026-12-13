@@ -135,8 +135,8 @@ existing responses return. Everything else keeps its value:
   - `GET /v1/portfolios/{id}/accounts`, which returns the manual account's new `baseCurrency`
     and `updatedAt` after `00013` or adoption.
 - A manual cash position saved with a blank currency (`POST` and `PUT
-  /v1/portfolios/{id}/cash`) is stored in the portfolio's base currency, or `USD` when the
-  portfolio has none, and the response returns that code (owner decision, 2026-12-13). Before, it
+  /v1/portfolios/{id}/cash`) is stored in the portfolio's base currency, or `USD` when
+  that is not a three-letter code, and the response returns that code (owner decision, 2026-12-13). Before, it
   was stored blank. A code that is sent is stored as before.
 - The IBKR gateway stores every ledger currency except `BASE` (owner decision (b): `BASE` is
   ignored whenever the account has per-currency rows). This changes flag-off cash totals and
@@ -251,7 +251,7 @@ SELECT quote, max(date) AS latest FROM fx_daily_rates
 WHERE base = 'EUR'
 GROUP BY 1 ORDER BY 1;
 
--- Plan B checks (7)-(12). "Held" means a stock row in an actual, non-archived portfolio,
+-- Plan B checks (7)-(13). "Held" means a stock row in an actual, non-archived portfolio,
 -- the set every cross-portfolio total reads.
 
 -- (7) Non-US exchange-suffix symbols whose latest stored quote or bar currency is USD
@@ -398,8 +398,10 @@ WHERE pl.mode = 'actual' AND pl.archived_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM cash_balances cb
                   WHERE cb.account_id = a.id AND upper(btrim(cb.currency)) <> 'BASE');
 
--- (13) Manual cash positions stored with a blank currency. Expect 0. Counts only.
-SELECT count(*) AS blank_cash_positions FROM portfolio_cash_positions WHERE btrim(currency) = '';
+-- (13) Manual cash positions and portfolios whose currency is not a three-letter code,
+--      blank included. Neither finds a rate. Expect 0 and 0. Counts only.
+SELECT (SELECT count(*) FROM portfolio_cash_positions WHERE upper(btrim(currency)) !~ '^[A-Z]{3}$') AS cash_positions,
+       (SELECT count(*) FROM portfolio_lists WHERE upper(btrim(base_currency)) !~ '^[A-Z]{3}$') AS portfolios;
 ```
 
 Checks (2) and (3) are the owner decision R25 in the plan's "Deliberate refinement of the
@@ -540,7 +542,8 @@ merges) are done: see "At the flip" and the flag-off list above.
 5. Resolved: a manual cash position could be saved with a blank currency, which finds no rate
    and appeared as `""` in `fxMissing`. A blank one now takes the portfolio's base currency
    (see the flag-off list above). A row stored blank before this release is not rewritten:
-   check (13) counts them, and any needs its currency set before the flip.
+   check (13) counts them, and any needs its currency set before the flip. Until then, cloning
+   its portfolio copies the blank code.
 
 ### Before the flip: follow-up work
 
@@ -606,7 +609,7 @@ currencies in one list (first item below):
       request failed outright. Find out why before the flip.
    3. Run `norviq-api fx-backfill` once over the snapshot range (prerequisite 1). The tick
       heals only a gap at the end of a series, not a hole in the middle.
-   4. Run check (12), both statements, and record the counts.
+   4. Run check (12), both statements, and check (13), and record the counts.
 1. Infra PR: set `FX_VALUATION_ENABLED=true` on staging, after this release is deployed and
    the steps above are done. `V2_JOBS` is already `all`.
 2. On staging, run check (6): for each currency in use, `max(date)` must be the latest
@@ -664,9 +667,12 @@ It also feeds `financialHealth`'s cash coverage.
   `totalValue` and `cashBalance` are in that portfolio's own base currency. `leftValue`,
   `rightValue` and `valueDifference` are in the left portfolio's base (owner decision,
   2026-12-13), named in the new `currency` field, and the weights are shares of each side's own
-  total. A holding with no stored currency is in its cached quote's, else its portfolio's base.
-  A currency with no rate is left out of the totals and listed in the new `fxMissing`, and a
-  symbol with such a row is not in `holdings`. With the flag off the response is unchanged and
+  total. A holding with no stored currency is in its cached quote's, else its last stored
+  close's, else its portfolio's base. An amount with no rate into the currency it is shown in
+  is left out, its currency is listed in the new `fxMissing`, and its symbol is not in
+  `holdings`. With no rate between the two bases, both totals stand and only `holdings` loses
+  the right-hand symbols. The iOS compare screen does not read `fxMissing`, so it leaves these
+  out without a notice. With the flag off the response is unchanged and
   has neither field. The iOS compare screen shows the differences with no currency.
 - Cross-portfolio totals (dashboard, why-moved, statistics overview, reports overview, the
   all-portfolios summary, performance and sector exposure, the planning prefill, net worth)

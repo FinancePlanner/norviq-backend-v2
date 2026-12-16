@@ -196,7 +196,7 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 	if lens == LensValuation {
 		fundamentals = paced
 	}
-	var valuation, trend, skipped, fundamentalsFailed, failed int
+	var valuation, trend, skipped, fundamentalsFailed, failed, funds, typesUnknown int
 	for _, sym := range symbols {
 		if ctx.Err() != nil {
 			return
@@ -208,6 +208,12 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 		res, err := computeSymbol(ctx, d, ComputeOptions{Growth: growth, Fundamentals: fundamentals, Instruments: instruments, Rules: RulesFor(lens)}, sym.Symbol, now)
 		if res.fundamentalsFailed {
 			fundamentalsFailed++
+		}
+		if res.fund {
+			funds++
+		}
+		if res.typeUnknown {
+			typesUnknown++
 		}
 		switch {
 		case err != nil && ctx.Err() != nil:
@@ -240,7 +246,8 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 		}
 	}
 	d.Logger.Info("cadence_zones swept", "lens", lens, "valuation", valuation, "trend", trend,
-		"skipped", skipped, "fundamentals_failed", fundamentalsFailed, "failed", failed)
+		"skipped", skipped, "fundamentals_failed", fundamentalsFailed, "failed", failed,
+		"funds", funds, "types_unknown", typesUnknown)
 }
 
 // computed is what computeSymbol did: basis is the lens of the newest monthly
@@ -248,6 +255,9 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 type computed struct {
 	basis              Lens
 	fundamentalsFailed bool
+	// fund and typeUnknown report the instrument lookup: a fund by the
+	// provider's type, or no type known.
+	fund, typeUnknown bool
 }
 
 // ComputeSymbol recomputes every timeframe of one symbol and stores it in one
@@ -303,6 +313,7 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 			d.Logger.Warn("cadence_zones instrument type failed", "symbol", symbol, "error", err)
 		}
 		isETF = isFundType(typ)
+		res.fund, res.typeUnknown = isETF, typ == ""
 	}
 	valuations := map[time.Time]Valuation{}
 	if o.Rules.Lens == LensValuation && o.Fundamentals != nil && !isETF && len(bars) > 0 {

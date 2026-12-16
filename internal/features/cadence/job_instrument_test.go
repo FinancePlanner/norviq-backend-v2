@@ -1,8 +1,11 @@
 package cadence_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -18,12 +21,14 @@ type instrumentStub struct {
 	types map[string]string
 	err   error
 	asked []string
+	at    []time.Time
 }
 
 func (s *instrumentStub) InstrumentType(_ context.Context, symbol string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, symbol)
+	s.at = append(s.at, time.Now())
 	return s.types[symbol], s.err
 }
 
@@ -148,18 +153,101 @@ func TestSweepStopsAskingYahooAfterARefusal(t *testing.T) {
 	}
 }
 
-func TestSweepDoesNotStoreAnEmptyType(t *testing.T) {
+func TestSweepRemembersAnUnknownTypeForAWeek(t *testing.T) {
 	t.Setenv("CADENCE_ZONE_LENS", "valuation")
 	app, svc, _ := sweepEnvWith(t, func(w http.ResponseWriter, _ string) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	svc.Instruments = &instrumentStub{types: map[string]string{}}
+	stub := &instrumentStub{types: map[string]string{}}
+	svc.Instruments = stub
 	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
-	var n int
-	if err := app.Deps.DB.QueryRow(context.Background(), `SELECT count(*) FROM cadence_instrument_types`).Scan(&n); err != nil {
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow.Add(6*time.Hour))
+	if len(stub.asked) != 2 {
+		t.Fatalf("asked %v, want each symbol once across two sweeps a few hours apart", stub.asked)
+	}
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow.AddDate(0, 0, 8))
+	if len(stub.asked) != 4 {
+		t.Errorf("asked %d times, want both symbols again after a week", len(stub.asked))
+	}
+}
+
+func TestSweepKeepsAStaleTypeWhenYahooRefusesOrForgets(t *testing.T) {
+	for name, stub := range map[string]*instrumentStub{
+		"refusal": {err: errors.New("yahoochart: status 429")},
+		"empty":   {types: map[string]string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CADENCE_ZONE_LENS", "valuation")
+			app, svc, _ := sweepEnvWith(t, func(w http.ResponseWriter, _ string) {
+				_ = json.NewEncoder(w).Encode(financials("AAPL", 2))
+			})
+			seedInstrumentType(t, app, "AAPL", "ETF", novNow.AddDate(0, 0, -40))
+			svc.Instruments = stub
+			cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+			if r := newestBasis(t, app, "AAPL"); r.Basis != "trend" {
+				t.Errorf("AAPL basis = %s: the stale ETF type must still hold", r.Basis)
+			}
+			var typ string
+			if err := app.Deps.DB.QueryRow(context.Background(),
+				`SELECT instrument_type FROM cadence_instrument_types WHERE symbol = 'AAPL'`).Scan(&typ); err != nil {
+				t.Fatal(err)
+			}
+			if typ != "ETF" {
+				t.Errorf("stored type = %q, want ETF kept", typ)
+			}
+		})
+	}
+}
+
+func TestSymbolWithoutBarsIsNotLookedUp(t *testing.T) {
+	app, _ := newEnv(t, newGrowthStub(t, 200, "[]"))
+	stub := &instrumentStub{types: map[string]string{"ZZZZ": "EQUITY"}}
+	if err := cadence.ComputeSymbol(context.Background(), app.Deps, cadence.ComputeOptions{
+		Instruments: stub, Rules: cadence.DefaultRules,
+	}, "ZZZZ", novNow); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Errorf("%d empty types stored; an unknown answer must be asked again next run", n)
+	if len(stub.asked) != 0 {
+		t.Errorf("asked Yahoo about %v, a symbol with no bars", stub.asked)
+	}
+}
+
+func TestSweepLogCountsFundsAndUnknownTypes(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "valuation")
+	app, svc, _ := sweepEnvWith(t, func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	var buf bytes.Buffer
+	app.Deps.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	svc.Instruments = &instrumentStub{types: map[string]string{"AAPL": "ETF"}} // MSFT unknown
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	var line map[string]any
+	for _, l := range bytes.Split(buf.Bytes(), []byte("\n")) {
+		if bytes.Contains(l, []byte(`"cadence_zones swept"`)) {
+			if err := json.Unmarshal(l, &line); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if line == nil {
+		t.Fatalf("no swept line in %s", buf.String())
+	}
+	if line["funds"] != float64(1) || line["types_unknown"] != float64(1) {
+		t.Errorf("funds = %v, types_unknown = %v; want 1 and 1", line["funds"], line["types_unknown"])
+	}
+}
+
+func TestSweepTrustsAKnownTypeFor30Days(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "valuation")
+	app, svc, _ := sweepEnvWith(t, func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	seedInstrumentType(t, app, "AAPL", "EQUITY", novNow.AddDate(0, 0, -10))
+	seedInstrumentType(t, app, "MSFT", "ETF", novNow.AddDate(0, 0, -29))
+	stub := &instrumentStub{}
+	svc.Instruments = stub
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	if len(stub.asked) != 0 {
+		t.Errorf("asked Yahoo for %v; known types younger than 30 days must hold", stub.asked)
 	}
 }

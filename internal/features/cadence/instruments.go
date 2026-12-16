@@ -16,6 +16,9 @@ const (
 	// instrumentTypeTTL is how long a provider's answer stands: a symbol
 	// rarely stops being a fund.
 	instrumentTypeTTL = 30 * 24 * time.Hour
+	// unknownTypeTTL is how long "Yahoo has no type for it" stands, so a
+	// symbol Yahoo does not know costs one call a week, not one a sweep.
+	unknownTypeTTL = 7 * 24 * time.Hour
 )
 
 // instrumentPause spaces the Yahoo calls of a sweep, as the history job does:
@@ -36,7 +39,8 @@ func isFundType(t string) bool {
 // cachedInstruments serves a sweep. A type stored within its TTL costs
 // nothing; otherwise Yahoo is asked, paced, and a non-empty answer is
 // stored. After Yahoo refuses once, the rest of the sweep uses only what is
-// stored, however old. An unknown type is "" and is asked again next run.
+// stored, however old. An empty answer keeps what was stored (or stores ""
+// for a week), so a known type never turns unknown.
 type cachedInstruments struct {
 	q    *cadencedb.Queries
 	src  marketdata.InstrumentSource
@@ -67,7 +71,7 @@ func (c *cachedInstruments) InstrumentType(ctx context.Context, symbol string) (
 		return stored, nil
 	}
 	if typ == "" {
-		return stored, nil
+		typ = stored
 	}
 	if err := c.q.UpsertInstrumentType(ctx, cadencedb.UpsertInstrumentTypeParams{
 		Symbol: symbol, InstrumentType: typ, CheckedAt: c.now,
@@ -87,7 +91,11 @@ func (c *cachedInstruments) stored(ctx context.Context, symbol string) (typ stri
 	if err != nil {
 		return "", false, err
 	}
-	return row.InstrumentType, c.now.Sub(row.CheckedAt) < instrumentTypeTTL, nil
+	ttl := instrumentTypeTTL
+	if row.InstrumentType == "" {
+		ttl = unknownTypeTTL
+	}
+	return row.InstrumentType, c.now.Sub(row.CheckedAt) < ttl, nil
 }
 
 // wait keeps Yahoo calls instrumentPause apart, and gives up when ctx ends.

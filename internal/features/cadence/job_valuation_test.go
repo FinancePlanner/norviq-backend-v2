@@ -460,3 +460,20 @@ func TestSweepTrendLensDropsLeftoverValuation(t *testing.T) {
 		t.Errorf("AAPL basis = %s", r.Basis)
 	}
 }
+
+// Production runs the trend lens: its sweep must keep the rows of a symbol it
+// skips, which never had a valuation.
+func TestSweepTrendLensKeepsSkippedTrendRows(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "trend")
+	app, svc, _ := sweepEnv(t)
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	before := len(rowsFor(t, app, "MSFT", cadence.TimeframeMonth))
+	if before == 0 {
+		t.Fatal("precondition: no MSFT rows")
+	}
+	mustExec(t, app, `DELETE FROM market_history_anchors WHERE instrument_key = 'MSFT'`)
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	if after := len(rowsFor(t, app, "MSFT", cadence.TimeframeMonth)); after != before {
+		t.Errorf("MSFT has %d monthly rows, had %d", after, before)
+	}
+}

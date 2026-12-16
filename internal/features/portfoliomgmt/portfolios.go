@@ -2,13 +2,16 @@ package portfoliomgmt
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/portfoliocoredb"
@@ -633,6 +636,13 @@ func (h *handlers) compare(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if rates := portfolio.RatesFor(h.db); fx.Converting(rates) {
+		out, err := h.convertedComparison(ctx, l, leftStocks, r, rightStocks, rates)
+		if err != nil {
+			return err
+		}
+		return httpx.OK(c, out)
+	}
 	// Vapor reported cashBalance 0 for both sides; v2 reports each
 	// portfolio's cash as /v1/portfolio/summary does.
 	leftCash, err := portfolios.TotalCashBalance(ctx, h.db, l.Portfolio.UserID, &leftID)
@@ -647,6 +657,89 @@ func (h *handlers) compare(c *echo.Context) error {
 	out.Left.CashBalance = leftCash
 	out.Right.CashBalance = rightCash
 	return httpx.OK(c, out)
+}
+
+// convertedComparison is makeComparison while FX valuation is on. Each column,
+// cash included, is in its own portfolio's base; the holdings are in the
+// left's, so a difference never subtracts one currency from another. Weights
+// are shares of each column's own total. A symbol with a row that has no rate
+// is not listed: its difference would be against a partial side.
+func (h *handlers) convertedComparison(ctx context.Context, left portfolios.AccessContext, leftStocks []portfoliomgmtdb.Stock, right portfolios.AccessContext, rightStocks []portfoliomgmtdb.Stock, rates fx.Rates) (Comparison, error) {
+	day := portfolios.Now()
+	leftBase, rightBase := left.Portfolio.BaseCurrency, right.Portfolio.BaseCurrency
+	leftCost, err := portfolio.Costs(ctx, h.db, costRows(leftStocks), leftBase, leftBase, rates, day)
+	if err != nil {
+		return Comparison{}, err
+	}
+	rightCost, err := portfolio.Costs(ctx, h.db, costRows(rightStocks), rightBase, rightBase, rates, day)
+	if err != nil {
+		return Comparison{}, err
+	}
+	rightInLeft := rightCost
+	if rightBase != leftBase {
+		if rightInLeft, err = portfolio.Costs(ctx, h.db, costRows(rightStocks), rightBase, leftBase, rates, day); err != nil {
+			return Comparison{}, err
+		}
+	}
+	missing := slices.Concat(leftCost.FxMissing, rightCost.FxMissing, rightInLeft.FxMissing)
+
+	leftTotal, rightTotal := total(leftCost.BySymbol), total(rightCost.BySymbol)
+	weight := func(v, of float64) float64 {
+		if of > 0 {
+			return v / of * 100
+		}
+		return 0
+	}
+	holdings := []ComparisonHolding{}
+	for _, sym := range sortedKeys(leftCost.BySymbol, rightCost.BySymbol) {
+		if leftCost.Incomplete[sym] || rightCost.Incomplete[sym] || rightInLeft.Incomplete[sym] {
+			continue
+		}
+		l, r := leftCost.BySymbol[sym], rightInLeft.BySymbol[sym]
+		lw, rw := weight(l, leftTotal), weight(rightCost.BySymbol[sym], rightTotal)
+		holdings = append(holdings, ComparisonHolding{
+			Symbol: sym, LeftValue: l, RightValue: r,
+			LeftWeightPercent: lw, RightWeightPercent: rw,
+			ValueDifference: r - l, WeightDifferencePercent: rw - lw,
+		})
+	}
+
+	column := func(ac portfolios.AccessContext, t float64, n int) (ComparisonColumn, error) {
+		byCurrency, err := portfolios.CashByCurrency(ctx, h.db, ac.Portfolio.UserID, ac.Portfolio.ID)
+		if err != nil {
+			return ComparisonColumn{}, err
+		}
+		cash, unrated, err := portfolio.ConvertCashInto(ctx, rates, byCurrency, ac.Portfolio.BaseCurrency, day)
+		if err != nil {
+			return ComparisonColumn{}, err
+		}
+		missing = append(missing, unrated...)
+		out := comparisonColumn(ac, t, n)
+		out.CashBalance = cash
+		return out, nil
+	}
+	leftColumn, err := column(left, leftTotal, len(leftStocks))
+	if err != nil {
+		return Comparison{}, err
+	}
+	rightColumn, err := column(right, rightTotal, len(rightStocks))
+	if err != nil {
+		return Comparison{}, err
+	}
+	slices.Sort(missing)
+	return Comparison{
+		Left: leftColumn, Right: rightColumn, Holdings: holdings,
+		GeneratedAt: portfolios.FormatISODateTime(day),
+		Currency:    leftBase, FxMissing: slices.Compact(missing),
+	}, nil
+}
+
+func costRows(stocks []portfoliomgmtdb.Stock) []portfolio.CostRow {
+	out := make([]portfolio.CostRow, len(stocks))
+	for i := range stocks {
+		out[i] = portfolio.CostRow{Symbol: stocks[i].Symbol, Shares: stocks[i].Shares, BuyPrice: stocks[i].BuyPrice, Currency: stocks[i].Currency}
+	}
+	return out
 }
 
 // queryValueNotFound is URLEncodedFormDecoder's valueNotFound for a missing
@@ -692,6 +785,17 @@ func total(m map[string]float64) float64 {
 	return t
 }
 
+// comparisonColumn is one side of a comparison, without its cash.
+func comparisonColumn(ac portfolios.AccessContext, t float64, n int) ComparisonColumn {
+	return ComparisonColumn{
+		PortfolioID:  apijson.FormatUUID(ac.Portfolio.ID),
+		Name:         ac.Portfolio.Name,
+		BaseCurrency: ac.Portfolio.BaseCurrency,
+		TotalValue:   t,
+		HoldingCount: n,
+	}
+}
+
 // makeComparison is PortfolioManagementController.makeComparison (cash is
 // filled in by the caller).
 func makeComparison(left portfolios.AccessContext, leftStocks []portfoliomgmtdb.Stock, right portfolios.AccessContext, rightStocks []portfoliomgmtdb.Stock) Comparison {
@@ -713,19 +817,9 @@ func makeComparison(left portfolios.AccessContext, leftStocks []portfoliomgmtdb.
 			ValueDifference: r - l, WeightDifferencePercent: rw - lw,
 		})
 	}
-	column := func(ac portfolios.AccessContext, t float64, n int) ComparisonColumn {
-		return ComparisonColumn{
-			PortfolioID:  apijson.FormatUUID(ac.Portfolio.ID),
-			Name:         ac.Portfolio.Name,
-			BaseCurrency: ac.Portfolio.BaseCurrency,
-			TotalValue:   t,
-			CashBalance:  0,
-			HoldingCount: n,
-		}
-	}
 	return Comparison{
-		Left:        column(left, lt, len(leftStocks)),
-		Right:       column(right, rt, len(rightStocks)),
+		Left:        comparisonColumn(left, lt, len(leftStocks)),
+		Right:       comparisonColumn(right, rt, len(rightStocks)),
 		Holdings:    holdings,
 		GeneratedAt: portfolios.FormatISODateTime(portfolios.Now()),
 	}

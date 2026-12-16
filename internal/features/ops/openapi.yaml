@@ -9823,6 +9823,15 @@ paths:
     get:
       operationId: comparePortfolios
       tags: [Portfolio]
+      description: >-
+        Compares the cost (shares x buy price) of two portfolios. While FX
+        valuation is on, each side's `totalValue` and `cashBalance` are in
+        that portfolio's base currency; `leftValue`, `rightValue` and
+        `valueDifference` are in the left portfolio's base, returned as
+        `currency`. An amount with no rate into the currency it is shown in
+        is left out, its currency is listed in `fxMissing`, and its symbol
+        is not in `holdings`. While it is off nothing is converted and neither field
+        is present.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: left, in: query, required: true, schema: { type: string, format: uuid } }
@@ -9884,6 +9893,7 @@ paths:
     post:
       operationId: createPortfolioCash
       tags: [Portfolio]
+      description: A blank `currency` is stored as the portfolio's base currency.
       security: [{ bearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ScenarioJSON' } } } }
       responses:
@@ -9897,6 +9907,7 @@ paths:
     put:
       operationId: updatePortfolioCash
       tags: [Portfolio]
+      description: A blank `currency` is stored as the portfolio's base currency.
       security: [{ bearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ScenarioJSON' } } } }
       responses:

@@ -140,6 +140,32 @@ func TestFinnhubTransportErrorSkipsOnlyThatSymbol(t *testing.T) {
 	}
 }
 
+func TestFinnhubStalledSymbolFailsOnlyThatSymbol(t *testing.T) {
+	release := make(chan struct{})
+	stub := &finnhubStub{onAsk: func(symbol string) {
+		if symbol == "BBB" {
+			<-release
+		}
+	}}
+	f := newFinnhub(t, stub)
+	// Cleanups run last-in first-out: the stalled handler is let go before
+	// the server waits for it to close.
+	t.Cleanup(func() { close(release) })
+	f.RequestTimeout = 50 * time.Millisecond
+
+	start := time.Now()
+	got, err := f.Fetch(context.Background(), []string{"AAA", "BBB", "CCC"})
+	if err != nil || symbolsOf(got.Items) != "AAA,CCC" || strings.Join(got.Failed, ",") != "BBB" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if !errors.Is(got.FirstErr, context.DeadlineExceeded) {
+		t.Fatalf("FirstErr = %v, want a deadline", got.FirstErr)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("fetch took %v; the stalled symbol held it", elapsed)
+	}
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

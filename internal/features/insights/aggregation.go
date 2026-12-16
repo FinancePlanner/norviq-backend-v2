@@ -446,6 +446,8 @@ func (s *IndexSeeder) resolveSymbols(ctx context.Context) ([]string, error) {
 	if s.fmpAPIKey == nil || *s.fmpAPIKey == "" {
 		return nil, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, upstreamRequestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.fmpBaseURL+"/api/v3/sp500_constituent?apikey="+*s.fmpAPIKey, nil)
 	if err != nil {
 		return nil, err

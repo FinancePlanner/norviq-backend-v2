@@ -11,6 +11,10 @@ import (
 )
 
 type Querier interface {
+	// After a sweep on the trend lens: drops the monthly rows of every symbol that
+	// still has one written by the valuation lens. All of its monthly rows go, not
+	// only those: what would be left is years old and would be served as current.
+	DeleteLeftoverValuationZones(ctx context.Context) (int64, error)
 	// Removes periods the engine no longer returns (the 21 year window slid
 	// forward, or the history became shorter). An empty keep list removes every
 	// row of the timeframe.

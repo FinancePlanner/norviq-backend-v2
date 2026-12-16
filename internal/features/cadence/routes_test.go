@@ -110,7 +110,7 @@ func seed(t *testing.T, app *testutil.App, rows ...seedRow) {
 			Symbol: r.symbol, Timeframe: r.tf, PeriodEnd: r.periodEnd, AsOf: r.periodEnd.AddDate(0, 0, -1),
 			Close: r.closeV, Trend: &trend, Distance: &dist, Percentile: &pct, SampleCount: 180,
 			Zone: r.zone, CappedZone: capped, GuardReason: r.reason, GuardChecked: r.reason != nil,
-			Confirmed: r.confirmed, RuleVersion: 1,
+			Confirmed: r.confirmed, RuleVersion: 1, Basis: "trend",
 		})
 		if err != nil {
 			t.Fatalf("seed zone: %v", err)

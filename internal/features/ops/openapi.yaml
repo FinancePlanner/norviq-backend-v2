@@ -11237,7 +11237,7 @@ components:
   schemas:
     CadenceZoneReading:
       type: object
-      required: [zone, cappedZone, multiplier, guardReason, guardChecked, periodEnd, asOf, close, trend, distance, percentile, sampleCount, touchZone, ruleVersion]
+      required: [zone, cappedZone, multiplier, guardReason, guardChecked, periodEnd, asOf, close, trend, distance, percentile, sampleCount, touchZone, ruleVersion, basis, trendZone, trendPercentile, valuationZone, valuationPercentile]
       properties:
         zone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The engine's zone. `insufficient` means there is not enough consecutive history to rank the symbol: the engine needs a minimum number of samples with a trend (weekly 260, monthly, quarterly and yearly 60), which in practice is roughly 6, 8 and 10 years of unbroken monthly history for M, Q and Y. Clients must not hardcode a number of years." }
         cappedZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The zone after the fundamentals and bull range guards. insufficient is never capped and means not enough consecutive history to rank (see zone)." }
@@ -11252,7 +11252,42 @@ components:
         percentile: { type: number, nullable: true }
         sampleCount: { type: integer }
         touchZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null] }
-        ruleVersion: { type: integer }
+        ruleVersion: { type: integer, description: "The rule set the reading was computed with: 1 trend, 2 valuation. Rule set 2 also writes readings that the trend leads, so use basis to know which lens leads." }
+        basis: { type: string, enum: [trend, valuation], description: "What zone, percentile and sampleCount come from. A monthly reading falls back to trend when fewer than two multiples can be ranked; the other timeframes are always trend." }
+        trendZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The price trend's own zone, before the guards" }
+        trendPercentile: { type: number, nullable: true }
+        valuationZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null], description: "The valuation's own zone, before the guards. Null without a valuation reading." }
+        valuationPercentile: { type: number, nullable: true, description: "Median rank of the multiples in the company's own last 10 years, 0 to 1" }
+    CadenceValuation:
+      type: object
+      description: The multiples behind the newest monthly reading and the price where each valuation zone starts. Present whenever a multiple has something to show, also when fewer than two can be ranked; the reading is then on the trend basis and every price level is null. Computed from month-end closes and reported quarterly multiples; a quarter counts from 60 to 270 days after it ends.
+      required: [asOf, disagree, multiples, priceLevels]
+      properties:
+        asOf: { type: string, format: date }
+        disagree: { type: boolean, description: The highest and lowest rank are at least 0.5 apart }
+        multiples:
+          type: array
+          description: Always pe, ps, pfcf and evEbitda, in that order
+          items:
+            type: object
+            required: [metric, status, value, median, percentile, quarterEnd]
+            properties:
+              metric: { type: string, enum: [pe, ps, pfcf, evEbitda] }
+              status: { type: string, enum: [valid, undefined, unavailable], description: "`undefined` means the company used to have this multiple and now does not (a loss, negative free cash flow); it ranks as most expensive. `unavailable` means it never had one, or has under 60 months of it." }
+              value: { type: number, nullable: true }
+              median: { type: number, nullable: true, description: Median of the ranked history }
+              percentile: { type: number, nullable: true }
+              quarterEnd: { type: string, format: date, nullable: true, description: The quarter the value is based on }
+        priceLevels:
+          type: object
+          description: The highest price still in x4, x3 or x2, and the lowest price in extended or very_extended. Null when no price reaches that zone. The guards are not part of it.
+          required: [x4, x3, x2, extended, veryExtended]
+          properties:
+            x4: { type: number, nullable: true }
+            x3: { type: number, nullable: true }
+            x2: { type: number, nullable: true }
+            extended: { type: number, nullable: true }
+            veryExtended: { type: number, nullable: true }
     CadenceZoneListItem:
       type: object
       required: [symbol, status, confirmed, forming]
@@ -11284,7 +11319,7 @@ components:
                 properties:
                   locked: { type: boolean, enum: [true] }
               - type: object
-                required: [locked, confirmed, forming, history]
+                required: [locked, confirmed, forming, history, valuation]
                 properties:
                   locked: { type: boolean, enum: [false] }
                   confirmed:
@@ -11300,16 +11335,22 @@ components:
                     description: Ascending by periodEnd
                     items:
                       type: object
-                      required: [periodEnd, close, trend, zone, touchZone]
+                      required: [periodEnd, close, trend, zone, touchZone, basis]
                       properties:
                         periodEnd: { type: string, format: date }
                         close: { type: number }
                         trend: { type: number, nullable: true }
                         zone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient] }
                         touchZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null] }
+                        basis: { type: string, enum: [trend, valuation] }
+                  valuation:
+                    description: Monthly only; null on the other timeframes, for funds, and when no multiple was ever reported. It can be present while basis is trend (see CadenceValuation).
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/CadenceValuation'
         rules:
           type: object
-          required: [version, x4, x3, x2, extended, veryExtended]
+          required: [version, x4, x3, x2, extended, veryExtended, lens]
           properties:
             version: { type: integer }
             x4: { type: number }
@@ -11317,6 +11358,7 @@ components:
             x2: { type: number }
             extended: { type: number }
             veryExtended: { type: number }
+            lens: { type: string, enum: [trend, valuation] }
     CadencePlanLine:
       type: object
       required: [symbol, held, zoneStatus, zone, baseline, multiplier, wanted, amount, shares, price, priceCurrency, quoteAsOf, notes]

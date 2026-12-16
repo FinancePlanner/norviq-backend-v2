@@ -4,9 +4,11 @@
 INSERT INTO cadence_zones (
     symbol, timeframe, period_end, as_of, close, trend, distance, percentile,
     sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone,
-    confirmed, rule_version, computed_at
+    confirmed, rule_version, basis, trend_zone, trend_percentile,
+    valuation_zone, valuation_percentile, valuation_detail, computed_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now()
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+    $18, $19, $20, $21, $22, now()
 )
 ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     as_of = EXCLUDED.as_of,
@@ -22,6 +24,12 @@ ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     touch_zone = EXCLUDED.touch_zone,
     confirmed = EXCLUDED.confirmed,
     rule_version = EXCLUDED.rule_version,
+    basis = EXCLUDED.basis,
+    trend_zone = EXCLUDED.trend_zone,
+    trend_percentile = EXCLUDED.trend_percentile,
+    valuation_zone = EXCLUDED.valuation_zone,
+    valuation_percentile = EXCLUDED.valuation_percentile,
+    valuation_detail = EXCLUDED.valuation_detail,
     computed_at = now();
 
 -- name: DeleteZonesNotIn :exec
@@ -31,6 +39,16 @@ ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
 DELETE FROM cadence_zones
 WHERE symbol = $1 AND timeframe = $2
   AND NOT (period_end = ANY(sqlc.arg(keep)::date[]));
+
+-- name: DeleteLeftoverValuationZones :execrows
+-- After a sweep on the trend lens: drops the monthly rows of every symbol that
+-- still has one written by the valuation lens. All of its monthly rows go, not
+-- only those: what would be left is years old and would be served as current.
+DELETE FROM cadence_zones
+WHERE timeframe = 'M' AND symbol IN (
+    SELECT v.symbol FROM cadence_zones v
+    WHERE v.timeframe = 'M' AND (v.basis = 'valuation' OR v.valuation_detail IS NOT NULL)
+);
 
 -- name: ZonesForSymbol :many
 SELECT * FROM cadence_zones

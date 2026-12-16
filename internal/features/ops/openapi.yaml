@@ -11252,7 +11252,7 @@ components:
         percentile: { type: number, nullable: true }
         sampleCount: { type: integer }
         touchZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null] }
-        ruleVersion: { type: integer, description: "1 when the price trend leads, 2 when valuation leads" }
+        ruleVersion: { type: integer, description: "The rule set the reading was computed with: 1 trend, 2 valuation. Rule set 2 also writes readings that the trend leads, so use basis to know which lens leads." }
         basis: { type: string, enum: [trend, valuation], description: "What zone, percentile and sampleCount come from. A monthly reading falls back to trend when fewer than two multiples can be ranked; the other timeframes are always trend." }
         trendZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The price trend's own zone, before the guards" }
         trendPercentile: { type: number, nullable: true }
@@ -11260,7 +11260,7 @@ components:
         valuationPercentile: { type: number, nullable: true, description: "Median rank of the multiples in the company's own last 10 years, 0 to 1" }
     CadenceValuation:
       type: object
-      description: Why the newest monthly reading has its valuation zone, and the price where each zone starts. Computed from month-end closes and reported quarterly multiples; a quarter counts from 60 to 270 days after it ends.
+      description: The multiples behind the newest monthly reading and the price where each valuation zone starts. Present whenever a multiple has something to show, also when fewer than two can be ranked; the reading is then on the trend basis and every price level is null. Computed from month-end closes and reported quarterly multiples; a quarter counts from 60 to 270 days after it ends.
       required: [asOf, disagree, multiples, priceLevels]
       properties:
         asOf: { type: string, format: date }
@@ -11344,7 +11344,7 @@ components:
                         touchZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null] }
                         basis: { type: string, enum: [trend, valuation] }
                   valuation:
-                    description: Monthly only; null on the other timeframes and without a valuation reading
+                    description: Monthly only; null on the other timeframes, for funds, and when no multiple was ever reported. It can be present while basis is trend (see CadenceValuation).
                     nullable: true
                     allOf:
                       - $ref: '#/components/schemas/CadenceValuation'

@@ -40,6 +40,16 @@ DELETE FROM cadence_zones
 WHERE symbol = $1 AND timeframe = $2
   AND NOT (period_end = ANY(sqlc.arg(keep)::date[]));
 
+-- name: DeleteLeftoverValuationZones :execrows
+-- After a sweep on the trend lens: drops the monthly rows of every symbol that
+-- still has one written by the valuation lens. All of its monthly rows go, not
+-- only those: what would be left is years old and would be served as current.
+DELETE FROM cadence_zones
+WHERE timeframe = 'M' AND symbol IN (
+    SELECT v.symbol FROM cadence_zones v
+    WHERE v.timeframe = 'M' AND (v.basis = 'valuation' OR v.valuation_detail IS NOT NULL)
+);
+
 -- name: ZonesForSymbol :many
 SELECT * FROM cadence_zones
 WHERE symbol = $1 AND timeframe = $2 AND period_end >= sqlc.arg(from_date)::date

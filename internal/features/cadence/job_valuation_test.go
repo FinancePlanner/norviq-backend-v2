@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"norviq-api/internal/features/cadence"
 	"norviq-api/internal/platform/cache"
@@ -215,16 +218,23 @@ func TestZonesJobGuardsValuationWithoutTrend(t *testing.T) {
 // every other symbol.
 func sweepEnv(t *testing.T) (*testutil.App, *marketdata.Service, *atomic.Int32) {
 	t.Helper()
-	calls := &atomic.Int32{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		symbol := r.URL.Query().Get("symbol")
+	return sweepEnvWith(t, func(w http.ResponseWriter, symbol string) {
 		if symbol == "AAPL" {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(financials(symbol, 2))
+	})
+}
+
+// sweepEnvWith follows AAPL and MSFT and counts the fundamentals calls.
+func sweepEnvWith(t *testing.T, answer func(w http.ResponseWriter, symbol string)) (*testutil.App, *marketdata.Service, *atomic.Int32) {
+	t.Helper()
+	calls := &atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		answer(w, r.URL.Query().Get("symbol"))
 	}))
 	t.Cleanup(srv.Close)
 	app := testutil.NewApp(t, nil)
@@ -289,5 +299,164 @@ func TestParseLens(t *testing.T) {
 		if l, ok := cadence.ParseLens(c.raw); l != c.lens || ok != c.ok {
 			t.Errorf("ParseLens(%q) = %s %v", c.raw, l, ok)
 		}
+	}
+}
+
+// With the trend lens every row is what the engine computes on its own, in
+// every timeframe, and no valuation column is filled.
+func TestZonesJobTrendLensUnchanged(t *testing.T) {
+	app, _ := newEnv(t, newGrowthStub(t, 200, "[]"))
+	seedHistory(t, app, barsStart, true)
+	src := &fundamentalsStub{factor: 2}
+	computeWith(t, app, cadence.ComputeOptions{Fundamentals: src, Rules: cadence.DefaultRules})
+	if src.calls != 0 {
+		t.Errorf("%d fundamentals calls", src.calls)
+	}
+	same := func(a, b *float64) bool {
+		return (a == nil) == (b == nil) && (a == nil || math.Abs(*a-*b) < 1e-9)
+	}
+	for _, tf := range cadence.AllTimeframes() {
+		want := cadence.Compute(barsOf(true), tf, cadence.DefaultRules, novNow)
+		rows := rowsFor(t, app, "AAPL", tf)
+		if len(rows) != len(want) || len(rows) == 0 {
+			t.Fatalf("%s: %d rows, want %d", tf, len(rows), len(want))
+		}
+		for i, r := range rows {
+			w := want[i]
+			touch := "<nil>"
+			if w.TouchZone != nil {
+				touch = string(*w.TouchZone)
+			}
+			if !r.PeriodEnd.Equal(w.PeriodEnd) || !r.AsOf.Equal(w.AsOf) || r.Close != w.Close || !same(r.Trend, w.Trend) ||
+				!same(r.Distance, w.Distance) || !same(r.Percentile, w.Percentile) || int(r.SampleCount) != w.SampleCount ||
+				r.Zone != string(w.Zone) || r.CappedZone != string(w.Zone) || str(r.TouchZone) != touch ||
+				r.Confirmed != w.Confirmed || r.RuleVersion != 1 || r.GuardReason != nil {
+				t.Fatalf("%s %s: row %+v, want %+v", tf, r.PeriodEnd.Format("2006-01-02"), r, w)
+			}
+			if r.Basis != "trend" || r.ValuationZone != nil || r.ValuationPercentile != nil || r.ValuationDetail != nil {
+				t.Fatalf("%s %s: valuation columns filled: %+v", tf, r.PeriodEnd.Format("2006-01-02"), r)
+			}
+		}
+	}
+}
+
+// Each multiple must come from its own Finnhub series.
+func TestZonesJobReadsEachMultiple(t *testing.T) {
+	app, _ := newEnv(t, newGrowthStub(t, 200, "[]"))
+	seedHistory(t, app, barsStart, false)
+	computeWith(t, app, cadence.ComputeOptions{Fundamentals: &fundamentalsStub{factor: 1}, Rules: cadence.RulesFor(cadence.LensValuation)})
+	var detail cadence.ValuationDTO
+	if err := json.Unmarshal(newest(rowsFor(t, app, "AAPL", cadence.TimeframeMonth)).ValuationDetail, &detail); err != nil {
+		t.Fatal(err)
+	}
+	got := map[cadence.Metric]float64{}
+	for _, m := range detail.Multiples {
+		if m.Value == nil {
+			t.Fatalf("%s has no value", m.Metric)
+		}
+		got[m.Metric] = *m.Value
+	}
+	// All four use the same close and quarter, so they keep their proportions.
+	for metric, ratio := range map[cadence.Metric]float64{cadence.MetricPS: 5, cadence.MetricPFCF: 25, cadence.MetricEVEBITDA: 14} {
+		if r := got[metric] / got[cadence.MetricPE] * 20; math.Abs(r-ratio) > 1e-6 {
+			t.Errorf("%s = %.4f of a P/E of 20, want %v", metric, r, ratio)
+		}
+	}
+}
+
+// cacheFinancials stores figures for symbol, fetched age ago.
+func cacheFinancials(t *testing.T, app *testutil.App, svc *marketdata.Service, symbol string, age time.Duration) {
+	t.Helper()
+	payload, err := json.Marshal(financials(symbol, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, app, `INSERT INTO basic_financials_cache (id, provider, symbol, payload, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $5)`, uuid.New(), svc.Provider.Name(), symbol, string(payload), time.Now().Add(-age))
+}
+
+// The same key serves the live app: once Finnhub says stop, the sweep asks no
+// more, and symbols with older figures still use them.
+func TestSweepStopsFetchingWhenRateLimited(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "valuation")
+	app, svc, calls := sweepEnvWith(t, func(w http.ResponseWriter, _ string) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	copyHistory(t, app, "NVDA")
+	seedAutobuy(t, app, "NVDA")
+	cacheFinancials(t, app, svc, "AAPL", 48*time.Hour)
+	cacheFinancials(t, app, svc, "MSFT", 48*time.Hour)
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d calls, want the sweep to stop after the first 429", n)
+	}
+	for symbol, want := range map[string]string{"AAPL": "valuation", "MSFT": "valuation", "NVDA": "trend"} {
+		if r := newestBasis(t, app, symbol); r.Basis != want {
+			t.Errorf("%s basis = %s, want %s", symbol, r.Basis, want)
+		}
+	}
+}
+
+func TestSweepPausesOnlyBeforeFetches(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "valuation")
+	var at []time.Time
+	app, svc, _ := sweepEnvWith(t, func(w http.ResponseWriter, symbol string) {
+		at = append(at, time.Now())
+		_ = json.NewEncoder(w).Encode(financials(symbol, 2))
+	})
+	copyHistory(t, app, "NVDA")
+	seedAutobuy(t, app, "NVDA")
+	cacheFinancials(t, app, svc, "MSFT", time.Minute)
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	if len(at) != 2 {
+		t.Fatalf("%d fetches, want AAPL and NVDA only", len(at))
+	}
+	if gap := at[1].Sub(at[0]); gap < 1400*time.Millisecond {
+		t.Errorf("fetches %v apart, want the pause between them", gap)
+	}
+	if r := newestBasis(t, app, "MSFT"); r.Basis != "valuation" {
+		t.Errorf("MSFT basis = %s, want its cached figures used", r.Basis)
+	}
+}
+
+func TestSweepStopsWhenCancelled(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "valuation")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app, svc, calls := sweepEnvWith(t, func(w http.ResponseWriter, symbol string) {
+		cancel()
+		_ = json.NewEncoder(w).Encode(financials(symbol, 2))
+	})
+	cadence.Sweep(ctx, app.Deps, svc, novNow)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d calls after the cancel, want 1", n)
+	}
+	if rows := rowsFor(t, app, "MSFT", cadence.TimeframeMonth); len(rows) != 0 {
+		t.Errorf("MSFT has %d rows, want none", len(rows))
+	}
+}
+
+// Back on trend, a symbol the sweep cannot recompute must not go on serving
+// its old valuation zone.
+func TestSweepTrendLensDropsLeftoverValuation(t *testing.T) {
+	t.Setenv("CADENCE_ZONE_LENS", "valuation")
+	app, svc, _ := sweepEnv(t)
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	if r := newestBasis(t, app, "MSFT"); r.Basis != "valuation" {
+		t.Fatalf("precondition: basis %s", r.Basis)
+	}
+	mustExec(t, app, `DELETE FROM market_history_anchors WHERE instrument_key = 'MSFT'`)
+	t.Setenv("CADENCE_ZONE_LENS", "trend")
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	// All monthly rows go: what is left of them would be years old.
+	if rows := rowsFor(t, app, "MSFT", cadence.TimeframeMonth); len(rows) != 0 {
+		t.Errorf("MSFT still has %d monthly rows, newest %+v", len(rows), newest(rows))
+	}
+	if rows := rowsFor(t, app, "MSFT", cadence.TimeframeWeek); len(rows) == 0 {
+		t.Error("MSFT lost its weekly rows")
+	}
+	if r := newestBasis(t, app, "AAPL"); r.Basis != "trend" {
+		t.Errorf("AAPL basis = %s", r.Basis)
 	}
 }

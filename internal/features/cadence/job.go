@@ -60,24 +60,53 @@ type ComputeOptions struct {
 // minute and the rest of the app uses the same key.
 const fundamentalsPause = 1500 * time.Millisecond
 
-// pacedFundamentals waits between calls, and stops waiting when ctx ends.
+// pacedFundamentals serves a sweep. Figures stored within their TTL cost
+// nothing; a fetch waits its turn. Once the provider answers that it is rate
+// limited, the rest of the sweep uses only what is stored, however old.
 type pacedFundamentals struct {
-	src  FundamentalsSource
-	last time.Time
+	svc     *marketdata.Service
+	last    time.Time
+	limited error
 }
 
 func (p *pacedFundamentals) BasicFinancials(ctx context.Context, symbol string) (marketdata.BasicFinancialsResponse, error) {
-	if wait := fundamentalsPause - time.Since(p.last); !p.last.IsZero() && wait > 0 {
-		timer := time.NewTimer(wait)
+	stored, fresh, ok, err := p.svc.CachedBasicFinancials(ctx, symbol)
+	if err != nil || fresh {
+		return stored, err
+	}
+	err = p.limited
+	if err == nil {
+		if waitErr := p.wait(ctx); waitErr != nil {
+			return marketdata.BasicFinancialsResponse{}, waitErr
+		}
+		resp, fetchErr := p.svc.RefreshBasicFinancials(ctx, symbol)
+		if fetchErr == nil {
+			return resp, nil
+		}
+		if _, limited := marketdata.AsRateLimited(fetchErr); limited {
+			p.limited = fetchErr
+		}
+		err = fetchErr
+	}
+	if ok {
+		return stored, nil
+	}
+	return marketdata.BasicFinancialsResponse{}, err
+}
+
+// wait keeps fetches fundamentalsPause apart, and gives up when ctx ends.
+func (p *pacedFundamentals) wait(ctx context.Context) error {
+	if pause := fundamentalsPause - time.Since(p.last); !p.last.IsZero() && pause > 0 {
+		timer := time.NewTimer(pause)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return marketdata.BasicFinancialsResponse{}, ctx.Err()
+			return ctx.Err()
 		case <-timer.C:
 		}
 	}
 	p.last = time.Now()
-	return p.src.BasicFinancials(ctx, symbol)
+	return nil
 }
 
 // ZonesJob computes the contribution zone of every market.IngestionSymbols
@@ -156,9 +185,10 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 	if !ok {
 		d.Logger.Warn("cadence_zones unknown CADENCE_ZONE_LENS, using trend", "value", s.ZoneLens)
 	}
+	paced := &pacedFundamentals{svc: svc}
 	var fundamentals FundamentalsSource
 	if lens == LensValuation {
-		fundamentals = &pacedFundamentals{src: svc}
+		fundamentals = paced
 	}
 	var valuation, trend, skipped, fundamentalsFailed, failed int
 	for _, sym := range symbols {
@@ -174,6 +204,8 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 			fundamentalsFailed++
 		}
 		switch {
+		case err != nil && ctx.Err() != nil:
+			return // shutting down, not a failure of this symbol
 		case err != nil:
 			failed++
 			d.Logger.Warn("cadence_zones failed", "symbol", sym.Symbol, "error", err)
@@ -183,6 +215,19 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 			trend++
 		default:
 			skipped++
+		}
+	}
+	if paced.limited != nil {
+		d.Logger.Warn("cadence_zones fundamentals rate limited, used stored figures for the rest", "error", paced.limited)
+	}
+	if lens == LensTrend {
+		// Symbols this sweep skipped, or that nobody follows any more, would
+		// go on serving the zone valuation gave them.
+		n, err := cadencedb.New(d.DB).DeleteLeftoverValuationZones(ctx)
+		if err != nil {
+			d.Logger.Warn("cadence_zones leftover valuation zones not removed", "error", err)
+		} else if n > 0 {
+			d.Logger.Info("cadence_zones leftover valuation zones removed", "rows", n)
 		}
 	}
 	d.Logger.Info("cadence_zones swept", "lens", lens, "valuation", valuation, "trend", trend,

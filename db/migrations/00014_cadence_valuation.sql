@@ -9,9 +9,12 @@
 -- are trend rows with the new columns null until the zones job rewrites them.
 --
 -- Goose-only (no Fluent counterpart). Plain ADD COLUMN with a constant default
--- or none, so no table rewrite; the statements are idempotent.
+-- or none, so no table rewrite; the statements are idempotent. ALTER TABLE
+-- still needs a brief ACCESS EXCLUSIVE lock: lock_timeout makes the PreSync
+-- migration fail fast instead of queueing behind live traffic.
 
 -- +goose Up
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE public.cadence_zones
     ADD COLUMN IF NOT EXISTS basis text NOT NULL DEFAULT 'trend',
     ADD COLUMN IF NOT EXISTS trend_zone text,
@@ -21,6 +24,7 @@ ALTER TABLE public.cadence_zones
     ADD COLUMN IF NOT EXISTS valuation_detail jsonb;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE public.cadence_zones
     DROP COLUMN IF EXISTS valuation_detail,
     DROP COLUMN IF EXISTS valuation_percentile,

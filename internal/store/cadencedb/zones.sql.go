@@ -13,6 +13,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteLeftoverValuationZones = `-- name: DeleteLeftoverValuationZones :execrows
+DELETE FROM cadence_zones
+WHERE timeframe = 'M' AND symbol IN (
+    SELECT v.symbol FROM cadence_zones v
+    WHERE v.timeframe = 'M' AND (v.basis = 'valuation' OR v.valuation_detail IS NOT NULL)
+)
+`
+
+// After a sweep on the trend lens: drops the monthly rows of every symbol that
+// still has one written by the valuation lens. All of its monthly rows go, not
+// only those: what would be left is years old and would be served as current.
+func (q *Queries) DeleteLeftoverValuationZones(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLeftoverValuationZones)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteZonesNotIn = `-- name: DeleteZonesNotIn :exec
 DELETE FROM cadence_zones
 WHERE symbol = $1 AND timeframe = $2

@@ -864,6 +864,44 @@ func (s *Service) BasicFinancials(ctx context.Context, rawSymbol string) (BasicF
 	return BasicFinancialsResponse{}, mapProviderError(err, "basic financials")
 }
 
+// CachedBasicFinancials is the stored answer of BasicFinancials, however old,
+// without asking the provider. fresh is true while it is within the TTL; ok is
+// false when nothing usable is stored.
+func (s *Service) CachedBasicFinancials(ctx context.Context, rawSymbol string) (resp BasicFinancialsResponse, fresh, ok bool, err error) {
+	symbol, err := normalizeSymbol(rawSymbol)
+	if err != nil {
+		return BasicFinancialsResponse{}, false, false, err
+	}
+	row, err := s.Q.GetBasicFinancialsCache(ctx, marketdatadb.GetBasicFinancialsCacheParams{Provider: s.Provider.Name(), Symbol: symbol})
+	if noRows(err) {
+		return BasicFinancialsResponse{}, false, false, nil
+	}
+	if err != nil {
+		return BasicFinancialsResponse{}, false, false, err
+	}
+	resp, ok = decodePayload[BasicFinancialsResponse](row.Payload)
+	fresh = ok && isFresh(firstTime(row.UpdatedAt, row.CreatedAt), s.Config.BasicFinancialsTTL, s.now())
+	return resp, fresh, ok, nil
+}
+
+// RefreshBasicFinancials asks the provider and stores the answer. Unlike
+// BasicFinancials it reports a failure instead of hiding it behind an older
+// copy, so a background job can tell that it is being rate limited.
+func (s *Service) RefreshBasicFinancials(ctx context.Context, rawSymbol string) (BasicFinancialsResponse, error) {
+	symbol, err := normalizeSymbol(rawSymbol)
+	if err != nil {
+		return BasicFinancialsResponse{}, err
+	}
+	name := s.Provider.Name()
+	v, err, _ := s.basicFinancialsFlight.Do(name+":"+symbol, func() (any, error) {
+		return s.fetchBasicFinancials(ctx, symbol, name, "market:basic-financials:"+name+":"+symbol)
+	})
+	if err != nil {
+		return BasicFinancialsResponse{}, mapProviderError(err, "basic financials")
+	}
+	return v.(BasicFinancialsResponse), nil
+}
+
 func (s *Service) fetchBasicFinancials(ctx context.Context, symbol, providerName, key string) (BasicFinancialsResponse, error) {
 	fresh, err := s.Provider.BasicFinancials(ctx, symbol)
 	if err != nil {

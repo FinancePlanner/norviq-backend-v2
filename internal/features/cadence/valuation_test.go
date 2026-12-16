@@ -416,3 +416,41 @@ func TestPriceLevelsSubDollarTick(t *testing.T) {
 		t.Errorf("x2 = %v, want four decimals", *l.X2)
 	}
 }
+
+// The rules below hold through ComputeValuation, not only in the helpers.
+func TestValuationZeroCountsAsUndefined(t *testing.T) {
+	zero := ranked(4)
+	zero[20].Value = 0
+	v := newestValuation(t, constantPrice(), map[Metric][]Ratio{MetricPE: ranked(2), MetricPS: ranked(4), MetricPFCF: zero}, valuationNow)
+	if fcf := multipleOf(t, v, MetricPFCF); fcf.Status != MultipleUndefined || !near(fcf.Percentile, 1) {
+		t.Errorf("pfcf = %s %v, want undefined, rank 1", fcf.Status, show(fcf.Percentile))
+	}
+}
+
+func TestValuationIgnoresAnExpiredQuarter(t *testing.T) {
+	old := ranked(4)[:18] // the newest one ended 2024-06-15, 350 days earlier
+	v := newestValuation(t, constantPrice(), map[Metric][]Ratio{MetricPE: old}, valuationNow)
+	if pe := multipleOf(t, v, MetricPE); pe.Value != nil || pe.Status == MultipleValid {
+		t.Errorf("pe = %s %v, want no value from an expired quarter", pe.Status, show(pe.Value))
+	}
+}
+
+func TestValuationNeedsACloseNearTheQuarterEnd(t *testing.T) {
+	end := d(2025, 3, 15)
+	for _, c := range []struct {
+		lastClose time.Time
+		want      int
+	}{{end.AddDate(0, 0, -7), 1}, {end.AddDate(0, 0, -8), 0}} {
+		if qs := quartersOf([]Bar{{Date: c.lastClose, Close: 100}}, []Ratio{{QuarterEnd: end, Value: 20}}); len(qs) != c.want {
+			t.Errorf("last close %s: %d quarters, want %d", c.lastClose.Format(dateLayout), len(qs), c.want)
+		}
+	}
+}
+
+func TestValuationKeepsTheLastOfDuplicateQuarters(t *testing.T) {
+	end := d(2025, 3, 15)
+	qs := quartersOf([]Bar{{Date: end, Close: 100}}, []Ratio{{QuarterEnd: end, Value: 20}, {QuarterEnd: end, Value: 25}})
+	if len(qs) != 1 || qs[0].driver != 4 {
+		t.Errorf("quarters = %+v, want one with driver 4", qs)
+	}
+}

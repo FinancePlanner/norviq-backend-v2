@@ -84,6 +84,8 @@ func newEnv(t *testing.T, stub *growthStub) (*testutil.App, *marketdata.Service)
 		marketdata.Settings{FMPAPIKey: "test", FMPBaseURL: stub.srv.URL, FMPSymbolTier: "premium"},
 		marketdatadb.New(app.Deps.DB), nil, &http.Client{Timeout: 5 * time.Second}, slog.New(slog.DiscardHandler))
 	svc.Cache = cache.NewMemory()
+	svc.Instruments = &instrumentStub{} // never the real Yahoo in tests
+	cadence.SetInstrumentPause(t, 0)
 	return app, svc
 }
 
@@ -433,6 +435,8 @@ func TestComputeSymbolWithoutFMPIsUnchecked(t *testing.T) {
 	svc := marketdata.NewFromSettings(marketdata.Settings{},
 		marketdatadb.New(app.Deps.DB), nil, &http.Client{Timeout: 5 * time.Second}, slog.New(slog.DiscardHandler))
 	svc.Cache = cache.NewMemory()
+	svc.Instruments = &instrumentStub{} // never the real Yahoo in tests
+	cadence.SetInstrumentPause(t, 0)
 	seedHistory(t, app, barsStart, true)
 	compute(t, app, svc, "AAPL", novNow)
 	last := newest(rowsFor(t, app, "AAPL", cadence.TimeframeMonth))
@@ -444,9 +448,14 @@ func TestComputeSymbolWithoutFMPIsUnchecked(t *testing.T) {
 func TestComputeSymbolETFSkipsGuard(t *testing.T) {
 	stub := newGrowthStub(t, 200, weakGrowth)
 	app, svc := newEnv(t, stub)
-	seedStock(t, app, "aapl", "etf")
 	seedHistory(t, app, barsStart, true)
-	compute(t, app, svc, "AAPL", novNow)
+	if err := cadence.ComputeSymbol(context.Background(), app.Deps, cadence.ComputeOptions{
+		Growth:      svc,
+		Instruments: &instrumentStub{types: map[string]string{"AAPL": "ETF"}},
+		Rules:       cadence.DefaultRules,
+	}, "AAPL", novNow); err != nil {
+		t.Fatalf("ComputeSymbol: %v", err)
+	}
 
 	if n := stub.calls.Load(); n != 0 {
 		t.Fatalf("%d growth requests reached the stub for an ETF", n)

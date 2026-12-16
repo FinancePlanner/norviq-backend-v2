@@ -175,9 +175,12 @@ func TestZonesJobSwitchBackClearsValuation(t *testing.T) {
 func TestZonesJobSkipsFundamentalsForETF(t *testing.T) {
 	app, _ := newEnv(t, newGrowthStub(t, 200, "[]"))
 	seedHistory(t, app, barsStart, false)
-	seedStock(t, app, "AAPL", "etf")
 	src := &fundamentalsStub{factor: 2}
-	computeWith(t, app, cadence.ComputeOptions{Fundamentals: src, Rules: cadence.RulesFor(cadence.LensValuation)})
+	computeWith(t, app, cadence.ComputeOptions{
+		Fundamentals: src,
+		Instruments:  &instrumentStub{types: map[string]string{"AAPL": "ETF"}},
+		Rules:        cadence.RulesFor(cadence.LensValuation),
+	})
 	if src.calls != 0 {
 		t.Errorf("%d fundamentals calls for an ETF", src.calls)
 	}
@@ -242,6 +245,8 @@ func sweepEnvWith(t *testing.T, answer func(w http.ResponseWriter, symbol string
 		marketdata.Settings{FinnhubAPIKey: "test", FinnhubBaseURL: srv.URL},
 		marketdatadb.New(app.Deps.DB), nil, &http.Client{Timeout: 5 * time.Second}, slog.New(slog.DiscardHandler))
 	svc.Cache = cache.NewMemory()
+	svc.Instruments = &instrumentStub{} // never the real Yahoo in tests
+	cadence.SetInstrumentPause(t, 0)
 	seedHistory(t, app, barsStart, false)
 	copyHistory(t, app, "MSFT")
 	seedAutobuy(t, app, "AAPL")

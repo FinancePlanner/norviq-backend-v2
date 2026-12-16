@@ -63,10 +63,15 @@ FROM cadence_zones
 WHERE symbol = ANY(sqlc.arg(symbols)::text[]) AND timeframe = $1
 ORDER BY symbol, confirmed, period_end DESC;
 
--- name: SymbolIsETF :one
-SELECT EXISTS (
-    SELECT 1 FROM stocks WHERE upper(symbol) = upper(sqlc.arg(symbol)::text) AND category = 'etf'
-) AS is_etf;
+-- name: GetInstrumentType :one
+SELECT instrument_type, checked_at FROM cadence_instrument_types
+WHERE symbol = upper(sqlc.arg(symbol)::text);
+
+-- name: UpsertInstrumentType :exec
+INSERT INTO cadence_instrument_types (symbol, instrument_type, checked_at)
+VALUES (upper(sqlc.arg(symbol)::text), sqlc.arg(instrument_type), sqlc.arg(checked_at))
+ON CONFLICT (symbol) DO UPDATE
+SET instrument_type = EXCLUDED.instrument_type, checked_at = EXCLUDED.checked_at;
 
 -- name: UserHoldingSymbols :many
 -- Real holdings only: an open position in an active, actual portfolio.

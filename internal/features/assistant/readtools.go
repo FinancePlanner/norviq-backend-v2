@@ -358,6 +358,8 @@ func activityLabel(tool string) string {
 		return "Reading news sentiment…"
 	case trendingSentimentToolName:
 		return "Reading trending news sentiment…"
+	case webSearchToolName:
+		return "Searching the web…"
 	case "get_insights":
 		return "Reading market insights…"
 	case "get_financial_goals":

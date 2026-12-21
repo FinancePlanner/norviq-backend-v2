@@ -31,6 +31,39 @@ func (q *Queries) EnsureOnboardingState(ctx context.Context, arg EnsureOnboardin
 	return err
 }
 
+const insertOnboardingAnswersIfAbsent = `-- name: InsertOnboardingAnswersIfAbsent :execrows
+INSERT INTO onboarding_answers (id, user_id, goal, pain_points, holdings_preference, spending_preference, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+ON CONFLICT (user_id) DO NOTHING
+`
+
+type InsertOnboardingAnswersIfAbsentParams struct {
+	ID                 uuid.UUID
+	UserID             uuid.UUID
+	Goal               *string
+	PainPoints         []string
+	HoldingsPreference []string
+	SpendingPreference []string
+	Now                time.Time
+}
+
+// First write wins: an existing row is left exactly as it is.
+func (q *Queries) InsertOnboardingAnswersIfAbsent(ctx context.Context, arg InsertOnboardingAnswersIfAbsentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertOnboardingAnswersIfAbsent,
+		arg.ID,
+		arg.UserID,
+		arg.Goal,
+		arg.PainPoints,
+		arg.HoldingsPreference,
+		arg.SpendingPreference,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const latchFirstBudget = `-- name: LatchFirstBudget :exec
 INSERT INTO onboarding_state (id, user_id, first_budget_at, created_at, updated_at)
 VALUES ($1, $2, NOW(), NOW(), NOW())
@@ -82,6 +115,65 @@ func (q *Queries) LatchFirstHolding(ctx context.Context, arg LatchFirstHoldingPa
 	return err
 }
 
+const onboardingAnswersByUser = `-- name: OnboardingAnswersByUser :many
+
+SELECT id, user_id, goal, pain_points, holdings_preference, spending_preference, created_at, updated_at FROM onboarding_answers WHERE user_id = $1 LIMIT 1
+`
+
+// Onboarding answers (identity/onboarding_answers.go).
+func (q *Queries) OnboardingAnswersByUser(ctx context.Context, userID uuid.UUID) ([]OnboardingAnswer, error) {
+	rows, err := q.db.Query(ctx, onboardingAnswersByUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OnboardingAnswer{}
+	for rows.Next() {
+		var i OnboardingAnswer
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Goal,
+			&i.PainPoints,
+			&i.HoldingsPreference,
+			&i.SpendingPreference,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const onboardingGoalByUser = `-- name: OnboardingGoalByUser :many
+SELECT goal FROM onboarding_answers WHERE user_id = $1 LIMIT 1
+`
+
+func (q *Queries) OnboardingGoalByUser(ctx context.Context, userID uuid.UUID) ([]*string, error) {
+	rows, err := q.db.Query(ctx, onboardingGoalByUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []*string{}
+	for rows.Next() {
+		var goal *string
+		if err := rows.Scan(&goal); err != nil {
+			return nil, err
+		}
+		items = append(items, goal)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const onboardingStateByUser = `-- name: OnboardingStateByUser :one
 SELECT id, user_id, funnel_step, funnel_completed_at, first_holding_at, first_budget_at, first_goal_at, guided_start_dismissed_at, created_at, updated_at FROM onboarding_state WHERE user_id = $1 LIMIT 1
 `
@@ -102,6 +194,39 @@ func (q *Queries) OnboardingStateByUser(ctx context.Context, userID uuid.UUID) (
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const replaceOnboardingAnswers = `-- name: ReplaceOnboardingAnswers :exec
+INSERT INTO onboarding_answers (id, user_id, goal, pain_points, holdings_preference, spending_preference, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+ON CONFLICT (user_id) DO UPDATE
+SET goal = EXCLUDED.goal, pain_points = EXCLUDED.pain_points,
+    holdings_preference = EXCLUDED.holdings_preference,
+    spending_preference = EXCLUDED.spending_preference, updated_at = EXCLUDED.updated_at
+`
+
+type ReplaceOnboardingAnswersParams struct {
+	ID                 uuid.UUID
+	UserID             uuid.UUID
+	Goal               *string
+	PainPoints         []string
+	HoldingsPreference []string
+	SpendingPreference []string
+	Now                time.Time
+}
+
+// The explicit edit: the whole answer set is replaced.
+func (q *Queries) ReplaceOnboardingAnswers(ctx context.Context, arg ReplaceOnboardingAnswersParams) error {
+	_, err := q.db.Exec(ctx, replaceOnboardingAnswers,
+		arg.ID,
+		arg.UserID,
+		arg.Goal,
+		arg.PainPoints,
+		arg.HoldingsPreference,
+		arg.SpendingPreference,
+		arg.Now,
+	)
+	return err
 }
 
 const saveOnboardingState = `-- name: SaveOnboardingState :exec

@@ -33,12 +33,15 @@ type Service struct {
 	// Spark is Yahoo's spark endpoint, for the large-cap heatmap.
 	Spark SparkSource
 	// Daily is Yahoo's daily history, for the history ingestion job.
-	Daily  DailySource
-	Config CacheConfig
-	Tier   FMPAccessTier
-	Q      marketdatadb.Querier
-	Cache  cache.Cache
-	Logger *slog.Logger
+	Daily DailySource
+	// Instruments is Yahoo's name for what a symbol is (ETF, EQUITY, ...),
+	// for the Cadence zones job.
+	Instruments InstrumentSource
+	Config      CacheConfig
+	Tier        FMPAccessTier
+	Q           marketdatadb.Querier
+	Cache       cache.Cache
+	Logger      *slog.Logger
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 
@@ -47,6 +50,12 @@ type Service struct {
 
 // ProviderYahoo is the provider name stored with Yahoo's daily bars.
 const ProviderYahoo = "yahoo"
+
+// InstrumentSource names what a symbol is (yahoochart.Client): "ETF",
+// "EQUITY", "MUTUALFUND", ... and "" when unknown.
+type InstrumentSource interface {
+	InstrumentType(ctx context.Context, symbol string) (string, error)
+}
 
 // DailySource is a provider of daily closes by date range
 // (yahoochart.Client).
@@ -85,15 +94,16 @@ func NewFromSettings(s Settings, q marketdatadb.Querier, rdb redis.UniversalClie
 	}
 	yahoo := yahoochart.New(yahoochart.Settings{BaseURL: s.YahooBaseURL}.ResolveBaseURL(), client, logger)
 	return &Service{
-		Provider: provider,
-		FMP:      fmp,
-		Spark:    yahoo,
-		Daily:    yahoo,
-		Config:   cfg,
-		Tier:     ParseTier(s.FMPSymbolTier),
-		Q:        q,
-		Cache:    redisCache,
-		Logger:   logger,
+		Provider:    provider,
+		FMP:         fmp,
+		Spark:       yahoo,
+		Daily:       yahoo,
+		Instruments: yahoo,
+		Config:      cfg,
+		Tier:        ParseTier(s.FMPSymbolTier),
+		Q:           q,
+		Cache:       redisCache,
+		Logger:      logger,
 	}
 }
 

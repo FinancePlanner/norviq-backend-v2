@@ -55,9 +55,15 @@ func (c *Client) DailyHistory(ctx context.Context, symbol string, from, to time.
 
 // getDaily is get with the status code checked. A 404 is (nil, nil).
 func (c *Client) getDaily(ctx context.Context, chartSymbol string, from, to time.Time) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, dailyTimeout)
-	defer cancel()
 	u := fmt.Sprintf("%s%s?period1=%d&period2=%d&interval=1d", c.BaseURL, EncodeSymbol(chartSymbol), from.Unix(), to.Unix())
+	return c.getChecked(ctx, u, dailyTimeout)
+}
+
+// getChecked fetches u with the status code checked: 200 is the body, 404 is
+// (nil, nil), anything else a *StatusError.
+func (c *Client) getChecked(ctx context.Context, u string, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return nil, err

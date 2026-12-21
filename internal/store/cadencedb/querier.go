@@ -11,14 +11,19 @@ import (
 )
 
 type Querier interface {
+	// After a sweep on the trend lens: drops the monthly rows of every symbol that
+	// still has one written by the valuation lens. All of its monthly rows go, not
+	// only those: what would be left is years old and would be served as current.
+	DeleteLeftoverValuationZones(ctx context.Context) (int64, error)
 	// Removes periods the engine no longer returns (the 21 year window slid
 	// forward, or the history became shorter). An empty keep list removes every
 	// row of the timeframe.
 	DeleteZonesNotIn(ctx context.Context, arg DeleteZonesNotInParams) error
+	GetInstrumentType(ctx context.Context, symbol string) (GetInstrumentTypeRow, error)
 	// Per symbol, the newest confirmed row and the newest row overall (they are
 	// the same row when the newest period is confirmed).
 	LatestZonesForSymbols(ctx context.Context, arg LatestZonesForSymbolsParams) ([]CadenceZone, error)
-	SymbolIsETF(ctx context.Context, symbol string) (bool, error)
+	UpsertInstrumentType(ctx context.Context, arg UpsertInstrumentTypeParams) error
 	// Cadence zones: the zones job writes, the read endpoints read.
 	UpsertZone(ctx context.Context, arg UpsertZoneParams) error
 	// The user's newest valuation per symbol: its bull range high feeds the

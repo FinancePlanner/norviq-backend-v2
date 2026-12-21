@@ -10,8 +10,8 @@ import (
 const periodReturnsBatchLimit = 20
 
 // PeriodReturns is periodReturns(symbol:). It never fails on upstream
-// trouble: a missing FMP key or an FMP error answers empty windows, and an
-// answer without a usable window is not cached.
+// trouble: a missing FMP key or an FMP error falls back to the stored daily
+// bars, and an answer without a usable window is not cached.
 func (s *Service) PeriodReturns(ctx context.Context, rawSymbol string) (StockPeriodReturnsResponse, error) {
 	symbol, err := normalizeSymbol(rawSymbol)
 	if err != nil {
@@ -56,19 +56,28 @@ func (s *Service) loadPeriodReturns(ctx context.Context, symbol string) StockPer
 	if s.Cache.Get(ctx, key, &cached) {
 		return cached
 	}
-	empty := StockPeriodReturnsResponse{Symbol: symbol}
+	resp := StockPeriodReturnsResponse{Symbol: symbol}
 	if s.FMP == nil {
 		s.logger().Warn("market.returns missing_fmp", "symbol", symbol)
-		return empty
-	}
-	items, err := s.FMP.StockPriceChange(ctx, symbol)
-	if err != nil {
+	} else if items, err := s.FMP.StockPriceChange(ctx, symbol); err != nil {
 		s.logger().Warn("market.returns degraded", "symbol", symbol, "error", err)
-		return empty
+	} else if len(items) > 0 {
+		resp.ThreeMonth, resp.SixMonth, resp.YearToDate, resp.OneYear = items[0].ThreeMonth, items[0].SixMonth, items[0].YearToDate, items[0].OneYear
 	}
-	resp := empty
-	if len(items) > 0 {
-		resp.ThreeMonth, resp.SixMonth, resp.YearToDate = items[0].ThreeMonth, items[0].SixMonth, items[0].YearToDate
+	// FMP does not cover every symbol the history job stores bars for (Yahoo
+	// is its fallback). Without any FMP window every window comes from those
+	// bars; with some, only the one-year window FMP left out does, so the
+	// figures of one answer are not a mix of two sources beyond that.
+	if fromFMP := resp.HasUsableWindows(); !fromFMP || resp.OneYear == nil {
+		if bars, ok := s.storedBarReturns(ctx, symbol); ok {
+			if !fromFMP {
+				resp.ThreeMonth, resp.SixMonth, resp.YearToDate = bars.ThreeMonth, bars.SixMonth, bars.YearToDate
+			}
+			resp.OneYear = bars.OneYear
+			if !fromFMP || bars.OneYear != nil {
+				resp.AsOf = ptr(FormatDateOnly(bars.AsOf))
+			}
+		}
 	}
 	if !resp.HasUsableWindows() {
 		s.logger().Warn("market.returns skip_cache empty", "symbol", symbol)

@@ -376,6 +376,11 @@ func queryItemEscape(s string) string {
 	return strings.ReplaceAll(e, "%2B", "+")
 }
 
+// upstreamRequestTimeout bounds one request to a third party that has no
+// deadline of its own, body included. A stalled connection then fails that
+// request instead of holding the daily job until the pod restarts.
+const upstreamRequestTimeout = 30 * time.Second
+
 func httpClient(c *http.Client) *http.Client {
 	if c == nil {
 		return http.DefaultClient

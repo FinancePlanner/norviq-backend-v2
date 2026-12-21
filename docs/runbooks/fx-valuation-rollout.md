@@ -134,6 +134,10 @@ existing responses return. Everything else keeps its value:
   - scenario snapshot cash, which no longer gets a false `USD` to base conversion;
   - `GET /v1/portfolios/{id}/accounts`, which returns the manual account's new `baseCurrency`
     and `updatedAt` after `00013` or adoption.
+- A manual cash position saved with a blank currency (`POST` and `PUT
+  /v1/portfolios/{id}/cash`) is stored in the portfolio's base currency, or `USD` when
+  that is not a three-letter code, and the response returns that code (owner decision, 2026-12-13). Before, it
+  was stored blank. A code that is sent is stored as before.
 - The IBKR gateway stores every ledger currency except `BASE` (owner decision (b): `BASE` is
   ignored whenever the account has per-currency rows). This changes flag-off cash totals and
   the insights `cashBuffer` for IBKR cash, and a ledger currency outside the old seven is now
@@ -247,7 +251,7 @@ SELECT quote, max(date) AS latest FROM fx_daily_rates
 WHERE base = 'EUR'
 GROUP BY 1 ORDER BY 1;
 
--- Plan B checks (7)-(12). "Held" means a stock row in an actual, non-archived portfolio,
+-- Plan B checks (7)-(13). "Held" means a stock row in an actual, non-archived portfolio,
 -- the set every cross-portfolio total reads.
 
 -- (7) Non-US exchange-suffix symbols whose latest stored quote or bar currency is USD
@@ -393,6 +397,11 @@ WHERE pl.mode = 'actual' AND pl.archived_at IS NULL
               WHERE cb.account_id = a.id AND upper(btrim(cb.currency)) = 'BASE')
   AND NOT EXISTS (SELECT 1 FROM cash_balances cb
                   WHERE cb.account_id = a.id AND upper(btrim(cb.currency)) <> 'BASE');
+
+-- (13) Manual cash positions and portfolios whose currency is not a three-letter code,
+--      blank included. Neither finds a rate. Expect 0 and 0. Counts only.
+SELECT (SELECT count(*) FROM portfolio_cash_positions WHERE upper(btrim(currency)) !~ '^[A-Z]{3}$') AS cash_positions,
+       (SELECT count(*) FROM portfolio_lists WHERE upper(btrim(base_currency)) !~ '^[A-Z]{3}$') AS portfolios;
 ```
 
 Checks (2) and (3) are the owner decision R25 in the plan's "Deliberate refinement of the
@@ -516,14 +525,12 @@ merges) are done: see "At the flip" and the flag-off list above.
    - (b) Broker rows with the code `BASE` are ignored whenever the account has per-currency
      rows. The IBKR gateway no longer stores them.
 
-   This is resolved only for the readers named above. Portfolio compare (item 2) still adds
-   cash unconverted. Snapshots taken with the flag on before this
+   Portfolio compare converts its cash too (item 2). Snapshots taken with the flag on before this
    release was deployed hold the old cash amounts (`fx_converted = true`) and a rollback does
    not rewrite them: if staging was flipped earlier, delete its snapshots with
    `portfolio_value_snapshots.fx_converted = true` after this release is deployed.
-2. Portfolio compare (`GET /v1/portfolios/compare`) returns raw holdings and raw cash,
-   unconverted, with the flag on or off. With the flag on it shows mixed-currency cash as one
-   number.
+2. Resolved: portfolio compare (`GET /v1/portfolios/compare`) returned raw holdings and raw
+   cash, unconverted, with the flag on or off. See "Plan B at the flip".
 3. Resolved: logged trades (the assistant's trade card) stored no currency on the holding,
    averaged a buy into a row of any currency, and labelled the transaction of a trade that
    states none with the account's base, so its realized P&L counted 1:1. See "Logged trades"
@@ -532,11 +539,11 @@ merges) are done: see "At the flip" and the flag-off list above.
    own file.
 4. Owner decisions R-a and R-c (below), with the counts from checks (8) and (9) recorded
    (decision G2 is the owner's sign-off on both at the flip).
-5. A blank cash-position currency. A manual cash position may be saved with a blank currency,
-   which is keyed `""`: it finds no rate, so it is never counted 1:1, but `""` then appears
-   in `fxMissing` (net worth, the summaries, the snapshot's `fx_missing`, insights), a
-   confusing notice. Reject a blank cash-position currency on write, or key it as the list's
-   base currency (the rule holdings use for an unset code), before the flip.
+5. Resolved: a manual cash position could be saved with a blank currency, which finds no rate
+   and appeared as `""` in `fxMissing`. A blank one now takes the portfolio's base currency
+   (see the flag-off list above). A row stored blank before this release is not rewritten:
+   check (13) counts them, and any needs its currency set before the flip. Until then, cloning
+   its portfolio copies the blank code.
 
 ### Before the flip: follow-up work
 
@@ -602,7 +609,7 @@ currencies in one list (first item below):
       request failed outright. Find out why before the flip.
    3. Run `norviq-api fx-backfill` once over the snapshot range (prerequisite 1). The tick
       heals only a gap at the end of a series, not a hole in the middle.
-   4. Run check (12), both statements, and record the counts.
+   4. Run check (12), both statements, and check (13), and record the counts.
 1. Infra PR: set `FX_VALUATION_ENABLED=true` on staging, after this release is deployed and
    the steps above are done. `V2_JOBS` is already `all`.
 2. On staging, run check (6): for each currency in use, `max(date)` must be the latest
@@ -656,6 +663,17 @@ It also feeds `financialHealth`'s cash coverage.
 
 ### Plan B at the flip
 
+- Portfolio compare converts (it compares cost, shares x buy price, as before). Each side's
+  `totalValue` and `cashBalance` are in that portfolio's own base currency. `leftValue`,
+  `rightValue` and `valueDifference` are in the left portfolio's base (owner decision,
+  2026-12-13), named in the new `currency` field, and the weights are shares of each side's own
+  total. A holding with no stored currency is in its cached quote's, else that of its last
+  stored close (at most 31 days old), else its portfolio's base. An amount with no rate into
+  the currency it is shown in is left out, its currency is listed in the new `fxMissing`, and
+  its symbol is not in `holdings`. When the two bases differ and the right one has no rate, the
+  right total still counts what is already in that base, and the right-hand symbols are not in
+  `holdings`. With the flag off the response is unchanged and has neither field. The iOS compare screen reads neither: it
+  shows the differences with no currency and leaves these symbols out without a notice.
 - Cross-portfolio totals (dashboard, why-moved, statistics overview, reports overview, the
   all-portfolios summary, performance and sector exposure, the planning prefill, net worth)
   are in the display currency and come from one run: net worth `latest.value` = summary

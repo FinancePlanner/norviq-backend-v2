@@ -33,12 +33,15 @@ type Service struct {
 	// Spark is Yahoo's spark endpoint, for the large-cap heatmap.
 	Spark SparkSource
 	// Daily is Yahoo's daily history, for the history ingestion job.
-	Daily  DailySource
-	Config CacheConfig
-	Tier   FMPAccessTier
-	Q      marketdatadb.Querier
-	Cache  cache.Cache
-	Logger *slog.Logger
+	Daily DailySource
+	// Instruments is Yahoo's name for what a symbol is (ETF, EQUITY, ...),
+	// for the Cadence zones job.
+	Instruments InstrumentSource
+	Config      CacheConfig
+	Tier        FMPAccessTier
+	Q           marketdatadb.Querier
+	Cache       cache.Cache
+	Logger      *slog.Logger
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 
@@ -47,6 +50,12 @@ type Service struct {
 
 // ProviderYahoo is the provider name stored with Yahoo's daily bars.
 const ProviderYahoo = "yahoo"
+
+// InstrumentSource names what a symbol is (yahoochart.Client): "ETF",
+// "EQUITY", "MUTUALFUND", ... and "" when unknown.
+type InstrumentSource interface {
+	InstrumentType(ctx context.Context, symbol string) (string, error)
+}
 
 // DailySource is a provider of daily closes by date range
 // (yahoochart.Client).
@@ -85,15 +94,16 @@ func NewFromSettings(s Settings, q marketdatadb.Querier, rdb redis.UniversalClie
 	}
 	yahoo := yahoochart.New(yahoochart.Settings{BaseURL: s.YahooBaseURL}.ResolveBaseURL(), client, logger)
 	return &Service{
-		Provider: provider,
-		FMP:      fmp,
-		Spark:    yahoo,
-		Daily:    yahoo,
-		Config:   cfg,
-		Tier:     ParseTier(s.FMPSymbolTier),
-		Q:        q,
-		Cache:    redisCache,
-		Logger:   logger,
+		Provider:    provider,
+		FMP:         fmp,
+		Spark:       yahoo,
+		Daily:       yahoo,
+		Instruments: yahoo,
+		Config:      cfg,
+		Tier:        ParseTier(s.FMPSymbolTier),
+		Q:           q,
+		Cache:       redisCache,
+		Logger:      logger,
 	}
 }
 
@@ -862,6 +872,44 @@ func (s *Service) BasicFinancials(ctx context.Context, rawSymbol string) (BasicF
 		}
 	}
 	return BasicFinancialsResponse{}, mapProviderError(err, "basic financials")
+}
+
+// CachedBasicFinancials is the stored answer of BasicFinancials, however old,
+// without asking the provider. fresh is true while it is within the TTL; ok is
+// false when nothing usable is stored.
+func (s *Service) CachedBasicFinancials(ctx context.Context, rawSymbol string) (resp BasicFinancialsResponse, fresh, ok bool, err error) {
+	symbol, err := normalizeSymbol(rawSymbol)
+	if err != nil {
+		return BasicFinancialsResponse{}, false, false, err
+	}
+	row, err := s.Q.GetBasicFinancialsCache(ctx, marketdatadb.GetBasicFinancialsCacheParams{Provider: s.Provider.Name(), Symbol: symbol})
+	if noRows(err) {
+		return BasicFinancialsResponse{}, false, false, nil
+	}
+	if err != nil {
+		return BasicFinancialsResponse{}, false, false, err
+	}
+	resp, ok = decodePayload[BasicFinancialsResponse](row.Payload)
+	fresh = ok && isFresh(firstTime(row.UpdatedAt, row.CreatedAt), s.Config.BasicFinancialsTTL, s.now())
+	return resp, fresh, ok, nil
+}
+
+// RefreshBasicFinancials asks the provider and stores the answer. Unlike
+// BasicFinancials it reports a failure instead of hiding it behind an older
+// copy, so a background job can tell that it is being rate limited.
+func (s *Service) RefreshBasicFinancials(ctx context.Context, rawSymbol string) (BasicFinancialsResponse, error) {
+	symbol, err := normalizeSymbol(rawSymbol)
+	if err != nil {
+		return BasicFinancialsResponse{}, err
+	}
+	name := s.Provider.Name()
+	v, err, _ := s.basicFinancialsFlight.Do(name+":"+symbol, func() (any, error) {
+		return s.fetchBasicFinancials(ctx, symbol, name, "market:basic-financials:"+name+":"+symbol)
+	})
+	if err != nil {
+		return BasicFinancialsResponse{}, mapProviderError(err, "basic financials")
+	}
+	return v.(BasicFinancialsResponse), nil
 }
 
 func (s *Service) fetchBasicFinancials(ctx context.Context, symbol, providerName, key string) (BasicFinancialsResponse, error) {

@@ -10,6 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
+type OnboardingAnswer struct {
+	ID                 uuid.UUID
+	UserID             uuid.UUID
+	Goal               *string
+	PainPoints         []string
+	HoldingsPreference []string
+	SpendingPreference []string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
 type OnboardingState struct {
 	ID                     uuid.UUID
 	UserID                 uuid.UUID

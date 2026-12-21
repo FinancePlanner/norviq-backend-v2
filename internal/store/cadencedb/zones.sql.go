@@ -7,10 +7,30 @@ package cadencedb
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+const deleteLeftoverValuationZones = `-- name: DeleteLeftoverValuationZones :execrows
+DELETE FROM cadence_zones
+WHERE timeframe = 'M' AND symbol IN (
+    SELECT v.symbol FROM cadence_zones v
+    WHERE v.timeframe = 'M' AND (v.basis = 'valuation' OR v.valuation_detail IS NOT NULL)
+)
+`
+
+// After a sweep on the trend lens: drops the monthly rows of every symbol that
+// still has one written by the valuation lens. All of its monthly rows go, not
+// only those: what would be left is years old and would be served as current.
+func (q *Queries) DeleteLeftoverValuationZones(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLeftoverValuationZones)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const deleteZonesNotIn = `-- name: DeleteZonesNotIn :exec
 DELETE FROM cadence_zones
@@ -32,8 +52,25 @@ func (q *Queries) DeleteZonesNotIn(ctx context.Context, arg DeleteZonesNotInPara
 	return err
 }
 
+const getInstrumentType = `-- name: GetInstrumentType :one
+SELECT instrument_type, checked_at FROM cadence_instrument_types
+WHERE symbol = upper($1::text)
+`
+
+type GetInstrumentTypeRow struct {
+	InstrumentType string
+	CheckedAt      time.Time
+}
+
+func (q *Queries) GetInstrumentType(ctx context.Context, symbol string) (GetInstrumentTypeRow, error) {
+	row := q.db.QueryRow(ctx, getInstrumentType, symbol)
+	var i GetInstrumentTypeRow
+	err := row.Scan(&i.InstrumentType, &i.CheckedAt)
+	return i, err
+}
+
 const latestZonesForSymbols = `-- name: LatestZonesForSymbols :many
-SELECT DISTINCT ON (symbol, confirmed) symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at
+SELECT DISTINCT ON (symbol, confirmed) symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail, short_history, history_months, price_levels
 FROM cadence_zones
 WHERE symbol = ANY($2::text[]) AND timeframe = $1
 ORDER BY symbol, confirmed, period_end DESC
@@ -73,6 +110,15 @@ func (q *Queries) LatestZonesForSymbols(ctx context.Context, arg LatestZonesForS
 			&i.Confirmed,
 			&i.RuleVersion,
 			&i.ComputedAt,
+			&i.Basis,
+			&i.TrendZone,
+			&i.TrendPercentile,
+			&i.ValuationZone,
+			&i.ValuationPercentile,
+			&i.ValuationDetail,
+			&i.ShortHistory,
+			&i.HistoryMonths,
+			&i.PriceLevels,
 		); err != nil {
 			return nil, err
 		}
@@ -84,17 +130,22 @@ func (q *Queries) LatestZonesForSymbols(ctx context.Context, arg LatestZonesForS
 	return items, nil
 }
 
-const symbolIsETF = `-- name: SymbolIsETF :one
-SELECT EXISTS (
-    SELECT 1 FROM stocks WHERE upper(symbol) = upper($1::text) AND category = 'etf'
-) AS is_etf
+const upsertInstrumentType = `-- name: UpsertInstrumentType :exec
+INSERT INTO cadence_instrument_types (symbol, instrument_type, checked_at)
+VALUES (upper($1::text), $2, $3)
+ON CONFLICT (symbol) DO UPDATE
+SET instrument_type = EXCLUDED.instrument_type, checked_at = EXCLUDED.checked_at
 `
 
-func (q *Queries) SymbolIsETF(ctx context.Context, symbol string) (bool, error) {
-	row := q.db.QueryRow(ctx, symbolIsETF, symbol)
-	var is_etf bool
-	err := row.Scan(&is_etf)
-	return is_etf, err
+type UpsertInstrumentTypeParams struct {
+	Symbol         string
+	InstrumentType string
+	CheckedAt      time.Time
+}
+
+func (q *Queries) UpsertInstrumentType(ctx context.Context, arg UpsertInstrumentTypeParams) error {
+	_, err := q.db.Exec(ctx, upsertInstrumentType, arg.Symbol, arg.InstrumentType, arg.CheckedAt)
+	return err
 }
 
 const upsertZone = `-- name: UpsertZone :exec
@@ -102,9 +153,12 @@ const upsertZone = `-- name: UpsertZone :exec
 INSERT INTO cadence_zones (
     symbol, timeframe, period_end, as_of, close, trend, distance, percentile,
     sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone,
-    confirmed, rule_version, computed_at
+    confirmed, rule_version, basis, trend_zone, trend_percentile,
+    valuation_zone, valuation_percentile, valuation_detail, short_history,
+    history_months, price_levels, computed_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now()
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+    $18, $19, $20, $21, $22, $23, $24, $25, now()
 )
 ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     as_of = EXCLUDED.as_of,
@@ -120,26 +174,44 @@ ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     touch_zone = EXCLUDED.touch_zone,
     confirmed = EXCLUDED.confirmed,
     rule_version = EXCLUDED.rule_version,
+    basis = EXCLUDED.basis,
+    trend_zone = EXCLUDED.trend_zone,
+    trend_percentile = EXCLUDED.trend_percentile,
+    valuation_zone = EXCLUDED.valuation_zone,
+    valuation_percentile = EXCLUDED.valuation_percentile,
+    valuation_detail = EXCLUDED.valuation_detail,
+    short_history = EXCLUDED.short_history,
+    history_months = EXCLUDED.history_months,
+    price_levels = EXCLUDED.price_levels,
     computed_at = now()
 `
 
 type UpsertZoneParams struct {
-	Symbol       string
-	Timeframe    string
-	PeriodEnd    time.Time
-	AsOf         time.Time
-	Close        float64
-	Trend        *float64
-	Distance     *float64
-	Percentile   *float64
-	SampleCount  int32
-	Zone         string
-	CappedZone   string
-	GuardReason  *string
-	GuardChecked bool
-	TouchZone    *string
-	Confirmed    bool
-	RuleVersion  int32
+	Symbol              string
+	Timeframe           string
+	PeriodEnd           time.Time
+	AsOf                time.Time
+	Close               float64
+	Trend               *float64
+	Distance            *float64
+	Percentile          *float64
+	SampleCount         int32
+	Zone                string
+	CappedZone          string
+	GuardReason         *string
+	GuardChecked        bool
+	TouchZone           *string
+	Confirmed           bool
+	RuleVersion         int32
+	Basis               string
+	TrendZone           *string
+	TrendPercentile     *float64
+	ValuationZone       *string
+	ValuationPercentile *float64
+	ValuationDetail     json.RawMessage
+	ShortHistory        bool
+	HistoryMonths       int32
+	PriceLevels         json.RawMessage
 }
 
 // Cadence zones: the zones job writes, the read endpoints read.
@@ -161,6 +233,15 @@ func (q *Queries) UpsertZone(ctx context.Context, arg UpsertZoneParams) error {
 		arg.TouchZone,
 		arg.Confirmed,
 		arg.RuleVersion,
+		arg.Basis,
+		arg.TrendZone,
+		arg.TrendPercentile,
+		arg.ValuationZone,
+		arg.ValuationPercentile,
+		arg.ValuationDetail,
+		arg.ShortHistory,
+		arg.HistoryMonths,
+		arg.PriceLevels,
 	)
 	return err
 }
@@ -297,7 +378,7 @@ func (q *Queries) UserWatchlistSymbols(ctx context.Context, userID uuid.UUID) ([
 }
 
 const zonesForSymbol = `-- name: ZonesForSymbol :many
-SELECT symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at FROM cadence_zones
+SELECT symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail, short_history, history_months, price_levels FROM cadence_zones
 WHERE symbol = $1 AND timeframe = $2 AND period_end >= $3::date
 ORDER BY period_end ASC
 `
@@ -335,6 +416,15 @@ func (q *Queries) ZonesForSymbol(ctx context.Context, arg ZonesForSymbolParams) 
 			&i.Confirmed,
 			&i.RuleVersion,
 			&i.ComputedAt,
+			&i.Basis,
+			&i.TrendZone,
+			&i.TrendPercentile,
+			&i.ValuationZone,
+			&i.ValuationPercentile,
+			&i.ValuationDetail,
+			&i.ShortHistory,
+			&i.HistoryMonths,
+			&i.PriceLevels,
 		); err != nil {
 			return nil, err
 		}

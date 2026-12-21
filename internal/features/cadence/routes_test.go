@@ -110,7 +110,7 @@ func seed(t *testing.T, app *testutil.App, rows ...seedRow) {
 			Symbol: r.symbol, Timeframe: r.tf, PeriodEnd: r.periodEnd, AsOf: r.periodEnd.AddDate(0, 0, -1),
 			Close: r.closeV, Trend: &trend, Distance: &dist, Percentile: &pct, SampleCount: 180,
 			Zone: r.zone, CappedZone: capped, GuardReason: r.reason, GuardChecked: r.reason != nil,
-			Confirmed: r.confirmed, RuleVersion: 1,
+			Confirmed: r.confirmed, RuleVersion: 1, Basis: "trend",
 		})
 		if err != nil {
 			t.Fatalf("seed zone: %v", err)
@@ -355,7 +355,7 @@ func TestZoneDetailFreeLocksOtherTimeframes(t *testing.T) {
 	if m.Confirmed.PeriodEnd != "2026-10-31" || m.Forming.PeriodEnd != "2026-11-30" {
 		t.Fatalf("latest %+v %+v", m.Confirmed, m.Forming)
 	}
-	if d.Rules["version"] != float64(1) || d.Rules["x4"] != 0.03 || d.Rules["x3"] != 0.10 || d.Rules["x2"] != 0.25 ||
+	if d.Rules["version"] != float64(3) || d.Rules["x4"] != 0.03 || d.Rules["x3"] != 0.10 || d.Rules["x2"] != 0.25 ||
 		d.Rules["extended"] != 0.90 || d.Rules["veryExtended"] != 0.97 {
 		t.Fatalf("rules %v", d.Rules)
 	}

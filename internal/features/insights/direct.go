@@ -253,6 +253,8 @@ func (s stocktwitsStream) validate() error {
 }
 
 func (d DirectProvider) get(ctx context.Context, rawURL string, header http.Header) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, upstreamRequestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, nil, err
@@ -351,6 +353,8 @@ func (d DirectProvider) redditAccessToken(ctx context.Context) (string, error) {
 		return "", httpx.Abort(http.StatusServiceUnavailable, "Reddit credentials are not configured.")
 	}
 	creds := base64.StdEncoding.EncodeToString([]byte(*d.RedditClientID + ":" + *d.RedditClientSecret))
+	ctx, cancel := context.WithTimeout(ctx, upstreamRequestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RedditAuthURL, strings.NewReader("grant_type=client_credentials"))
 	if err != nil {
 		return "", err
@@ -498,6 +502,9 @@ type FinnhubNews struct {
 	MinInterval time.Duration
 	// RetryWait is the wait after a 429 without a usable Retry-After.
 	RetryWait time.Duration
+	// RequestTimeout bounds one request, body included, and starts after the
+	// pacing wait; zero means upstreamRequestTimeout.
+	RequestTimeout time.Duration
 
 	mu        sync.Mutex
 	lastStart time.Time // guarded by mu; the wall clock, never Now
@@ -666,7 +673,13 @@ func (f *FinnhubNews) fetchSymbol(ctx context.Context, symbol string) ([]newsIte
 	if err := f.pace(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := httpClient(f.HTTP).Do(req)
+	timeout := f.RequestTimeout
+	if timeout <= 0 {
+		timeout = upstreamRequestTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := httpClient(f.HTTP).Do(req.WithContext(reqCtx))
 	if err != nil {
 		return nil, err
 	}

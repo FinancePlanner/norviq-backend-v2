@@ -79,6 +79,8 @@ func planApp(t *testing.T, gate cadence.PremiumGate, up planUpstream) *testutil.
 				marketdata.Settings{MarketProvider: "finnhub", FinnhubAPIKey: "test", FinnhubBaseURL: srv.URL},
 				marketdatadb.New(d.DB), nil, &http.Client{Timeout: 5 * time.Second}, slog.New(slog.DiscardHandler))
 			svc.Cache = cache.NewMemory()
+			svc.Instruments = &instrumentStub{} // never the real Yahoo in tests
+			cadence.SetInstrumentPause(t, 0)
 			return svc, nil
 		},
 	}

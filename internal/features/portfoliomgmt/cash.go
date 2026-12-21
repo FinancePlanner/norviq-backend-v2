@@ -77,6 +77,15 @@ type cashRequest struct {
 	AsOf     string
 }
 
+// cashCurrency is a cash position's currency as stored. A blank one is the
+// portfolio's base, as manual cash is; stored blank it would find no rate.
+func (h *handlers) cashCurrency(c *echo.Context, raw string, listID uuid.UUID) (string, error) {
+	if code := normalizeCurrency(raw); code != "" {
+		return code, nil
+	}
+	return portfolios.ManualAccountCurrency(c.Request().Context(), h.db, listID)
+}
+
 func decodeCash(c *echo.Context) (cashRequest, error) {
 	var r cashRequest
 	o, err := readObject(c)
@@ -150,7 +159,10 @@ func (h *handlers) createCashPosition(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	currency := normalizeCurrency(payload.Currency)
+	currency, err := h.cashCurrency(c, payload.Currency, ac.Portfolio.ID)
+	if err != nil {
+		return err
+	}
 	asOf, err := parseDate(payload.AsOf)
 	if err != nil {
 		return err
@@ -205,7 +217,10 @@ func (h *handlers) updateCashPosition(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	currency := normalizeCurrency(payload.Currency)
+	currency, err := h.cashCurrency(c, payload.Currency, ac.Portfolio.ID)
+	if err != nil {
+		return err
+	}
 	asOf, err := parseDate(payload.AsOf)
 	if err != nil {
 		return err

@@ -5,25 +5,35 @@
 package cadencedb
 
 import (
+	"encoding/json"
 	"time"
 )
 
 type CadenceZone struct {
-	Symbol       string
-	Timeframe    string
-	PeriodEnd    time.Time
-	AsOf         time.Time
-	Close        float64
-	Trend        *float64
-	Distance     *float64
-	Percentile   *float64
-	SampleCount  int32
-	Zone         string
-	CappedZone   string
-	GuardReason  *string
-	GuardChecked bool
-	TouchZone    *string
-	Confirmed    bool
-	RuleVersion  int32
-	ComputedAt   time.Time
+	Symbol              string
+	Timeframe           string
+	PeriodEnd           time.Time
+	AsOf                time.Time
+	Close               float64
+	Trend               *float64
+	Distance            *float64
+	Percentile          *float64
+	SampleCount         int32
+	Zone                string
+	CappedZone          string
+	GuardReason         *string
+	GuardChecked        bool
+	TouchZone           *string
+	Confirmed           bool
+	RuleVersion         int32
+	ComputedAt          time.Time
+	Basis               string
+	TrendZone           *string
+	TrendPercentile     *float64
+	ValuationZone       *string
+	ValuationPercentile *float64
+	ValuationDetail     json.RawMessage
+	ShortHistory        bool
+	HistoryMonths       int32
+	PriceLevels         json.RawMessage
 }

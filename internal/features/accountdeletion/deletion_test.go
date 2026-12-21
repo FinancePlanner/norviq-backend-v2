@@ -120,6 +120,9 @@ func TestDeleteAccount(t *testing.T) {
 	}
 	exec(t, app, `INSERT INTO data_exports (id, user_id, type, format, status, file_path, created_at) VALUES ($1, $2, 'all', 'csv', 'ready', $3, $4)`, uuid.New(), user, file, now)
 
+	// Onboarding answers are personal data and go with the account.
+	exec(t, app, `INSERT INTO onboarding_answers (user_id, goal, pain_points) VALUES ($1, 'planLongTerm', '{scattered}'), ($2, 'justLooking', '{}')`, user, other)
+
 	r := app.Do(http.MethodDelete, "/v1/users", app.Token(user), nil)
 	if r.Status != http.StatusOK || string(r.Body) != `{"success":true,"message":"User account deleted"}` {
 		t.Fatalf("delete: %d %s", r.Status, r.Body)
@@ -138,13 +141,16 @@ func TestDeleteAccount(t *testing.T) {
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Fatalf("export file still there: %v", err)
 	}
-	for _, table := range []string{"users WHERE id", "feedbacks WHERE user_id", "portfolio_value_snapshots WHERE user_id", "tax_loss_carryforwards WHERE user_id", "bank_connections WHERE user_id", "data_exports WHERE user_id", "portfolio_lists WHERE user_id"} {
+	for _, table := range []string{"users WHERE id", "feedbacks WHERE user_id", "portfolio_value_snapshots WHERE user_id", "tax_loss_carryforwards WHERE user_id", "bank_connections WHERE user_id", "data_exports WHERE user_id", "portfolio_lists WHERE user_id", "onboarding_answers WHERE user_id"} {
 		if n := count(t, app, "SELECT count(*) FROM "+table+" = $1", user); n != 0 {
 			t.Errorf("%s: %d rows left", table, n)
 		}
 	}
 	if n := count(t, app, `SELECT count(*) FROM feedbacks WHERE user_id = $1`, other); n != 1 {
 		t.Errorf("other user's feedback deleted")
+	}
+	if n := count(t, app, `SELECT count(*) FROM onboarding_answers WHERE user_id = $1`, other); n != 1 {
+		t.Errorf("other user's onboarding answers deleted")
 	}
 	if n := count(t, app, `SELECT count(*) FROM boards WHERE id = $1 AND creator_id IS NULL`, boardID); n != 1 {
 		t.Errorf("board creator not nulled")

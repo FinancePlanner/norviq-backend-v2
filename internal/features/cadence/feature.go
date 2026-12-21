@@ -76,6 +76,7 @@ type handlers struct {
 	now     func() time.Time
 	surplus SurplusSource
 	market  PlanMarket
+	rules   RuleSet
 }
 
 // Register implements server.Feature. It mounts nothing unless
@@ -89,7 +90,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if !config.Bool(s.Enabled, false) {
 		return nil
 	}
-	h := &handlers{d: d, q: cadencedb.New(d.DB), now: f.Now}
+	// The zones job warns about an unknown lens.
+	lens, _ := ParseLens(s.ZoneLens)
+	h := &handlers{d: d, q: cadencedb.New(d.DB), now: f.Now, rules: RulesFor(lens)}
 	if h.now == nil {
 		h.now = time.Now
 	}
@@ -227,7 +230,7 @@ func (h *handlers) detail(c *echo.Context) error {
 		return err
 	}
 	from := historyFrom(h.now(), years)
-	out := DetailDTO{Symbol: symbol, Status: "pending", Timeframes: map[string]any{}, Rules: rulesDTO(DefaultRules)}
+	out := DetailDTO{Symbol: symbol, Status: "pending", Timeframes: map[string]any{}, Rules: rulesDTO(h.rules)}
 	for _, tf := range AllTimeframes() {
 		if tf != TimeframeMonth && !pro {
 			out.Timeframes[string(tf)] = LockedTimeframeDTO{Locked: true}
@@ -248,6 +251,12 @@ func (h *handlers) detail(c *echo.Context) error {
 		}
 		if forming != nil {
 			t.Forming = zoneDTO(*forming, highs[symbol])
+		}
+		if t.Valuation, err = storedValuationOf(forming, confirmed); err != nil {
+			return err
+		}
+		if t.PriceLevels, err = storedPriceLevelsOf(forming, confirmed); err != nil {
+			return err
 		}
 		if len(latest) > 0 {
 			out.Status = "ready"

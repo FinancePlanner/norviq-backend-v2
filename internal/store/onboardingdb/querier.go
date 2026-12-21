@@ -14,10 +14,17 @@ type Querier interface {
 	// Onboarding state (internal/platform/onboarding). Other domains latch the
 	// guided-start steps through LatchFirst*.
 	EnsureOnboardingState(ctx context.Context, arg EnsureOnboardingStateParams) error
+	// First write wins: an existing row is left exactly as it is.
+	InsertOnboardingAnswersIfAbsent(ctx context.Context, arg InsertOnboardingAnswersIfAbsentParams) (int64, error)
 	LatchFirstBudget(ctx context.Context, arg LatchFirstBudgetParams) error
 	LatchFirstGoal(ctx context.Context, arg LatchFirstGoalParams) error
 	LatchFirstHolding(ctx context.Context, arg LatchFirstHoldingParams) error
+	// Onboarding answers (identity/onboarding_answers.go).
+	OnboardingAnswersByUser(ctx context.Context, userID uuid.UUID) ([]OnboardingAnswer, error)
+	OnboardingGoalByUser(ctx context.Context, userID uuid.UUID) ([]*string, error)
 	OnboardingStateByUser(ctx context.Context, userID uuid.UUID) (OnboardingState, error)
+	// The explicit edit: the whole answer set is replaced.
+	ReplaceOnboardingAnswers(ctx context.Context, arg ReplaceOnboardingAnswersParams) error
 	SaveOnboardingState(ctx context.Context, arg SaveOnboardingStateParams) error
 }
 

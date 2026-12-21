@@ -219,10 +219,16 @@ type ComparisonColumn struct {
 	HoldingCount int     `json:"holdingCount"`
 }
 
-// Comparison is StockPlanShared.PortfolioComparison.
+// Comparison is StockPlanShared.PortfolioComparison. Currency and FxMissing are
+// set only while FX valuation is on: each column is then in its own portfolio's
+// base, and the holdings' values and differences are in Currency, the left's.
 type Comparison struct {
 	Left        ComparisonColumn    `json:"left"`
 	Right       ComparisonColumn    `json:"right"`
 	Holdings    []ComparisonHolding `json:"holdings"`
 	GeneratedAt string              `json:"generatedAt"`
+	Currency    string              `json:"currency,omitempty"`
+	// FxMissing lists the currencies with no rate. Their cash and holdings are
+	// left out of the totals, and those symbols out of Holdings.
+	FxMissing []string `json:"fxMissing,omitempty"`
 }

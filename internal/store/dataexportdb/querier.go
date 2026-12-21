@@ -23,6 +23,7 @@ type Querier interface {
 	ListExports(ctx context.Context, arg ListExportsParams) ([]DataExport, error)
 	MarkExportFailed(ctx context.Context, arg MarkExportFailedParams) error
 	MarkExportReady(ctx context.Context, arg MarkExportReadyParams) error
+	OnboardingAnswersForExport(ctx context.Context, userID uuid.UUID) ([]OnboardingAnswersForExportRow, error)
 	ResearchNotesForExport(ctx context.Context, userID uuid.UUID) ([]ResearchNotesForExportRow, error)
 	StocksForExport(ctx context.Context, arg StocksForExportParams) ([]StocksForExportRow, error)
 	TransactionsForExport(ctx context.Context, arg TransactionsForExportParams) ([]TransactionsForExportRow, error)

@@ -121,7 +121,7 @@ func TestPasswordChange(t *testing.T) {
 func TestOnboarding(t *testing.T) {
 	h := newHarness(t)
 	a := h.register("onboard", "onboard@example.com")
-	want := `{"addHoldingCompleted":false,"setBudgetCompleted":false,"setGoalCompleted":false}`
+	want := `{"addHoldingCompleted":false,"setBudgetCompleted":false,"setGoalCompleted":false,"guidedStartOrder":["add_holding","set_budget","set_goal"]}`
 	if r := h.Do("GET", "/v1/onboarding", a.Token, nil); r.Status != 200 || string(r.Body) != want {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"norviq-api/internal/features/cadence"
+	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/testutil"
 )
 
@@ -249,5 +250,86 @@ func TestSweepTrustsAKnownTypeFor30Days(t *testing.T) {
 	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
 	if len(stub.asked) != 0 {
 		t.Errorf("asked Yahoo for %v; known types younger than 30 days must hold", stub.asked)
+	}
+}
+
+// A lookup that failed with no type on file may be hiding a fund: no growth
+// call is spent on it and its guard stays unchecked.
+func TestFailedTypeLookupSkipsTheGrowthLookup(t *testing.T) {
+	refusal := errors.New("yahoochart: status 429")
+	for name, tc := range map[string]struct {
+		stub       *instrumentStub
+		cached     bool
+		storedType string
+		storedAge  int // days; 0 stores nothing
+		wantCalls  int32
+		wantCheck  bool
+	}{
+		"direct error":                  {stub: &instrumentStub{err: refusal}},
+		"refused, nothing stored":       {stub: &instrumentStub{err: refusal}, cached: true},
+		"yahoo answers unknown":         {stub: &instrumentStub{types: map[string]string{}}, cached: true, wantCalls: 1, wantCheck: true},
+		"refused, stale equity stored":  {stub: &instrumentStub{err: refusal}, cached: true, storedType: "EQUITY", storedAge: 40, wantCalls: 1, wantCheck: true},
+		"refused, stale unknown stored": {stub: &instrumentStub{err: refusal}, cached: true, storedAge: 10, wantCalls: 1, wantCheck: true},
+		"refused, stale ETF stored":     {stub: &instrumentStub{err: refusal}, cached: true, storedType: "ETF", storedAge: 40, wantCheck: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			growth := newGrowthStub(t, 200, weakGrowth)
+			app, svc := newEnv(t, growth)
+			seedHistory(t, app, barsStart, true)
+			if tc.storedAge > 0 {
+				seedInstrumentType(t, app, "AAPL", tc.storedType, novNow.AddDate(0, 0, -tc.storedAge))
+			}
+			var src marketdata.InstrumentSource = tc.stub
+			if tc.cached {
+				src = cadence.NewCachedInstruments(app.Deps.DB, tc.stub, novNow)
+			}
+			computeWith(t, app, cadence.ComputeOptions{Growth: svc, Instruments: src, Rules: cadence.DefaultRules})
+			if got := growth.calls.Load(); got != tc.wantCalls {
+				t.Errorf("%d growth calls, want %d", got, tc.wantCalls)
+			}
+			r := newest(rowsFor(t, app, "AAPL", cadence.TimeframeMonth))
+			if r.GuardChecked != tc.wantCheck {
+				t.Errorf("guard_checked = %v, want %v", r.GuardChecked, tc.wantCheck)
+			}
+			if !tc.wantCheck && (r.GuardReason != nil || r.CappedZone != r.Zone) {
+				t.Errorf("an unchecked guard capped the zone: %s -> %s (%s)", r.Zone, r.CappedZone, str(r.GuardReason))
+			}
+		})
+	}
+}
+
+// After the first refusal the sweep asks Yahoo no more, and every later symbol
+// with nothing stored is unverified too.
+func TestRefusalLeavesLaterSymbolsUnverified(t *testing.T) {
+	app, _ := newEnv(t, newGrowthStub(t, 200, "[]"))
+	stub := &instrumentStub{err: errors.New("yahoochart: status 429")}
+	src := cadence.NewCachedInstruments(app.Deps.DB, stub, novNow)
+	seedInstrumentType(t, app, "KNOWN", "EQUITY", novNow.AddDate(0, 0, -40))
+	for _, sym := range []string{"AAA", "BBB"} {
+		if _, err := src.InstrumentType(context.Background(), sym); !errors.Is(err, cadence.ErrTypeUnverified) {
+			t.Errorf("%s: err = %v, want unverified", sym, err)
+		}
+	}
+	if typ, err := src.InstrumentType(context.Background(), "KNOWN"); err != nil || typ != "EQUITY" {
+		t.Errorf("KNOWN = %q, %v; want the stale stored type and no error", typ, err)
+	}
+	if len(stub.asked) != 1 {
+		t.Errorf("asked Yahoo %d times, want 1", len(stub.asked))
+	}
+}
+
+func TestSweepLogCountsFailedTypes(t *testing.T) {
+	app, svc, _ := sweepEnvWith(t, func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	var buf bytes.Buffer
+	app.Deps.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	svc.Instruments = &instrumentStub{err: errors.New("yahoochart: status 429")}
+	cadence.Sweep(context.Background(), app.Deps, svc, novNow)
+	if !bytes.Contains(buf.Bytes(), []byte(`"types_unknown":0,"types_failed":2`)) {
+		t.Errorf("swept line does not count 2 failed types and 0 unknown: %s", buf.String())
+	}
+	if n := bytes.Count(buf.Bytes(), []byte("instrument type")); n != 1 {
+		t.Errorf("%d instrument type log lines, want the one refusal line", n)
 	}
 }

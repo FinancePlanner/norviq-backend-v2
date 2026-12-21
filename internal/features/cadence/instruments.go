@@ -21,6 +21,12 @@ const (
 	unknownTypeTTL = 7 * 24 * time.Hour
 )
 
+// errTypeUnverified is a lookup that failed with no type on file: Yahoo
+// refused, or had refused earlier in the sweep, and nothing was ever stored
+// for the symbol. It is not an answer. The symbol may be a fund, so the
+// caller must not spend a company lookup on it.
+var errTypeUnverified = errors.New("cadence: instrument type not verified")
+
 // instrumentPause spaces the Yahoo calls of a sweep, as the history job does:
 // production shares the address with the market brief. A var for tests.
 var instrumentPause = 2 * time.Second
@@ -39,7 +45,8 @@ func isFundType(t string) bool {
 // cachedInstruments serves a sweep. A type stored within its TTL costs
 // nothing; otherwise Yahoo is asked, paced, and a non-empty answer is
 // stored. After Yahoo refuses once, the rest of the sweep uses only what is
-// stored, however old. An empty answer keeps what was stored (or stores ""
+// stored, however old; a symbol with nothing stored is then
+// errTypeUnverified. An empty answer keeps what was stored (or stores ""
 // for a week), so a known type never turns unknown.
 type cachedInstruments struct {
 	q    *cadencedb.Queries
@@ -52,12 +59,15 @@ type cachedInstruments struct {
 }
 
 func (c *cachedInstruments) InstrumentType(ctx context.Context, symbol string) (string, error) {
-	stored, fresh, err := c.stored(ctx, symbol)
+	stored, found, fresh, err := c.stored(ctx, symbol)
 	if err != nil || fresh {
 		return stored, err
 	}
-	if c.src == nil || c.stop {
+	if c.src == nil {
 		return stored, nil
+	}
+	if c.stop {
+		return stored, unverified(found)
 	}
 	if waitErr := c.wait(ctx); waitErr != nil {
 		return stored, waitErr
@@ -68,7 +78,7 @@ func (c *cachedInstruments) InstrumentType(ctx context.Context, symbol string) (
 			return stored, ctx.Err()
 		}
 		c.refused, c.stop = fetchErr, true
-		return stored, nil
+		return stored, unverified(found)
 	}
 	if typ == "" {
 		typ = stored
@@ -81,21 +91,30 @@ func (c *cachedInstruments) InstrumentType(ctx context.Context, symbol string) (
 	return typ, nil
 }
 
-// stored is the type on file and whether it is still within its TTL. No
-// row is ("", false, nil).
-func (c *cachedInstruments) stored(ctx context.Context, symbol string) (typ string, fresh bool, err error) {
+// unverified is errTypeUnverified unless a row is on file: a stored type,
+// even a stale or empty one, is something Yahoo once answered.
+func unverified(found bool) error {
+	if found {
+		return nil
+	}
+	return errTypeUnverified
+}
+
+// stored is the type on file, whether a row exists and whether it is still
+// within its TTL. No row is ("", false, false, nil).
+func (c *cachedInstruments) stored(ctx context.Context, symbol string) (typ string, found, fresh bool, err error) {
 	row, err := c.q.GetInstrumentType(ctx, symbol)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	ttl := instrumentTypeTTL
 	if row.InstrumentType == "" {
 		ttl = unknownTypeTTL
 	}
-	return row.InstrumentType, c.now.Sub(row.CheckedAt) < ttl, nil
+	return row.InstrumentType, true, c.now.Sub(row.CheckedAt) < ttl, nil
 }
 
 // wait keeps Yahoo calls instrumentPause apart, and gives up when ctx ends.

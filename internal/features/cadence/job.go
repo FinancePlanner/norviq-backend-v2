@@ -3,6 +3,7 @@ package cadence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -57,6 +58,8 @@ type ComputeOptions struct {
 	// which stay on trend and skip the guard. nil, a failure or an unknown
 	// type means not a fund: without two valid multiples a symbol falls
 	// back to trend anyway.
+	// A failure with no type on file also skips the growth lookup and
+	// leaves the guard unchecked: the symbol may be a fund.
 	Instruments marketdata.InstrumentSource
 	Rules       RuleSet
 }
@@ -196,7 +199,7 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 	if lens == LensValuation {
 		fundamentals = paced
 	}
-	var valuation, trend, skipped, fundamentalsFailed, failed, funds, typesUnknown int
+	var valuation, trend, skipped, fundamentalsFailed, failed, funds, typesUnknown, typesFailed int
 	for _, sym := range symbols {
 		if ctx.Err() != nil {
 			return
@@ -214,6 +217,9 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 		}
 		if res.typeUnknown {
 			typesUnknown++
+		}
+		if res.typeFailed {
+			typesFailed++
 		}
 		switch {
 		case err != nil && ctx.Err() != nil:
@@ -247,7 +253,7 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 	}
 	d.Logger.Info("cadence_zones swept", "lens", lens, "valuation", valuation, "trend", trend,
 		"skipped", skipped, "fundamentals_failed", fundamentalsFailed, "failed", failed,
-		"funds", funds, "types_unknown", typesUnknown)
+		"funds", funds, "types_unknown", typesUnknown, "types_failed", typesFailed)
 }
 
 // computed is what computeSymbol did: basis is the lens of the newest monthly
@@ -255,9 +261,10 @@ func sweep(ctx context.Context, d *server.Deps, svc *marketdata.Service, now tim
 type computed struct {
 	basis              Lens
 	fundamentalsFailed bool
-	// fund and typeUnknown report the instrument lookup: a fund by the
-	// provider's type, or no type known.
-	fund, typeUnknown bool
+	// fund, typeUnknown and typeFailed report the instrument lookup: a fund
+	// by the provider's type, a provider that knows no type, or a lookup
+	// that failed with no type on file.
+	fund, typeUnknown, typeFailed bool
 }
 
 // ComputeSymbol recomputes every timeframe of one symbol and stores it in one
@@ -309,11 +316,15 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return res, ctx.Err()
+		case errors.Is(err, errTypeUnverified):
+			// The sweep logs the refusal once.
+			res.typeFailed = true
 		case err != nil:
 			d.Logger.Warn("cadence_zones instrument type failed", "symbol", symbol, "error", err)
+			res.typeFailed = typ == ""
 		}
 		isETF = isFundType(typ)
-		res.fund, res.typeUnknown = isETF, typ == ""
+		res.fund, res.typeUnknown = isETF, typ == "" && !res.typeFailed
 	}
 	valuations := map[time.Time]Valuation{}
 	if o.Rules.Lens == LensValuation && o.Fundamentals != nil && !isETF && len(bars) > 0 {
@@ -357,7 +368,14 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 	var reason string
 	var checked bool
 	if hasReadings {
-		reason, checked = guardFor(ctx, d, o.Growth, symbol, isETF)
+		growth := o.Growth
+		if res.typeFailed {
+			// It may be a fund, which has no growth figures: asking would
+			// spend a provider call to learn nothing. The guard stays
+			// unchecked until the type is known.
+			growth = nil
+		}
+		reason, checked = guardFor(ctx, d, growth, symbol, isETF)
 	}
 
 	err = pgx.BeginFunc(ctx, d.DB, func(tx pgx.Tx) error {

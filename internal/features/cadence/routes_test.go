@@ -355,7 +355,7 @@ func TestZoneDetailFreeLocksOtherTimeframes(t *testing.T) {
 	if m.Confirmed.PeriodEnd != "2026-10-31" || m.Forming.PeriodEnd != "2026-11-30" {
 		t.Fatalf("latest %+v %+v", m.Confirmed, m.Forming)
 	}
-	if d.Rules["version"] != float64(1) || d.Rules["x4"] != 0.03 || d.Rules["x3"] != 0.10 || d.Rules["x2"] != 0.25 ||
+	if d.Rules["version"] != float64(3) || d.Rules["x4"] != 0.03 || d.Rules["x3"] != 0.10 || d.Rules["x2"] != 0.25 ||
 		d.Rules["extended"] != 0.90 || d.Rules["veryExtended"] != 0.97 {
 		t.Fatalf("rules %v", d.Rules)
 	}

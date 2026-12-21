@@ -555,10 +555,12 @@ func TestComputeSymbolComputesWhenAnchorMatches(t *testing.T) {
 	}
 }
 
+// Twenty months of history: a trend, and too few earlier samples for even a
+// short-history reading.
 func TestComputeSymbolInsufficientHistorySpendsNoGrowthRequest(t *testing.T) {
 	stub := newGrowthStub(t, 200, weakGrowth)
 	app, svc := newEnv(t, stub)
-	seedHistory(t, app, day(2023, time.November, 17), false)
+	seedHistory(t, app, day(2025, time.March, 17), false)
 	compute(t, app, svc, "AAPL", novNow)
 	rows := allRows(t, app, "AAPL")
 	if len(rows) == 0 {

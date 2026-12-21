@@ -411,12 +411,15 @@ type StockPeriodReturnsResponse struct {
 	ThreeMonth *float64 `json:"threeMonth,omitempty"`
 	SixMonth   *float64 `json:"sixMonth,omitempty"`
 	YearToDate *float64 `json:"yearToDate,omitempty"`
-	AsOf       *string  `json:"asOf,omitempty"`
+	OneYear    *float64 `json:"oneYear,omitempty"`
+	// AsOf is the date of the newest stored bar when any window was computed
+	// from stored bars; absent when every window is the provider's.
+	AsOf *string `json:"asOf,omitempty"`
 }
 
 // HasUsableWindows is true when at least one window is known.
 func (r StockPeriodReturnsResponse) HasUsableWindows() bool {
-	return r.ThreeMonth != nil || r.SixMonth != nil || r.YearToDate != nil
+	return r.ThreeMonth != nil || r.SixMonth != nil || r.YearToDate != nil || r.OneYear != nil
 }
 
 // StockPeriodReturnsBatchResponse is GET /v1/market/returns/batch.
@@ -607,13 +610,14 @@ type FMPMarketNewsItem struct {
 }
 
 // FMPStockPriceChange is one /stable/stock-price-change row. FMP spells the
-// windows "3M"/"6M"/"ytd" (either case) and has sent them as numbers, ints
+// windows "3M"/"6M"/"ytd"/"1Y" (either case) and has sent them as numbers, ints
 // or numeric strings; any other shape reads as absent.
 type FMPStockPriceChange struct {
 	Symbol     string
 	ThreeMonth *float64
 	SixMonth   *float64
 	YearToDate *float64
+	OneYear    *float64
 }
 
 func (p *FMPStockPriceChange) UnmarshalJSON(data []byte) error {
@@ -631,6 +635,7 @@ func (p *FMPStockPriceChange) UnmarshalJSON(data []byte) error {
 	p.ThreeMonth = flexibleDouble(raw, "3M", "3m")
 	p.SixMonth = flexibleDouble(raw, "6M", "6m")
 	p.YearToDate = flexibleDouble(raw, "ytd", "YTD")
+	p.OneYear = flexibleDouble(raw, "1Y", "1y")
 	return nil
 }
 

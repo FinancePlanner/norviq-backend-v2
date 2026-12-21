@@ -106,7 +106,7 @@ func TestZoneDetailReturnsValuation(t *testing.T) {
 			t.Errorf("history basis = %q", h.Basis)
 		}
 	}
-	if d.Rules["lens"] != "valuation" || d.Rules["version"] != float64(2) || d.Rules["x4"] != 0.03 {
+	if d.Rules["lens"] != "valuation" || d.Rules["version"] != float64(3) || d.Rules["x4"] != 0.03 {
 		t.Errorf("rules = %v", d.Rules)
 	}
 }
@@ -132,7 +132,7 @@ func TestZoneDetailTrendBasis(t *testing.T) {
 	if d.Timeframes.M.Valuation != nil {
 		t.Errorf("valuation = %v, want null", d.Timeframes.M.Valuation)
 	}
-	if d.Rules["lens"] != "trend" || d.Rules["version"] != float64(1) {
+	if d.Rules["lens"] != "trend" || d.Rules["version"] != float64(3) {
 		t.Errorf("rules = %v", d.Rules)
 	}
 }

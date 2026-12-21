@@ -33,4 +33,7 @@ type CadenceZone struct {
 	ValuationZone       *string
 	ValuationPercentile *float64
 	ValuationDetail     json.RawMessage
+	ShortHistory        bool
+	HistoryMonths       int32
+	PriceLevels         json.RawMessage
 }

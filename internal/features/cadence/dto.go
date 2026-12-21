@@ -35,6 +35,13 @@ type ZoneDTO struct {
 	TrendPercentile     *float64 `json:"trendPercentile"`
 	ValuationZone       *string  `json:"valuationZone"`
 	ValuationPercentile *float64 `json:"valuationPercentile"`
+	// ShortHistory is true when the zone is ranked on 15 to 59 earlier months
+	// (monthly, trend basis only): it then never shows x4 or very_extended.
+	ShortHistory bool `json:"shortHistory"`
+	// HistoryMonths is the months of price history up to this reading's
+	// period end, also on a reading with no zone. 0 on a row the zones job
+	// has not rewritten since the field was added.
+	HistoryMonths int32 `json:"historyMonths"`
 }
 
 // ListItemDTO is one symbol of the zone list: its monthly confirmed and
@@ -64,6 +71,10 @@ type TimeframeDTO struct {
 	History   []HistoryPointDTO `json:"history"`
 	// Valuation explains the newest reading; monthly only, null without one.
 	Valuation *ValuationDTO `json:"valuation"`
+	// PriceLevels is the price where each zone starts for the current reading
+	// (forming, else confirmed), under the lens that leads it. Null when that
+	// reading has no zone.
+	PriceLevels *PriceLevelsDTO `json:"priceLevels"`
 }
 
 // LockedTimeframeDTO is a timeframe the user's plan does not include.
@@ -186,7 +197,42 @@ func zoneDTO(row cadencedb.CadenceZone, bullHigh *float64) *ZoneDTO {
 		TrendPercentile:     trendPercentile,
 		ValuationZone:       row.ValuationZone,
 		ValuationPercentile: row.ValuationPercentile,
+
+		ShortHistory:  row.ShortHistory,
+		HistoryMonths: row.HistoryMonths,
 	}
+}
+
+// storedPriceLevelsOf reads the price levels of the current reading: the
+// forming one, else the confirmed one. A valuation-led reading has them in its
+// stored explanation, a trend-led one in price_levels. Nil when the reading
+// has no zone, or was written before the levels existed.
+func storedPriceLevelsOf(forming, confirmed *cadencedb.CadenceZone) (*PriceLevelsDTO, error) {
+	row := forming
+	if row == nil {
+		row = confirmed
+	}
+	if row == nil {
+		return nil, nil
+	}
+	if row.Basis == string(LensValuation) {
+		if len(row.ValuationDetail) == 0 {
+			return nil, nil
+		}
+		var v ValuationDTO
+		if err := json.Unmarshal(row.ValuationDetail, &v); err != nil {
+			return nil, err
+		}
+		return &v.PriceLevels, nil
+	}
+	if len(row.PriceLevels) == 0 {
+		return nil, nil
+	}
+	var l PriceLevelsDTO
+	if err := json.Unmarshal(row.PriceLevels, &l); err != nil {
+		return nil, err
+	}
+	return &l, nil
 }
 
 // storedValuationOf reads the stored explanation of the forming reading, else of

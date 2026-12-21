@@ -5,10 +5,11 @@ INSERT INTO cadence_zones (
     symbol, timeframe, period_end, as_of, close, trend, distance, percentile,
     sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone,
     confirmed, rule_version, basis, trend_zone, trend_percentile,
-    valuation_zone, valuation_percentile, valuation_detail, computed_at
+    valuation_zone, valuation_percentile, valuation_detail, short_history,
+    history_months, price_levels, computed_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-    $18, $19, $20, $21, $22, now()
+    $18, $19, $20, $21, $22, $23, $24, $25, now()
 )
 ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     as_of = EXCLUDED.as_of,
@@ -30,6 +31,9 @@ ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     valuation_zone = EXCLUDED.valuation_zone,
     valuation_percentile = EXCLUDED.valuation_percentile,
     valuation_detail = EXCLUDED.valuation_detail,
+    short_history = EXCLUDED.short_history,
+    history_months = EXCLUDED.history_months,
+    price_levels = EXCLUDED.price_levels,
     computed_at = now();
 
 -- name: DeleteZonesNotIn :exec

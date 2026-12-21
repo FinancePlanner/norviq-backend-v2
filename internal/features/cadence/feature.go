@@ -255,6 +255,9 @@ func (h *handlers) detail(c *echo.Context) error {
 		if t.Valuation, err = storedValuationOf(forming, confirmed); err != nil {
 			return err
 		}
+		if t.PriceLevels, err = storedPriceLevelsOf(forming, confirmed); err != nil {
+			return err
+		}
 		if len(latest) > 0 {
 			out.Status = "ready"
 		}

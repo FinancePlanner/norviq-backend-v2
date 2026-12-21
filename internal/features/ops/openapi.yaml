@@ -3040,12 +3040,14 @@ paths:
     get:
       operationId: getMarketPeriodReturnsBatch
       tags: [MarketData]
-      summary: Get 3M, 6M, and YTD percent returns for multiple symbols
+      summary: Get 3M, 6M, YTD and 1Y percent returns for multiple symbols
       description: >
-        Trailing 3-month, trailing 6-month, and calendar year-to-date percent
-        moves (percent points, 12.5 means +12.5%). Missing windows are null,
-        never 0. Up to 20 symbols. Cached as EOD data. Provider failures
-        degrade to null windows rather than 5xx.
+        Trailing 3-month, trailing 6-month, calendar year-to-date and trailing
+        1-year percent moves (percent points, 12.5 means +12.5%). Missing
+        windows are null, never 0. Up to 20 symbols. Cached as EOD data. When
+        the provider has no figures for a symbol, the windows are computed from
+        the stored daily bars (see asOf). Provider failures degrade to that,
+        or to null windows, rather than 5xx.
       security:
         - bearerAuth: []
       parameters:
@@ -3070,12 +3072,14 @@ paths:
     get:
       operationId: getMarketPeriodReturns
       tags: [MarketData]
-      summary: Get 3M, 6M, and YTD percent returns for a symbol
+      summary: Get 3M, 6M, YTD and 1Y percent returns for a symbol
       description: >
-        Trailing 3-month, trailing 6-month, and calendar year-to-date percent
-        moves (percent points, 12.5 means +12.5%). Missing windows are null,
-        never 0. Cached as EOD data. Provider failures degrade to null windows
-        rather than 5xx.
+        Trailing 3-month, trailing 6-month, calendar year-to-date and trailing
+        1-year percent moves (percent points, 12.5 means +12.5%). Missing
+        windows are null, never 0. Cached as EOD data. When the provider has
+        no figures for the symbol, the windows are computed from the stored
+        daily bars (see asOf). Provider failures degrade to that, or to null
+        windows, rather than 5xx.
       security:
         - bearerAuth: []
       parameters:
@@ -11291,9 +11295,9 @@ components:
   schemas:
     CadenceZoneReading:
       type: object
-      required: [zone, cappedZone, multiplier, guardReason, guardChecked, periodEnd, asOf, close, trend, distance, percentile, sampleCount, touchZone, ruleVersion, basis, trendZone, trendPercentile, valuationZone, valuationPercentile]
+      required: [zone, cappedZone, multiplier, guardReason, guardChecked, periodEnd, asOf, close, trend, distance, percentile, sampleCount, touchZone, ruleVersion, basis, trendZone, trendPercentile, valuationZone, valuationPercentile, shortHistory, historyMonths]
       properties:
-        zone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The engine's zone. `insufficient` means there is not enough consecutive history to rank the symbol: the engine needs a minimum number of samples with a trend (weekly 260, monthly, quarterly and yearly 60), which in practice is roughly 6, 8 and 10 years of unbroken monthly history for M, Q and Y. Clients must not hardcode a number of years." }
+        zone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The engine's zone. `insufficient` means there is not enough consecutive history to rank the symbol: the engine needs a minimum number of samples with a trend (weekly 260, quarterly and yearly 60, monthly 15), which in practice is roughly 6, 8 and 10 years of unbroken history for W, Q and Y and about 2 years for M. A monthly reading on 15 to 59 samples is a short-history reading (see shortHistory): its zone is never x4 or very_extended. Clients must not hardcode a number of years; use historyMonths to say how much history there is." }
         cappedZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The zone after the fundamentals and bull range guards. insufficient is never capped and means not enough consecutive history to rank (see zone)." }
         multiplier: { type: number, description: Contribution multiplier of cappedZone }
         guardReason: { type: string, nullable: true, enum: [fundamentals_weakening, above_bull_range, null], description: A fundamentals reason stored on the reading wins over the bull range reason }
@@ -11306,12 +11310,24 @@ components:
         percentile: { type: number, nullable: true }
         sampleCount: { type: integer }
         touchZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null] }
-        ruleVersion: { type: integer, description: "The rule set the reading was computed with: 1 trend, 2 valuation. Rule set 2 also writes readings that the trend leads, so use basis to know which lens leads." }
+        ruleVersion: { type: integer, description: "The rule set the reading was computed with. 3 since short-history readings exist (2026-12), for both lenses; before that 1 was trend and 2 valuation. Use basis to know which lens leads." }
         basis: { type: string, enum: [trend, valuation], description: "What zone, percentile and sampleCount come from. A monthly reading falls back to trend when fewer than two multiples can be ranked; the other timeframes are always trend." }
-        trendZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The price trend's own zone, before the guards" }
+        trendZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The price trend's own zone, before the guards. On a monthly reading ranked on 15 to 59 months it is capped like a short-history zone, also when the valuation leads and shortHistory is false." }
         trendPercentile: { type: number, nullable: true }
         valuationZone: { type: string, nullable: true, enum: [x4, x3, x2, steady, extended, very_extended, insufficient, null], description: "The valuation's own zone, before the guards. Null without a valuation reading." }
         valuationPercentile: { type: number, nullable: true, description: "Median rank of the multiples in the company's own last 10 years, 0 to 1" }
+        shortHistory: { type: boolean, description: "True when the zone is ranked on 15 to 59 earlier months instead of 60 or more: monthly timeframe and trend basis only. The zone, the touch zone and trendZone are then capped (x4 reads as x3, very_extended as extended); percentile is not capped. Always false on W, Q and Y, on a valuation-led reading, and on an insufficient one." }
+        historyMonths: { type: integer, description: "Months of price history up to this reading's period end (month-end closes, on every timeframe). Also set when zone is insufficient, so a client can say how much history a young symbol has. 0 on a reading stored before this field existed, until the zones job rewrites it (at most a few hours). A symbol too young for a trend (under 10 months) has no reading at all and its status is pending." }
+    CadencePriceLevels:
+      type: object
+      description: The highest price still in x4, x3 or x2, and the lowest price in extended or very_extended. Null when no price reaches that zone. The guards are not part of it.
+      required: [x4, x3, x2, extended, veryExtended]
+      properties:
+        x4: { type: number, nullable: true }
+        x3: { type: number, nullable: true }
+        x2: { type: number, nullable: true }
+        extended: { type: number, nullable: true }
+        veryExtended: { type: number, nullable: true }
     CadenceValuation:
       type: object
       description: The multiples behind the newest monthly reading and the price where each valuation zone starts. Present whenever a multiple has something to show, also when fewer than two can be ranked; the reading is then on the trend basis and every price level is null. Computed from month-end closes and reported quarterly multiples; a quarter counts from 60 to 270 days after it ends.
@@ -11333,15 +11349,9 @@ components:
               percentile: { type: number, nullable: true }
               quarterEnd: { type: string, format: date, nullable: true, description: The quarter the value is based on }
         priceLevels:
-          type: object
-          description: The highest price still in x4, x3 or x2, and the lowest price in extended or very_extended. Null when no price reaches that zone. The guards are not part of it.
-          required: [x4, x3, x2, extended, veryExtended]
-          properties:
-            x4: { type: number, nullable: true }
-            x3: { type: number, nullable: true }
-            x2: { type: number, nullable: true }
-            extended: { type: number, nullable: true }
-            veryExtended: { type: number, nullable: true }
+          description: The valuation's own price levels, whichever lens leads the reading. For the levels of the lens that leads, read priceLevels on the timeframe.
+          allOf:
+            - $ref: '#/components/schemas/CadencePriceLevels'
     CadenceZoneListItem:
       type: object
       required: [symbol, status, confirmed, forming]
@@ -11373,7 +11383,7 @@ components:
                 properties:
                   locked: { type: boolean, enum: [true] }
               - type: object
-                required: [locked, confirmed, forming, history, valuation]
+                required: [locked, confirmed, forming, history, valuation, priceLevels]
                 properties:
                   locked: { type: boolean, enum: [false] }
                   confirmed:
@@ -11402,6 +11412,11 @@ components:
                     nullable: true
                     allOf:
                       - $ref: '#/components/schemas/CadenceValuation'
+                  priceLevels:
+                    description: "The price where each zone starts for the current reading (forming, else confirmed), under the lens that leads that reading. Valuation basis: the same levels as valuation.priceLevels. Trend basis: the price whose distance from the reading's trend ranks at each zone's cut-off in the reading's own history; the trend is held fixed, so far from the current price a level is approximate. Null when that reading's zone is insufficient, and on a reading stored before this field existed. On a short-history reading x4 and veryExtended are null. Present on every unlocked timeframe."
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/CadencePriceLevels'
         rules:
           type: object
           required: [version, x4, x3, x2, extended, veryExtended, lens]
@@ -17233,10 +17248,15 @@ components:
           format: double
           nullable: true
           description: Calendar year-to-date percent change in percent points. Null when unavailable.
+        oneYear:
+          type: number
+          format: double
+          nullable: true
+          description: Trailing 1-year percent change in percent points. Null when unavailable.
         asOf:
           type: string
           nullable: true
-          description: YYYY-MM-DD of the last close used, when known.
+          description: "YYYY-MM-DD of the newest stored daily close, present when any window was computed from the stored daily bars. That happens for every window when the provider has no figures for the symbol, and for oneYear alone when the provider has the others but not that one. A window computed from bars is null when no bar lies at its start or in the 7 days before it (a symbol listed 5 months ago has no sixMonth), and all are null when the newest bar is more than 7 days old or the history job has not verified the stored history. Absent when every window is the provider's."
     StockPeriodReturnsBatchResponse:
       type: object
       required: [returns]

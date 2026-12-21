@@ -294,10 +294,20 @@ func (v Valuation) blendAt(price float64) float64 {
 }
 
 // PriceLevels solves the blend for each cut-off around price, the current
-// close. The blend never falls as the price rises, so each level is a binary
-// search over whole ticks, up to 100 times the price.
+// close.
 func (v Valuation) PriceLevels(r RuleSet, price float64) PriceLevels {
-	if v.Percentile == nil || !(price > 0) || math.IsInf(price, 0) {
+	if v.Percentile == nil {
+		return PriceLevels{}
+	}
+	return solvePriceLevels(r, price, v.blendAt)
+}
+
+// solvePriceLevels finds each cut-off of r around price. rankAt is the rank a
+// price would get; it must never fall as the price rises, so each level is a
+// binary search over whole ticks (cents, or hundredths of a cent under 1), up
+// to 100 times the price.
+func solvePriceLevels(r RuleSet, price float64, rankAt func(price float64) float64) PriceLevels {
+	if !(price > 0) || math.IsInf(price, 0) {
 		return PriceLevels{}
 	}
 	perUnit := 100.0
@@ -307,8 +317,8 @@ func (v Valuation) PriceLevels(r RuleSet, price float64) PriceLevels {
 	ticks := int(math.Ceil(100 * price * perUnit))
 	at := func(n int) float64 { return float64(n) / perUnit }
 	// first is the lowest tick for which cond holds, or ticks+1.
-	first := func(cond func(blend float64) bool) int {
-		return 1 + sort.Search(ticks, func(i int) bool { return cond(v.blendAt(at(i + 1))) })
+	first := func(cond func(rank float64) bool) int {
+		return 1 + sort.Search(ticks, func(i int) bool { return cond(rankAt(at(i + 1))) })
 	}
 	upTo := func(limit float64) *float64 {
 		n := first(func(b float64) bool { return b > limit })

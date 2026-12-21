@@ -87,7 +87,7 @@ func TestZonesJobValuationLeads(t *testing.T) {
 
 	rows := rowsFor(t, app, "AAPL", cadence.TimeframeMonth)
 	last := newest(rows)
-	if last.Basis != "valuation" || last.Zone != string(cadence.ZoneVeryExtended) || str(last.ValuationZone) != last.Zone || last.RuleVersion != 2 {
+	if last.Basis != "valuation" || last.Zone != string(cadence.ZoneVeryExtended) || str(last.ValuationZone) != last.Zone || last.RuleVersion != 3 {
 		t.Fatalf("basis %s zone %s valuation %s rules %d", last.Basis, last.Zone, str(last.ValuationZone), last.RuleVersion)
 	}
 	if last.Percentile == nil || last.ValuationPercentile == nil || *last.Percentile != *last.ValuationPercentile {
@@ -163,7 +163,7 @@ func TestZonesJobSwitchBackClearsValuation(t *testing.T) {
 	computeWith(t, app, cadence.ComputeOptions{Rules: cadence.RulesFor(cadence.LensTrend)})
 
 	for _, r := range rowsFor(t, app, "AAPL", cadence.TimeframeMonth) {
-		if r.Basis != "trend" || r.ValuationZone != nil || r.ValuationPercentile != nil || r.ValuationDetail != nil || r.RuleVersion != 1 {
+		if r.Basis != "trend" || r.ValuationZone != nil || r.ValuationPercentile != nil || r.ValuationDetail != nil || r.RuleVersion != 3 {
 			t.Fatalf("%s kept valuation values: %+v", r.PeriodEnd.Format("2006-01"), r)
 		}
 		if str(r.TrendZone) != r.Zone {
@@ -203,14 +203,20 @@ func TestZonesJobFundamentalsFailureFallsBackToTrend(t *testing.T) {
 }
 
 // A listing of five and a half years can have a valuation zone while its
-// trend still lacks samples. The guard must cover it all the same.
+// trend still lacks the samples of a full reading. The guard must cover it
+// all the same. The valuation is ranked on a full window, so the row is not a
+// short-history reading, although its trend zone is one.
 func TestZonesJobGuardsValuationWithoutTrend(t *testing.T) {
 	app, svc := newEnv(t, newGrowthStub(t, 200, weakGrowth))
 	seedHistory(t, app, day(2021, time.May, 3), true)
 	computeWith(t, app, cadence.ComputeOptions{Growth: svc, Fundamentals: &fundamentalsStub{factor: 1}, Rules: cadence.RulesFor(cadence.LensValuation)})
 	r := newest(rowsFor(t, app, "AAPL", cadence.TimeframeMonth))
-	if str(r.TrendZone) != string(cadence.ZoneInsufficient) || !deeperThanSteady(r.Zone) {
-		t.Fatalf("precondition: trend %s zone %s", str(r.TrendZone), r.Zone)
+	if str(r.TrendZone) != string(cadence.ZoneX3) || r.TrendPercentile == nil || !deeperThanSteady(r.Zone) {
+		t.Fatalf("precondition: trend %s (%v) zone %s", str(r.TrendZone), r.TrendPercentile, r.Zone)
+	}
+	if r.Basis != "valuation" || r.ShortHistory || r.SampleCount < 60 || r.PriceLevels != nil {
+		t.Errorf("basis %s short %v samples %d levels %s: a valuation-led row is a full reading with its levels in valuation_detail",
+			r.Basis, r.ShortHistory, r.SampleCount, r.PriceLevels)
 	}
 	if !r.GuardChecked || r.CappedZone != string(cadence.ZoneSteady) {
 		t.Errorf("checked %v capped %s, want the guard applied", r.GuardChecked, r.CappedZone)
@@ -284,7 +290,7 @@ func TestSweepTrendLensAsksForNoFundamentals(t *testing.T) {
 		if n := calls.Load(); n != 0 {
 			t.Errorf("lens %q: %d fundamentals calls", lens, n)
 		}
-		if r := newestBasis(t, app, "MSFT"); r.Basis != "trend" || r.RuleVersion != 1 {
+		if r := newestBasis(t, app, "MSFT"); r.Basis != "trend" || r.RuleVersion != 3 {
 			t.Errorf("lens %q: basis %s rules %d", lens, r.Basis, r.RuleVersion)
 		}
 	}
@@ -335,7 +341,8 @@ func TestZonesJobTrendLensUnchanged(t *testing.T) {
 			if !r.PeriodEnd.Equal(w.PeriodEnd) || !r.AsOf.Equal(w.AsOf) || r.Close != w.Close || !same(r.Trend, w.Trend) ||
 				!same(r.Distance, w.Distance) || !same(r.Percentile, w.Percentile) || int(r.SampleCount) != w.SampleCount ||
 				r.Zone != string(w.Zone) || r.CappedZone != string(w.Zone) || str(r.TouchZone) != touch ||
-				r.Confirmed != w.Confirmed || r.RuleVersion != 1 || r.GuardReason != nil {
+				r.Confirmed != w.Confirmed || r.RuleVersion != 3 || r.GuardReason != nil ||
+				r.ShortHistory != w.ShortHistory || int(r.HistoryMonths) != w.HistoryMonths {
 				t.Fatalf("%s %s: row %+v, want %+v", tf, r.PeriodEnd.Format("2006-01-02"), r, w)
 			}
 			if r.Basis != "trend" || r.ValuationZone != nil || r.ValuationPercentile != nil || r.ValuationDetail != nil {

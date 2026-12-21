@@ -285,6 +285,9 @@ type computed struct {
 // takes its zone, percentile and sample count from it, and the guard caps that
 // zone. The price trend stays in trend, distance, trend_zone and
 // trend_percentile. Every other row is led by the trend.
+//
+// A served row led by the trend also stores the price where each zone starts
+// (price_levels); a valuation-led one has them in valuation_detail.
 func ComputeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol string, now time.Time) error {
 	_, err := computeSymbol(ctx, d, o, symbol, now)
 	return err
@@ -406,6 +409,11 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 						res.basis = Lens(p.Basis)
 					}
 				}
+				if served && p.Basis == string(LensTrend) {
+					if p.PriceLevels, err = trendLevelsJSON(*r, o.Rules); err != nil {
+						return err
+					}
+				}
 				if served {
 					p.CappedZone = string(Capped(Zone(p.Zone), reason))
 					p.GuardChecked = checked
@@ -462,6 +470,9 @@ func leadWithValuation(p *cadencedb.UpsertZoneParams, v Valuation, r RuleSet, se
 	p.ValuationZone, p.ValuationPercentile = &zone, v.Percentile
 	p.Basis, p.Zone, p.CappedZone, p.Percentile = string(LensValuation), zone, zone, v.Percentile
 	p.SampleCount = int32(v.sampleCount()) //nolint:gosec // at most 120 months
+	// A multiple can have its 60 months before the trend has: the zone is
+	// then the valuation's, ranked on a full window and not capped.
+	p.ShortHistory = false
 	// The touched zone is a distance from the trend.
 	p.TouchZone = nil
 	return nil
@@ -512,6 +523,9 @@ func zoneParams(symbol string, r *Reading, ruleVersion int) cadencedb.UpsertZone
 
 		Basis:           string(LensTrend),
 		TrendPercentile: r.Percentile,
+
+		ShortHistory:  r.ShortHistory,
+		HistoryMonths: int32(r.HistoryMonths), //nolint:gosec // at most 21 years of months
 	}
 	trendZone := string(r.Zone)
 	p.TrendZone = &trendZone
@@ -520,6 +534,16 @@ func zoneParams(symbol string, r *Reading, ruleVersion int) cadencedb.UpsertZone
 		p.TouchZone = &z
 	}
 	return p
+}
+
+// trendLevelsJSON is the stored form of a trend reading's price levels, nil
+// when the reading is unranked.
+func trendLevelsJSON(r Reading, rules RuleSet) ([]byte, error) {
+	l := r.PriceLevels(rules)
+	if l == (PriceLevels{}) {
+		return nil, nil
+	}
+	return json.Marshal(PriceLevelsDTO(l))
 }
 
 // guardFor evaluates the fundamentals guard from the newest annual growth

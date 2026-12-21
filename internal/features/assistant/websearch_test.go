@@ -170,6 +170,19 @@ func TestWebSearchNotOffered(t *testing.T) {
 			t.Fatal("offered with ASSISTANT_WEB_SEARCH_ENABLED=false")
 		}
 	})
+	t.Run("kill switch off for handlers built outside Register", func(t *testing.T) {
+		t.Setenv(webSearchEnv, "false")
+		wh := newWebSearchHarness(t, nil)
+		if wh.h.webSearch != nil {
+			t.Fatal("newHandlers ignored ASSISTANT_WEB_SEARCH_ENABLED=false")
+		}
+	})
+	t.Run("on by default with the trial", func(t *testing.T) {
+		wh := newWebSearchHarness(t, nil)
+		if wh.h.webSearch == nil {
+			t.Fatal("newHandlers built no searcher")
+		}
+	})
 	t.Run("trial off", func(t *testing.T) {
 		th := newTurnHarness(t, nil)
 		user, conv := th.proConversation("notrial@example.com")

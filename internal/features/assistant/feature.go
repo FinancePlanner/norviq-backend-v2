@@ -124,7 +124,11 @@ func newHandlers(d *server.Deps, now func() time.Time, sources SourcesFunc) (*ha
 		d: d, q: q, pii: pii, ai: p, ent: entitlements.NewFromEnv(d.DB), now: now, src: src, actions: acts,
 		largeTurns:    make(chan struct{}, maxLargeTurns),
 		extendedTools: config.Bool(os.Getenv(extendedToolsEnv), false),
-		webSearch:     webSearcherFor(p, d.Logger),
+	}
+	// Read here, not only in Register: the Telegram bridge and the jobs build
+	// their own handlers and must honor the switch too.
+	if config.Bool(os.Getenv(webSearchEnv), true) {
+		h.webSearch = webSearcherFor(p, d.Logger)
 	}
 	h.reads = &readTools{src: &h.src, expenses: acts.expenses, market: mkt, db: d.DB, now: now}
 	var news memoNewsFunc

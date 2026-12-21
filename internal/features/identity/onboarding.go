@@ -38,15 +38,20 @@ type onboardingStateDTO struct {
 	SetGoalCompleted       bool          `json:"setGoalCompleted"`
 	FirstGoalAt            *apijson.Time `json:"firstGoalAt,omitempty"`
 	GuidedStartDismissedAt *apijson.Time `json:"guidedStartDismissedAt,omitempty"`
+	// GuidedStartOrder is the three step ids in the order to show them: the
+	// user's onboarding goal puts the closest step first, and with no answers
+	// it is the default order. Clients show the steps in this order.
+	GuidedStartOrder []string `json:"guidedStartOrder"`
 }
 
-func onboardingDTO(r onboardingdb.OnboardingState) onboardingStateDTO {
+func onboardingDTO(r onboardingdb.OnboardingState, order []string) onboardingStateDTO {
 	return onboardingStateDTO{
 		FunnelStep: r.FunnelStep, FunnelCompletedAt: apijson.TimePtr(r.FunnelCompletedAt),
 		AddHoldingCompleted: r.FirstHoldingAt != nil, FirstHoldingAt: apijson.TimePtr(r.FirstHoldingAt),
 		SetBudgetCompleted: r.FirstBudgetAt != nil, FirstBudgetAt: apijson.TimePtr(r.FirstBudgetAt),
 		SetGoalCompleted: r.FirstGoalAt != nil, FirstGoalAt: apijson.TimePtr(r.FirstGoalAt),
 		GuidedStartDismissedAt: apijson.TimePtr(r.GuidedStartDismissedAt),
+		GuidedStartOrder:       order,
 	}
 }
 
@@ -55,11 +60,16 @@ func (s *service) onboardingGet(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	row, err := onboarding.FetchOrCreate(c.Request().Context(), s.d.DB, sess.UserID)
+	ctx := c.Request().Context()
+	row, err := onboarding.FetchOrCreate(ctx, s.d.DB, sess.UserID)
 	if err != nil {
 		return err
 	}
-	return httpx.OK(c, onboardingDTO(row))
+	order, err := onboarding.GuidedStartOrderForUser(ctx, s.d.DB, sess.UserID)
+	if err != nil {
+		return err
+	}
+	return httpx.OK(c, onboardingDTO(row, order))
 }
 
 func (s *service) onboardingPatch(c *echo.Context) error {
@@ -106,6 +116,7 @@ func (s *service) onboardingPatch(c *echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	var row onboardingdb.OnboardingState
+	var order []string
 	err = pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
 		now := s.now()
 		var err error
@@ -115,10 +126,13 @@ func (s *service) onboardingPatch(c *echo.Context) error {
 		if err != nil {
 			return err
 		}
+		if order, err = onboarding.GuidedStartOrderForUser(ctx, tx, sess.UserID); err != nil {
+			return err
+		}
 		return setDisplayCurrency(ctx, usersdb.New(tx), sess.UserID, p.DisplayCurrency, now)
 	})
 	if err != nil {
 		return err
 	}
-	return httpx.OK(c, onboardingDTO(row))
+	return httpx.OK(c, onboardingDTO(row, order))
 }

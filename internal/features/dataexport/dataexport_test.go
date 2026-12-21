@@ -359,3 +359,46 @@ func TestLateReadyDoesNotOverwriteFailed(t *testing.T) {
 		t.Fatalf("status %q, want failed", status)
 	}
 }
+
+// The onboarding answers are personal data, so the export carries them: no
+// row before the questionnaire, one row after.
+func TestOnboardingAnswersExport(t *testing.T) {
+	e := newEnv(t)
+	user := strings.ToUpper(e.user.String())
+	id := e.create(t, map[string]any{"type": "onboardingAnswers", "format": "json"})
+	r := e.app.Do(http.MethodGet, "/v1/api/v3/export/file/"+user+"/"+id+".json", e.tok, nil)
+	if string(r.Body) != "[\n\n]" {
+		t.Fatalf("no answers yet: %q", r.Body)
+	}
+
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	e.exec(t, `INSERT INTO onboarding_answers (user_id, goal, pain_points, holdings_preference, spending_preference, created_at, updated_at)
+		VALUES ($1, 'seeWhereMoneyGoes', '{scattered,notOnTrack}', '{indexFunds}', '{}', $2, $2)`, e.user, at)
+	// Another user's answers never appear.
+	other := e.app.CreateUser("other-exporter@example.com")
+	e.exec(t, `INSERT INTO onboarding_answers (user_id, goal) VALUES ($1, 'justLooking')`, other)
+
+	id = e.create(t, map[string]any{"type": "onboardingAnswers", "format": "csv"})
+	r = e.app.Do(http.MethodGet, "/v1/api/v3/export/file/"+user+"/"+id+".csv", e.tok, nil)
+	want := "\ufeffgoal,painPoints,holdingsPreference,spendingPreference,createdAt,updatedAt\n" +
+		`"seeWhereMoneyGoes","scattered;notOnTrack","indexFunds","","2026-12-01T09:00:00Z","2026-12-01T09:00:00Z"` + "\n"
+	if string(r.Body) != want {
+		t.Fatalf("csv %q", r.Body)
+	}
+
+	id = e.create(t, map[string]any{"type": "onboardingAnswers", "format": "json"})
+	r = e.app.Do(http.MethodGet, "/v1/api/v3/export/file/"+user+"/"+id+".json", e.tok, nil)
+	var got []struct {
+		Goal               string   `json:"goal"`
+		PainPoints         []string `json:"painPoints"`
+		HoldingsPreference []string `json:"holdingsPreference"`
+		SpendingPreference []string `json:"spendingPreference"`
+		CreatedAt          string   `json:"createdAt"`
+	}
+	r.JSON(t, &got)
+	if len(got) != 1 || got[0].Goal != "seeWhereMoneyGoes" || !slices.Equal(got[0].PainPoints, []string{"scattered", "notOnTrack"}) ||
+		!slices.Equal(got[0].HoldingsPreference, []string{"indexFunds"}) || got[0].SpendingPreference == nil || len(got[0].SpendingPreference) != 0 ||
+		got[0].CreatedAt != "2026-12-01T09:00:00Z" {
+		t.Fatalf("json %s", r.Body)
+	}
+}

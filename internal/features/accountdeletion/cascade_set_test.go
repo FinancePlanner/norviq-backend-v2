@@ -100,6 +100,7 @@ oauth_authorization_flows.user_id c
 oauth_flows.user_id c
 oauth_identities.user_id c
 oauth_tokens.user_id c
+onboarding_answers.user_id c
 onboarding_state.user_id c
 password_reset_tokens.user_id c
 personal_access_tokens.user_id c

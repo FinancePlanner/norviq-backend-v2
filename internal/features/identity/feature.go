@@ -191,6 +191,8 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	ob := r.V1.Group("/onboarding")
 	ob.GET("", s.onboardingGet, append(scoped[:2:2], auth.RequireScope(auth.ScopeSettingsRead))...)
 	ob.PATCH("", s.onboardingPatch, append(scoped[:2:2], auth.RequireScope(auth.ScopeSettingsWrite))...)
+	ob.GET("/answers", s.onboardingAnswersGet, append(scoped[:2:2], auth.RequireScope(auth.ScopeSettingsRead))...)
+	ob.PUT("/answers", s.onboardingAnswersPut, append(scoped[:2:2], auth.RequireScope(auth.ScopeSettingsWrite))...)
 	return nil
 }
 

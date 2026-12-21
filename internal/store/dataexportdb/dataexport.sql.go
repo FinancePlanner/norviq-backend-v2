@@ -261,6 +261,47 @@ func (q *Queries) MarkExportReady(ctx context.Context, arg MarkExportReadyParams
 	return err
 }
 
+const onboardingAnswersForExport = `-- name: OnboardingAnswersForExport :many
+SELECT goal, pain_points, holdings_preference, spending_preference, created_at, updated_at
+FROM onboarding_answers WHERE user_id = $1
+`
+
+type OnboardingAnswersForExportRow struct {
+	Goal               *string
+	PainPoints         []string
+	HoldingsPreference []string
+	SpendingPreference []string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+func (q *Queries) OnboardingAnswersForExport(ctx context.Context, userID uuid.UUID) ([]OnboardingAnswersForExportRow, error) {
+	rows, err := q.db.Query(ctx, onboardingAnswersForExport, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OnboardingAnswersForExportRow{}
+	for rows.Next() {
+		var i OnboardingAnswersForExportRow
+		if err := rows.Scan(
+			&i.Goal,
+			&i.PainPoints,
+			&i.HoldingsPreference,
+			&i.SpendingPreference,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const researchNotesForExport = `-- name: ResearchNotesForExport :many
 SELECT id, symbol, title, thesis, risks, catalysts, reference_links, created_at
 FROM research_notes WHERE user_id = $1

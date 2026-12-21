@@ -183,6 +183,7 @@ func (h *handlers) runCoordinator(ctx context.Context, requireConsent func() err
 		opt.charts = h.chartsForTurn(ctx, userID, !hasFiles && h.chartToolAllowed(ctx, userID, scoped, conversationID))
 		opt.sentiment = !hasFiles && h.qToolsAllowed(h.sentimentTools, userID, scoped)
 		opt.pro = h.sentimentHistoryForTurn(ctx, userID, opt.sentiment)
+		opt.webSearch = h.webSearchForTurn(ctx, userID, !hasFiles && !scoped)
 		res, err := h.runTurn(ctx, resolved, userID, conversationID, opt)
 		if err != nil {
 			return turnOutcome{}, err
@@ -266,6 +267,11 @@ func (h *handlers) runTurn(ctx context.Context, resolved ai.ResolvedClient, user
 		if err := ai.RequireEnabled(h.ai.Settings, assistantUnavailable); err != nil {
 			return turnResult{}, err
 		}
+	}
+	if opt.webSearch && opt.webSearches == nil {
+		// Shared by a credential fallback's second run, so the cap holds for
+		// the whole turn.
+		opt.webSearches = new(int)
 	}
 	res, err := h.generate(ctx, resolved.Client, userID, conversationID, opt)
 	if err == nil {

@@ -70,7 +70,7 @@ func (q *Queries) GetInstrumentType(ctx context.Context, symbol string) (GetInst
 }
 
 const latestZonesForSymbols = `-- name: LatestZonesForSymbols :many
-SELECT DISTINCT ON (symbol, confirmed) symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail
+SELECT DISTINCT ON (symbol, confirmed) symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail, short_history, history_months, price_levels
 FROM cadence_zones
 WHERE symbol = ANY($2::text[]) AND timeframe = $1
 ORDER BY symbol, confirmed, period_end DESC
@@ -116,6 +116,9 @@ func (q *Queries) LatestZonesForSymbols(ctx context.Context, arg LatestZonesForS
 			&i.ValuationZone,
 			&i.ValuationPercentile,
 			&i.ValuationDetail,
+			&i.ShortHistory,
+			&i.HistoryMonths,
+			&i.PriceLevels,
 		); err != nil {
 			return nil, err
 		}
@@ -151,10 +154,11 @@ INSERT INTO cadence_zones (
     symbol, timeframe, period_end, as_of, close, trend, distance, percentile,
     sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone,
     confirmed, rule_version, basis, trend_zone, trend_percentile,
-    valuation_zone, valuation_percentile, valuation_detail, computed_at
+    valuation_zone, valuation_percentile, valuation_detail, short_history,
+    history_months, price_levels, computed_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-    $18, $19, $20, $21, $22, now()
+    $18, $19, $20, $21, $22, $23, $24, $25, now()
 )
 ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     as_of = EXCLUDED.as_of,
@@ -176,6 +180,9 @@ ON CONFLICT (symbol, timeframe, period_end) DO UPDATE SET
     valuation_zone = EXCLUDED.valuation_zone,
     valuation_percentile = EXCLUDED.valuation_percentile,
     valuation_detail = EXCLUDED.valuation_detail,
+    short_history = EXCLUDED.short_history,
+    history_months = EXCLUDED.history_months,
+    price_levels = EXCLUDED.price_levels,
     computed_at = now()
 `
 
@@ -202,6 +209,9 @@ type UpsertZoneParams struct {
 	ValuationZone       *string
 	ValuationPercentile *float64
 	ValuationDetail     json.RawMessage
+	ShortHistory        bool
+	HistoryMonths       int32
+	PriceLevels         json.RawMessage
 }
 
 // Cadence zones: the zones job writes, the read endpoints read.
@@ -229,6 +239,9 @@ func (q *Queries) UpsertZone(ctx context.Context, arg UpsertZoneParams) error {
 		arg.ValuationZone,
 		arg.ValuationPercentile,
 		arg.ValuationDetail,
+		arg.ShortHistory,
+		arg.HistoryMonths,
+		arg.PriceLevels,
 	)
 	return err
 }
@@ -365,7 +378,7 @@ func (q *Queries) UserWatchlistSymbols(ctx context.Context, userID uuid.UUID) ([
 }
 
 const zonesForSymbol = `-- name: ZonesForSymbol :many
-SELECT symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail FROM cadence_zones
+SELECT symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail, short_history, history_months, price_levels FROM cadence_zones
 WHERE symbol = $1 AND timeframe = $2 AND period_end >= $3::date
 ORDER BY period_end ASC
 `
@@ -409,6 +422,9 @@ func (q *Queries) ZonesForSymbol(ctx context.Context, arg ZonesForSymbolParams) 
 			&i.ValuationZone,
 			&i.ValuationPercentile,
 			&i.ValuationDetail,
+			&i.ShortHistory,
+			&i.HistoryMonths,
+			&i.PriceLevels,
 		); err != nil {
 			return nil, err
 		}

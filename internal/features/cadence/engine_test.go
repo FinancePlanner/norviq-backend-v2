@@ -132,14 +132,200 @@ func TestComputeEmptyAndInvalidInput(t *testing.T) {
 }
 
 func TestComputeInsufficientHistory(t *testing.T) {
-	bars := series(d(2020, 1, 1), 365*3, flat(100))
-	rs := Compute(bars, TimeframeMonth, DefaultRules, d(2023, 6, 1))
+	// 24 months: 10 for the first trend, then 14 earlier samples at most.
+	bars := series(d(2020, 1, 1), 365*2, flat(100))
+	rs := Compute(bars, TimeframeMonth, DefaultRules, d(2021, 12, 31))
 	if len(rs) == 0 {
 		t.Fatal("no readings")
 	}
 	for _, r := range rs {
-		if r.Zone != ZoneInsufficient || r.Percentile != nil {
-			t.Fatalf("reading %v: zone %s percentile %v", r.PeriodEnd, r.Zone, r.Percentile)
+		if r.Zone != ZoneInsufficient || r.Percentile != nil || r.ShortHistory {
+			t.Fatalf("reading %v: zone %s percentile %v short %v", r.PeriodEnd, r.Zone, r.Percentile, r.ShortHistory)
+		}
+	}
+	if got := last(rs); got.SampleCount != 14 || got.HistoryMonths != 24 {
+		t.Fatalf("last reading has %d samples and %d months, want 14 and 24", got.SampleCount, got.HistoryMonths)
+	}
+}
+
+// bySamples indexes monthly readings by their sample count.
+func bySamples(rs []Reading) map[int]Reading {
+	out := map[int]Reading{}
+	for i := range rs {
+		out[rs[i].SampleCount] = rs[i]
+	}
+	return out
+}
+
+func TestComputeMonthlyShortHistoryTiers(t *testing.T) {
+	bars := series(d(2015, 1, 1), 365*8, rising)
+	rs := bySamples(Compute(bars, TimeframeMonth, DefaultRules, d(2040, 1, 1)))
+	for _, c := range []struct {
+		samples, months int
+		ranked, short   bool
+	}{
+		{14, 24, false, false},
+		{15, 25, true, true},
+		{59, 69, true, true},
+		{60, 70, true, false},
+	} {
+		r, ok := rs[c.samples]
+		if !ok {
+			t.Fatalf("no reading with %d samples", c.samples)
+		}
+		if ranked := r.Zone != ZoneInsufficient && r.Percentile != nil; ranked != c.ranked {
+			t.Errorf("%d samples: zone %s percentile %v, want ranked %v", c.samples, r.Zone, r.Percentile, c.ranked)
+		}
+		if r.ShortHistory != c.short {
+			t.Errorf("%d samples: short history %v, want %v", c.samples, r.ShortHistory, c.short)
+		}
+		if r.HistoryMonths != c.months {
+			t.Errorf("%d samples: %d history months, want %d", c.samples, r.HistoryMonths, c.months)
+		}
+		if levels := r.PriceLevels(DefaultRules); (levels != PriceLevels{}) != c.ranked {
+			t.Errorf("%d samples: price levels %+v, want ranked %v", c.samples, levels, c.ranked)
+		}
+	}
+}
+
+// The other timeframes have no short-history tier: under their minimum a
+// reading stays insufficient.
+func TestComputeShortHistoryIsMonthlyOnly(t *testing.T) {
+	bars := series(d(2012, 1, 1), 365*9, rising)
+	for _, tf := range []Timeframe{TimeframeWeek, TimeframeQuarter, TimeframeYear} {
+		sp, _ := specFor(tf)
+		rs := Compute(bars, tf, DefaultRules, d(2040, 1, 1))
+		if len(rs) == 0 {
+			t.Fatalf("%s: no readings", tf)
+		}
+		for _, r := range rs {
+			if r.ShortHistory {
+				t.Fatalf("%s %v: short history", tf, r.PeriodEnd)
+			}
+			if below := r.SampleCount < sp.minSamples; below != (r.Zone == ZoneInsufficient) {
+				t.Fatalf("%s %v: %d samples gave zone %s", tf, r.PeriodEnd, r.SampleCount, r.Zone)
+			}
+			if r.HistoryMonths < 9 { // forty weeks of trend
+				t.Fatalf("%s %v: %d history months", tf, r.PeriodEnd, r.HistoryMonths)
+			}
+		}
+	}
+	// A weekly reading counts whole month samples up to its own date.
+	week := Compute(bars, TimeframeWeek, DefaultRules, d(2040, 1, 1))
+	month := Compute(bars, TimeframeMonth, DefaultRules, d(2040, 1, 1))
+	if w, m := last(week), last(month); w.HistoryMonths != m.HistoryMonths {
+		t.Errorf("newest weekly reading has %d history months, the monthly one %d", w.HistoryMonths, m.HistoryMonths)
+	}
+}
+
+func TestComputeShortHistoryCapsTheOutermostZones(t *testing.T) {
+	for _, c := range []struct {
+		factor float64
+		raw    Zone
+		want   Zone
+	}{
+		{0.6, ZoneX4, ZoneX3},
+		{1.6, ZoneVeryExtended, ZoneExtended},
+	} {
+		// Three and a half years: about 33 earlier samples.
+		bars, end := shocked(d(2020, 1, 1), 365*7/2+20, c.factor)
+		r := last(Compute(bars, TimeframeMonth, DefaultRules, end))
+		if !r.ShortHistory || r.SampleCount < 15 || r.SampleCount > 59 {
+			t.Fatalf("factor %v: short %v with %d samples", c.factor, r.ShortHistory, r.SampleCount)
+		}
+		if raw := ZoneFor(*r.Percentile, DefaultRules); raw != c.raw {
+			t.Fatalf("factor %v: percentile %v is %s, want %s before the cap", c.factor, *r.Percentile, raw, c.raw)
+		}
+		if r.Zone != c.want {
+			t.Errorf("factor %v: zone %s, want %s", c.factor, r.Zone, c.want)
+		}
+		if r.TouchZone != nil {
+			t.Errorf("factor %v: touch zone %s is not deeper than the capped zone", c.factor, *r.TouchZone)
+		}
+		l := r.PriceLevels(DefaultRules)
+		if l.X4 != nil || l.VeryExtended != nil {
+			t.Errorf("factor %v: short history shows x4 %v or very extended %v", c.factor, l.X4, l.VeryExtended)
+		}
+		if l.X3 == nil || l.X2 == nil || l.Extended == nil {
+			t.Errorf("factor %v: missing levels %+v", c.factor, l)
+		}
+	}
+	// The same shocks on a full history are not capped.
+	bars, end := shocked(d(2012, 1, 1), 365*12, 0.6)
+	if r := last(Compute(bars, TimeframeMonth, DefaultRules, end)); r.ShortHistory || r.Zone != ZoneX4 {
+		t.Errorf("full history: short %v zone %s", r.ShortHistory, r.Zone)
+	}
+}
+
+func TestShortHistoryCap(t *testing.T) {
+	want := map[Zone]Zone{
+		ZoneX4: ZoneX3, ZoneX3: ZoneX3, ZoneX2: ZoneX2, ZoneSteady: ZoneSteady,
+		ZoneExtended: ZoneExtended, ZoneVeryExtended: ZoneExtended, ZoneInsufficient: ZoneInsufficient,
+	}
+	for z, w := range want {
+		if got := ShortHistoryCap(z); got != w {
+			t.Errorf("ShortHistoryCap(%s) = %s, want %s", z, got, w)
+		}
+	}
+}
+
+// Each trend level is where the zone really changes: the close replaced by
+// the level ranks inside the zone, and one tick further ranks outside it.
+func TestTrendPriceLevelsMatchTheZones(t *testing.T) {
+	rnd := rand.New(rand.NewSource(7))
+	price := 100.0
+	bars := series(d(2010, 1, 1), 365*14, func(int) float64 {
+		price *= 1 + (rnd.Float64()-0.48)*0.03
+		return price
+	})
+	r := last(Compute(bars, TimeframeMonth, DefaultRules, d(2040, 1, 1)))
+	if r.ShortHistory || r.Percentile == nil {
+		t.Fatalf("precondition: full ranked reading, got short %v percentile %v", r.ShortHistory, r.Percentile)
+	}
+	l := r.PriceLevels(DefaultRules)
+	zoneAt := func(p float64) Zone { return ZoneFor(percentileRank(r.window, p/(*r.Trend)-1), DefaultRules) }
+	const tick = 0.01
+	for _, c := range []struct {
+		name    string
+		level   *float64
+		zone    Zone
+		outside float64 // direction that leaves the zone
+	}{
+		{"x4", l.X4, ZoneX4, tick},
+		{"x3", l.X3, ZoneX3, tick},
+		{"x2", l.X2, ZoneX2, tick},
+		{"extended", l.Extended, ZoneExtended, -tick},
+		{"veryExtended", l.VeryExtended, ZoneVeryExtended, -tick},
+	} {
+		if c.level == nil {
+			t.Fatalf("%s: no level in %+v", c.name, l)
+		}
+		if got := zoneAt(*c.level); got != c.zone {
+			t.Errorf("%s: price %v is in %s", c.name, *c.level, got)
+		}
+		if got := zoneAt(*c.level + c.outside); got == c.zone {
+			t.Errorf("%s: price %v is still in %s", c.name, *c.level+c.outside, got)
+		}
+	}
+	if !(*l.X4 < *l.X3 && *l.X3 < *l.X2 && *l.X2 < *l.Extended && *l.Extended < *l.VeryExtended) {
+		t.Errorf("levels are not ascending: %v %v %v %v %v", *l.X4, *l.X3, *l.X2, *l.Extended, *l.VeryExtended)
+	}
+	// The current close sits between the levels its own zone implies.
+	if r.Zone == ZoneSteady && !(r.Close > *l.X2 && r.Close < *l.Extended) {
+		t.Errorf("steady close %v outside %v..%v", r.Close, *l.X2, *l.Extended)
+	}
+}
+
+func TestPriceLevelsOfAnUnrankedReadingAreEmpty(t *testing.T) {
+	if l := (Reading{Close: 10}).PriceLevels(DefaultRules); l != (PriceLevels{}) {
+		t.Errorf("levels %+v", l)
+	}
+}
+
+func TestRuleVersionIsThreeForBothLenses(t *testing.T) {
+	for _, l := range []Lens{LensTrend, LensValuation} {
+		if r := RulesFor(l); r.Version != 3 || r.Lens != l {
+			t.Errorf("RulesFor(%s) = version %d lens %s", l, r.Version, r.Lens)
 		}
 	}
 }

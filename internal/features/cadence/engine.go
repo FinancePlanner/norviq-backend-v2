@@ -47,15 +47,26 @@ type RuleSet struct {
 	Lens Lens
 }
 
-// DefaultRules is the trend lens, rule version 1.
-var DefaultRules = RuleSet{Version: 1, X4: 0.03, X3: 0.10, X2: 0.25, Extended: 0.90, VeryExtended: 0.97, Lens: LensTrend}
+// RuleVersion is stored on every reading and returned by the API.
+//
+//   - 1: the trend lens.
+//   - 2: the valuation lens (it also wrote trend-led readings).
+//   - 3: both lenses, with short-history readings (owner decision,
+//     2026-12-21). A monthly reading ranked on 15 to 59 earlier months gets a
+//     zone that never reaches x4 or very_extended; before, anything under 60
+//     was insufficient. The cut-offs did not change, and the lens is no longer
+//     told by the version: read RuleSet.Lens, or basis on a reading.
+const RuleVersion = 3
 
-// RulesFor returns the rule set led by l: version 1 for trend, 2 for
-// valuation. The cut-offs are the same.
+// DefaultRules is the trend lens.
+var DefaultRules = RuleSet{Version: RuleVersion, X4: 0.03, X3: 0.10, X2: 0.25, Extended: 0.90, VeryExtended: 0.97, Lens: LensTrend}
+
+// RulesFor returns the rule set led by l. The version and the cut-offs are
+// the same for both lenses.
 func RulesFor(l Lens) RuleSet {
 	r := DefaultRules
 	if l == LensValuation {
-		r.Version, r.Lens = 2, LensValuation
+		r.Lens = LensValuation
 	}
 	return r
 }
@@ -73,6 +84,30 @@ type Reading struct {
 	Zone        Zone
 	TouchZone   *Zone // deepest zone reached by a daily close inside the period, when deeper than Zone
 	Confirmed   bool
+	// ShortHistory is set when the reading is ranked on fewer samples than a
+	// full reading needs (monthly only: 15 to 59). Its Zone and TouchZone are
+	// capped by ShortHistoryCap; Percentile is not.
+	ShortHistory bool
+	// HistoryMonths counts the month-end samples up to and including this
+	// reading's period, whatever the timeframe. It is set on an insufficient
+	// reading too.
+	HistoryMonths int
+
+	// window is the ranking window, kept for PriceLevels; nil when unranked.
+	window []float64
+}
+
+// ShortHistoryCap is the zone a short-history reading may show: 15 to 59
+// samples are too few to call the outermost 3%, so x4 reads as x3 and
+// very_extended as extended.
+func ShortHistoryCap(z Zone) Zone {
+	switch z {
+	case ZoneX4:
+		return ZoneX3
+	case ZoneVeryExtended:
+		return ZoneExtended
+	}
+	return z
 }
 
 const historyYears = 15
@@ -118,20 +153,28 @@ func ZoneFor(percentile float64, r RuleSet) Zone {
 type spec struct {
 	weekly     bool // sample grid: week-end close, else month-end close
 	trendLen   int
-	minSamples int
-	period     func(t time.Time) (key int, end time.Time) // reading period of a sample date
+	minSamples int // prior trend samples a full reading needs
+	// shortSamples is the floor of a short-history reading; 0 means the
+	// timeframe has none and anything under minSamples is insufficient.
+	shortSamples int
+	period       func(t time.Time) (key int, end time.Time) // reading period of a sample date
 }
+
+// shortHistorySamples is the monthly short-history floor. The trend needs 10
+// months, so 15 samples is a stock listed for about two years (25 months);
+// a full reading takes 70 months, about 5.8 years.
+const shortHistorySamples = 15
 
 func specFor(tf Timeframe) (spec, bool) {
 	switch tf {
 	case TimeframeWeek:
-		return spec{true, 40, 260, weekPeriod}, true
+		return spec{true, 40, 260, 0, weekPeriod}, true
 	case TimeframeMonth:
-		return spec{false, 10, 60, monthPeriod}, true
+		return spec{false, 10, 60, shortHistorySamples, monthPeriod}, true
 	case TimeframeQuarter:
-		return spec{false, 36, 60, quarterPeriod}, true
+		return spec{false, 36, 60, 0, quarterPeriod}, true
 	case TimeframeYear:
-		return spec{false, 60, 60, yearPeriod}, true
+		return spec{false, 60, 60, 0, yearPeriod}, true
 	}
 	return spec{}, false
 }
@@ -265,15 +308,29 @@ func buildSamples(bars []Bar, sp spec, today time.Time) []sample {
 // after the first usable one come back as insufficient readings and are never
 // part of a ranking window. Bars dated after now are ignored. A reading is
 // confirmed only when its period ended before now's UTC date.
+//
+// A reading gets a zone when its window holds the timeframe's minimum of
+// samples. The monthly timeframe also gives a short-history reading from 15
+// samples, with the zone capped by ShortHistoryCap.
 func Compute(daily []Bar, tf Timeframe, r RuleSet, now time.Time) []Reading {
 	sp, ok := specFor(tf)
 	if !ok {
 		return nil
 	}
 	today := utcDay(now)
-	samples := buildSamples(cleanBars(daily, today), sp, today)
+	bars := cleanBars(daily, today)
+	samples := buildSamples(bars, sp, today)
 	if len(samples) == 0 {
 		return nil
+	}
+	// monthsUpTo(i) is how many month-end samples lie up to samples[i].
+	monthsUpTo := func(i int) int { return i + 1 }
+	if sp.weekly {
+		monthSpec, _ := specFor(TimeframeMonth)
+		months := buildSamples(bars, monthSpec, today)
+		monthsUpTo = func(i int) int {
+			return sort.Search(len(months), func(j int) bool { return months[j].date.After(samples[i].date) })
+		}
 	}
 	closes := make([]float64, len(samples))
 	for i, s := range samples {
@@ -326,6 +383,8 @@ func Compute(daily []Bar, tf Timeframe, r RuleSet, now time.Time) []Reading {
 			Close:     s.close,
 			Zone:      ZoneInsufficient,
 			Confirmed: p.end.Before(today),
+
+			HistoryMonths: monthsUpTo(i),
 		}
 		if trend[i] == nil {
 			if seenTrend {
@@ -337,14 +396,20 @@ func Compute(daily []Bar, tf Timeframe, r RuleSet, now time.Time) []Reading {
 		rd.Trend, rd.Distance = trend[i], dist[i]
 		window := historyWindow(samples, dist, i)
 		rd.SampleCount = len(window)
-		if len(window) >= sp.minSamples {
+		full := len(window) >= sp.minSamples
+		rd.ShortHistory = !full && sp.shortSamples > 0 && len(window) >= sp.shortSamples
+		if full || rd.ShortHistory {
 			pct := percentileRank(window, *dist[i])
 			rd.Percentile = &pct
 			rd.Zone = ZoneFor(pct, r)
 			touch := ZoneFor(percentileRank(window, p.low/(*trend[i])-1), r)
+			if rd.ShortHistory {
+				rd.Zone, touch = ShortHistoryCap(rd.Zone), ShortHistoryCap(touch)
+			}
 			if touch.Multiplier() > rd.Zone.Multiplier() {
 				rd.TouchZone = &touch
 			}
+			rd.window = window
 		}
 		out = append(out, rd)
 	}
@@ -379,3 +444,23 @@ func percentileRank(window []float64, v float64) float64 {
 }
 
 func ptr(v float64) *float64 { return &v }
+
+// PriceLevels are the prices where the reading's zones start: the price is
+// ranked as if it were the close, against the reading's own trend and window.
+// The trend is held fixed, although a forming month's close is one of the ten
+// closes in it, so a level far from the close is approximate. Every level is
+// nil for an unranked reading. A short-history reading never shows x4 or
+// very_extended, so those two are nil.
+func (rd Reading) PriceLevels(r RuleSet) PriceLevels {
+	if rd.Trend == nil || !(*rd.Trend > 0) || len(rd.window) == 0 {
+		return PriceLevels{}
+	}
+	trend := *rd.Trend
+	l := solvePriceLevels(r, rd.Close, func(price float64) float64 {
+		return percentileRank(rd.window, price/trend-1)
+	})
+	if rd.ShortHistory {
+		l.X4, l.VeryExtended = nil, nil
+	}
+	return l
+}

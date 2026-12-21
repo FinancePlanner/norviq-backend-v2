@@ -6674,7 +6674,7 @@ paths:
       operationId: createAIAssistantTurn
       tags: [AI]
       summary: Generate and persist an assistant turn
-      description: Uses the OpenAI Responses API with server-side financial context. Mutations are returned as pending actions and are never executed by this endpoint.
+      description: Uses the OpenAI Responses API with server-side financial context. Mutations are returned as pending actions and are never executed by this endpoint. For Pro users (not personal access tokens, not turns with files) Q may run up to 2 web searches per answer when Norviq's data cannot answer; it cites those sources inline in message.content as markdown links ([title](https://...)), and there is no separate citations field. After a web search, every change in that turn comes back as a pending action.
       security:
         - bearerAuth: []
       parameters:

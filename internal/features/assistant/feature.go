@@ -79,6 +79,10 @@ type handlers struct {
 	// documentsEnabled is ASSISTANT_DOCUMENTS_ENABLED: whether a turn may attach
 	// a PDF or CSV.
 	documentsEnabled bool
+	// webSearch runs Ask Q's web_search tool; nil when Claude's web search is
+	// unavailable or ASSISTANT_WEB_SEARCH_ENABLED is off, and then no turn
+	// offers the tool. See webSearchForTurn.
+	webSearch webSearcher
 	// largeTurns holds a slot per running large file turn; see holdLargeTurnSlot.
 	// The server registers one handlers, so this is process-wide.
 	largeTurns chan struct{}
@@ -120,6 +124,7 @@ func newHandlers(d *server.Deps, now func() time.Time, sources SourcesFunc) (*ha
 		d: d, q: q, pii: pii, ai: p, ent: entitlements.NewFromEnv(d.DB), now: now, src: src, actions: acts,
 		largeTurns:    make(chan struct{}, maxLargeTurns),
 		extendedTools: config.Bool(os.Getenv(extendedToolsEnv), false),
+		webSearch:     webSearcherFor(p, d.Logger),
 	}
 	h.reads = &readTools{src: &h.src, expenses: acts.expenses, market: mkt, db: d.DB, now: now}
 	var news memoNewsFunc
@@ -147,6 +152,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	h.documentsEnabled = config.Bool(env(documentsEnabledEnv), false)
 	h.chartTool = config.Bool(env(chartToolEnv), false)
 	h.sentimentTools = config.Bool(env(sentimentToolsEnv), false)
+	if !config.Bool(env(webSearchEnv), true) {
+		h.webSearch = nil
+	}
 	var invalid int
 	h.qChartsAllowlist, invalid = parseUUIDAllowlist(env(qChartsAllowlistEnv))
 	if invalid > 0 {

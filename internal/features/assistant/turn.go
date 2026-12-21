@@ -50,7 +50,7 @@ const assistantSystemPrompt = `You are Q, Norviq's personal-finance assistant. B
 The user may address you as "Q" or "Hey Q"; answer to it without remarking on it.
 Use trusted read tools whenever the user asks about their dashboard, portfolio, expenses, budget, markets, inflation, the economy, or monetary policy. Never invent data.
 Macro tools support US, BR, PT, ES, DE, FR, IT, and EA. Ask which region the user means when it is unclear, and mention the returned source and as-of date in the answer.
-Do not claim you lack current economic data before trying the relevant trusted tool. You do not have general web browsing.
+Do not claim you lack current economic data before trying the relevant trusted tool. ` + noWebBrowsing + `
 Never expose or request a user id.
 Budget pillars are keyed fundamentals, futureYou and fun in tool data. In replies, call them Fundamentals, Future you and Fun.
 You can change the user's expenses, watchlist, positions, recorded trades, and financial goals. Call the tool for what the user asked for; do not describe the change and stop.
@@ -92,6 +92,11 @@ type turnOptions struct {
 	// get_symbol_sentiment asks for history (sentimentHistoryForTurn); it is
 	// looked up only when sentiment is set.
 	sentiment, pro bool
+	// webSearch offers web_search (Pro, see webSearchForTurn); offersWebSearch
+	// has the turn-level exclusions. webSearches counts the turn's search
+	// attempts against maxWebSearchesPerTurn; nil means a fresh count.
+	webSearch   bool
+	webSearches *int
 }
 
 // offersSentiment is whether this turn's tool list carries the sentiment tools.
@@ -195,6 +200,15 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 			messages = append(messages, ai.Text(rows[i].Role, content))
 		}
 	}
+	webSearch := opt.offersWebSearch(tainted)
+	if webSearch {
+		s := withWebSearchPrompt(messages[0].ContentString())
+		messages[0].Content = &s
+	}
+	webSearches := opt.webSearches
+	if webSearches == nil {
+		webSearches = new(int)
+	}
 	if tainted {
 		// Image text must not get at the tax, retirement and group reads.
 		opt.extended = false
@@ -228,6 +242,9 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 		}
 		if opt.offersSentiment() {
 			tools = append(tools, sentimentToolDefinitions()...)
+		}
+		if webSearch {
+			tools = append(tools, webSearchToolDefinition())
 		}
 	}
 	offered := make(map[string]bool, len(tools))
@@ -298,6 +315,23 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 					}
 					h.d.Logger.Warn("ai_read_tool_failed", "tool", name, "error", err)
 					out = readToolFailure
+				}
+				messages = append(messages, toolMessage(out, call.ID, name))
+				continue
+			}
+			if offered[name] && name == webSearchToolName {
+				if *webSearches < maxWebSearchesPerTurn {
+					emit(activityLabel(name))
+				}
+				out, searched := h.runWebSearch(ctx, call.Function.Arguments, webSearches)
+				if ctx.Err() != nil {
+					return turnResult{}, ctx.Err()
+				}
+				if searched && opt.mode != modeConfirmed {
+					// Web text is in the transcript now: every later write in
+					// this turn waits for the user's confirmation, so a page
+					// can never make a change on its own.
+					opt.mode = modeDeferredEveryWrite
 				}
 				messages = append(messages, toolMessage(out, call.ID, name))
 				continue

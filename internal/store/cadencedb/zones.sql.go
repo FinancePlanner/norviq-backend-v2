@@ -52,6 +52,23 @@ func (q *Queries) DeleteZonesNotIn(ctx context.Context, arg DeleteZonesNotInPara
 	return err
 }
 
+const getInstrumentType = `-- name: GetInstrumentType :one
+SELECT instrument_type, checked_at FROM cadence_instrument_types
+WHERE symbol = upper($1::text)
+`
+
+type GetInstrumentTypeRow struct {
+	InstrumentType string
+	CheckedAt      time.Time
+}
+
+func (q *Queries) GetInstrumentType(ctx context.Context, symbol string) (GetInstrumentTypeRow, error) {
+	row := q.db.QueryRow(ctx, getInstrumentType, symbol)
+	var i GetInstrumentTypeRow
+	err := row.Scan(&i.InstrumentType, &i.CheckedAt)
+	return i, err
+}
+
 const latestZonesForSymbols = `-- name: LatestZonesForSymbols :many
 SELECT DISTINCT ON (symbol, confirmed) symbol, timeframe, period_end, as_of, close, trend, distance, percentile, sample_count, zone, capped_zone, guard_reason, guard_checked, touch_zone, confirmed, rule_version, computed_at, basis, trend_zone, trend_percentile, valuation_zone, valuation_percentile, valuation_detail
 FROM cadence_zones
@@ -110,17 +127,22 @@ func (q *Queries) LatestZonesForSymbols(ctx context.Context, arg LatestZonesForS
 	return items, nil
 }
 
-const symbolIsETF = `-- name: SymbolIsETF :one
-SELECT EXISTS (
-    SELECT 1 FROM stocks WHERE upper(symbol) = upper($1::text) AND category = 'etf'
-) AS is_etf
+const upsertInstrumentType = `-- name: UpsertInstrumentType :exec
+INSERT INTO cadence_instrument_types (symbol, instrument_type, checked_at)
+VALUES (upper($1::text), $2, $3)
+ON CONFLICT (symbol) DO UPDATE
+SET instrument_type = EXCLUDED.instrument_type, checked_at = EXCLUDED.checked_at
 `
 
-func (q *Queries) SymbolIsETF(ctx context.Context, symbol string) (bool, error) {
-	row := q.db.QueryRow(ctx, symbolIsETF, symbol)
-	var is_etf bool
-	err := row.Scan(&is_etf)
-	return is_etf, err
+type UpsertInstrumentTypeParams struct {
+	Symbol         string
+	InstrumentType string
+	CheckedAt      time.Time
+}
+
+func (q *Queries) UpsertInstrumentType(ctx context.Context, arg UpsertInstrumentTypeParams) error {
+	_, err := q.db.Exec(ctx, upsertInstrumentType, arg.Symbol, arg.InstrumentType, arg.CheckedAt)
+	return err
 }
 
 const upsertZone = `-- name: UpsertZone :exec

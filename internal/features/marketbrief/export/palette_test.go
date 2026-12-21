@@ -125,18 +125,35 @@ func TestPaletteAgainstTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	var tokens struct {
-		Color map[string]map[string]struct {
-			Value      string `json:"$value"`
-			Extensions struct {
-				Norviq struct {
-					Dark string `json:"dark"`
-				} `json:"norviq"`
-			} `json:"$extensions"`
-		} `json:"color"`
+	// A group may carry DTCG metadata such as "$description" next to its
+	// tokens, so tokens are decoded one by one and "$" keys are skipped.
+	var doc struct {
+		Color map[string]map[string]json.RawMessage `json:"color"`
 	}
-	if err := json.Unmarshal(raw, &tokens); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
+	}
+	type token struct {
+		Value      string `json:"$value"`
+		Extensions struct {
+			Norviq struct {
+				Dark string `json:"dark"`
+			} `json:"norviq"`
+		} `json:"$extensions"`
+	}
+	tokens := struct{ Color map[string]map[string]token }{Color: map[string]map[string]token{}}
+	for group, entries := range doc.Color {
+		tokens.Color[group] = map[string]token{}
+		for key, entry := range entries {
+			if strings.HasPrefix(key, "$") {
+				continue
+			}
+			var tok token
+			if err := json.Unmarshal(entry, &tok); err != nil {
+				t.Fatalf("parse %s: color.%s.%s: %v", path, group, key, err)
+			}
+			tokens.Color[group][key] = tok
+		}
 	}
 	// An opaque token is #RRGGBB or #RRGGBBFF; the PDF and PNG palettes have no alpha.
 	opaque := func(hex string) string {

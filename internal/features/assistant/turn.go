@@ -323,7 +323,7 @@ func (h *handlers) generate(ctx context.Context, client ai.ChatClient, userID, c
 				if *webSearches < maxWebSearchesPerTurn {
 					emit(activityLabel(name))
 				}
-				out, searched := h.runWebSearch(ctx, call.Function.Arguments, webSearches)
+				out, searched := h.runWebSearch(ctx, call.Function.Arguments, userID, webSearches)
 				if ctx.Err() != nil {
 					return turnResult{}, ctx.Err()
 				}

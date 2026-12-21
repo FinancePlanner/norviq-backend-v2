@@ -83,6 +83,9 @@ type handlers struct {
 	// unavailable or ASSISTANT_WEB_SEARCH_ENABLED is off, and then no turn
 	// offers the tool. See webSearchForTurn.
 	webSearch webSearcher
+	// webSearchDailyLimit is ASSISTANT_WEB_SEARCH_DAILY_LIMIT; see
+	// chargeWebSearchBudget.
+	webSearchDailyLimit int
 	// largeTurns holds a slot per running large file turn; see holdLargeTurnSlot.
 	// The server registers one handlers, so this is process-wide.
 	largeTurns chan struct{}
@@ -127,7 +130,8 @@ func newHandlers(d *server.Deps, now func() time.Time, sources SourcesFunc) (*ha
 	}
 	// Read here, not only in Register: the Telegram bridge and the jobs build
 	// their own handlers and must honor the switch too.
-	if config.Bool(os.Getenv(webSearchEnv), true) {
+	h.webSearchDailyLimit = config.Int(os.Getenv(webSearchDailyLimitEnv), defaultWebSearchDailyLimit)
+	if config.Bool(os.Getenv(webSearchEnv), true) && h.webSearchDailyLimit > 0 {
 		h.webSearch = webSearcherFor(p, d.Logger)
 	}
 	h.reads = &readTools{src: &h.src, expenses: acts.expenses, market: mkt, db: d.DB, now: now}

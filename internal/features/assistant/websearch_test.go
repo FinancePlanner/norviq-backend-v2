@@ -10,7 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/aiplatform"
 	"norviq-api/internal/platform/ai"
 	"norviq-api/internal/server"
 
@@ -343,7 +346,7 @@ func TestWebSearchArgumentsValidatedBeforeSpending(t *testing.T) {
 	h := &handlers{d: &server.Deps{Logger: silent}, webSearch: panicSearcher{}}
 	used := 0
 	for _, args := range []string{`{}`, `{"query":"   "}`, `{"query":"` + strings.Repeat("x", maxWebSearchQuery+1) + `"}`} {
-		out, searched := h.runWebSearch(t.Context(), args, &used)
+		out, searched := h.runWebSearch(t.Context(), args, uuid.New(), &used)
 		if searched || !isErrorPayload(out) {
 			t.Fatalf("%s: out %s searched %v", args, out, searched)
 		}
@@ -380,5 +383,135 @@ func TestWebSearchRowsKeepOnlyWebLinks(t *testing.T) {
 	rows := webSearchRows(sources)
 	if len(rows) != maxWebSearchResults || rows[0].URL != "https://example.com/a" || rows[0].Title != "T" {
 		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// memCounter is an in-memory ai.Counter: the Redis the daily budget counts in.
+type memCounter struct {
+	mu   sync.Mutex
+	keys map[string]int64
+}
+
+func (c *memCounter) IncrBy(_ context.Context, key string, n int64) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.keys == nil {
+		c.keys = map[string]int64{}
+	}
+	c.keys[key] += n
+	return c.keys[key], nil
+}
+
+func (*memCounter) Expire(context.Context, string, time.Duration) error { return nil }
+
+func (c *memCounter) get(key string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.keys[key]
+}
+
+// installCounter gives the platform's DailyCap a counter, as REDIS_URL does.
+func installCounter(t *testing.T, d *server.Deps) *memCounter {
+	t.Helper()
+	p, err := aiplatform.Platform(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &memCounter{}
+	p.Cap.Counter = c
+	return c
+}
+
+func TestWebSearchDailyBudgetRefusesThe21stAndResetsNextDay(t *testing.T) {
+	wh := newWebSearchHarness(t, nil)
+	counter := installCounter(t, wh.Deps)
+	if wh.h.webSearchDailyLimit != defaultWebSearchDailyLimit || defaultWebSearchDailyLimit != 20 {
+		t.Fatalf("daily limit = %d", wh.h.webSearchDailyLimit)
+	}
+	now := time.Date(2026, 12, 21, 23, 30, 0, 0, time.UTC)
+	wh.h.now = func() time.Time { return now }
+	user, other := uuid.New(), uuid.New()
+	search := func(who uuid.UUID) (string, bool) {
+		used := 0 // a fresh answer each time: only the daily budget is in play
+		return wh.h.runWebSearch(t.Context(), `{"query":"RKLB analyst consensus"}`, who, &used)
+	}
+
+	for i := 1; i <= 20; i++ {
+		if out, ok := search(user); !ok {
+			t.Fatalf("search %d refused: %s", i, out)
+		}
+	}
+	if got := counter.get(webSearchCapBucket + ":" + apijson.FormatUUID(user) + ":2026-12-21"); got != 20 {
+		t.Fatalf("counted %d", got)
+	}
+	out, ok := search(user)
+	if ok || out != errorPayload(webSearchDailyError) {
+		t.Fatalf("21st search = %s, %v", out, ok)
+	}
+	if n := len(wh.stub.requests()); n != 20 {
+		t.Fatalf("provider called %d times, want 20", n)
+	}
+	if !strings.Contains(wh.logs.String(), "outcome=daily_limit limit=20") {
+		t.Fatalf("daily limit not logged:\n%s", wh.logs.String())
+	}
+	// The budget is per user.
+	if out, ok := search(other); !ok {
+		t.Fatalf("another user refused: %s", out)
+	}
+
+	// Next UTC day: a fresh budget.
+	now = now.Add(time.Hour)
+	if out, ok := search(user); !ok {
+		t.Fatalf("next day refused: %s", out)
+	}
+	if n := len(wh.stub.requests()); n != 22 {
+		t.Fatalf("provider called %d times, want 22", n)
+	}
+}
+
+func TestWebSearchDailyLimitReachesModelPlainly(t *testing.T) {
+	t.Setenv(webSearchDailyLimitEnv, "1")
+	wh := newWebSearchHarness(t, nil)
+	installCounter(t, wh.Deps)
+	user, conv := wh.proConversation("daily@example.com")
+	wh.chatAs(wh.Token(user), conv,
+		ai.Message{Role: "assistant", ToolCalls: []ai.ToolCall{searchCall("1", "RKLB consensus"), searchCall("2", "RKLB news")}},
+		say("I've reached today's web search limit; try again tomorrow."))
+	tools := wh.toolMessages()
+	if len(tools) != 2 || !strings.HasPrefix(tools[0], `{"untrusted_data":`) || tools[1] != errorPayload(webSearchDailyError) {
+		t.Fatalf("tool results = %v", tools)
+	}
+	if !strings.Contains(tools[1], "Daily web search limit reached; try again tomorrow") {
+		t.Fatalf("message = %s", tools[1])
+	}
+	if n := len(wh.stub.requests()); n != 1 {
+		t.Fatalf("provider called %d times, want 1", n)
+	}
+}
+
+func TestWebSearchDailyLimitZeroRemovesTool(t *testing.T) {
+	t.Setenv(webSearchDailyLimitEnv, "0")
+	wh := newWebSearchHarness(t, nil)
+	if wh.h.webSearch != nil {
+		t.Fatal("searcher built with a daily limit of 0")
+	}
+	user, conv := wh.proConversation("zero@example.com")
+	wh.chatAs(wh.Token(user), conv, say("Fine."))
+	if offeredTools(wh.turnHarness)[webSearchToolName] {
+		t.Fatal("web_search offered with a daily limit of 0")
+	}
+}
+
+func TestWebSearchBudgetUnavailableRefuses(t *testing.T) {
+	wh := newWebSearchHarness(t, nil)
+	p, err := aiplatform.Platform(wh.Deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Cap.Production = true // production with no Redis fails closed
+	used := 0
+	out, ok := wh.h.runWebSearch(t.Context(), `{"query":"RKLB"}`, uuid.New(), &used)
+	if ok || out != webSearchFailure || used != 0 || len(wh.stub.requests()) != 0 {
+		t.Fatalf("out %s ok %v used %d requests %d", out, ok, used, len(wh.stub.requests()))
 	}
 }

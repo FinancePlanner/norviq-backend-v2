@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/ai"
 
 	"github.com/google/uuid"
@@ -29,6 +32,13 @@ const (
 	// (ANTHROPIC_API_KEY, ANTHROPIC_FIRST=true) and ANTHROPIC_WEB_SEARCH not
 	// false, so with the trial off nobody is offered it.
 	webSearchEnv = "ASSISTANT_WEB_SEARCH_ENABLED"
+	// webSearchDailyLimitEnv is ASSISTANT_WEB_SEARCH_DAILY_LIMIT: searches per
+	// user per UTC day, default defaultWebSearchDailyLimit; 0 removes the tool.
+	webSearchDailyLimitEnv     = "ASSISTANT_WEB_SEARCH_DAILY_LIMIT"
+	defaultWebSearchDailyLimit = 20
+	// webSearchCapBucket is the ai.DailyCap Redis bucket the daily budget
+	// counts in, separate from the chat cap's "ai_daily".
+	webSearchCapBucket = "ai_web_search_daily"
 
 	// The nested search call: one billed search, and under 1024 output tokens
 	// so it does not think (MinimumThinkingMaxTokens).
@@ -45,6 +55,7 @@ const (
 
 	webSearchLimitError = "Web search limit reached: at most 2 searches per answer. Answer now from the results you already have, and say what you could not find."
 	webSearchFailure    = `{"error":"The web search failed. Say you could not search the web just now; do not invent results."}`
+	webSearchDailyError = "Daily web search limit reached; try again tomorrow. Tell the user that plainly and do not call web_search again in this answer."
 )
 
 // noWebBrowsing is the base prompt's sentence that a turn offering
@@ -168,7 +179,7 @@ type webSearchPayload struct {
 // runWebSearch answers one web_search call. used counts this turn's search
 // attempts; a call past the cap never reaches the provider. searched reports
 // whether a search ran and returned, so web text is now in the transcript.
-func (h *handlers) runWebSearch(ctx context.Context, arguments string, used *int) (out string, searched bool) {
+func (h *handlers) runWebSearch(ctx context.Context, arguments string, userID uuid.UUID, used *int) (out string, searched bool) {
 	query, _ := parseArgs(arguments).trimmedString("query")
 	if query == "" {
 		return errorPayload("query is required"), false
@@ -179,6 +190,9 @@ func (h *handlers) runWebSearch(ctx context.Context, arguments string, used *int
 	if *used >= maxWebSearchesPerTurn {
 		h.d.Logger.Info("assistant_web_search", "outcome", "capped", "cap", maxWebSearchesPerTurn)
 		return errorPayload(webSearchLimitError), false
+	}
+	if out, ok := h.chargeWebSearchBudget(ctx, userID); !ok {
+		return out, false
 	}
 	*used++
 	res, err := h.webSearch.search(ctx, query)
@@ -206,6 +220,32 @@ func (h *handlers) runWebSearch(ctx context.Context, arguments string, used *int
 		return webSearchFailure, false
 	}
 	return payload, true
+}
+
+// chargeWebSearchBudget spends one search from the user's daily budget, on
+// the platform's ai.DailyCap (per user, per UTC day, in Redis, shared by
+// every pod). Spent, it answers the daily-limit payload; a cap that cannot
+// count (production without Redis, or a Redis error) refuses the search, as
+// the chat cap does. Without Redis outside production it allows, like every
+// other DailyCap caller.
+func (h *handlers) chargeWebSearchBudget(ctx context.Context, userID uuid.UUID) (string, bool) {
+	if h.ai == nil || h.ai.Cap == nil {
+		return webSearchFailure, false
+	}
+	daily := *h.ai.Cap
+	daily.Now = h.now
+	err := daily.Enforce(ctx, userID, "web search unavailable", webSearchDailyError,
+		ai.CapOptions{Bucket: webSearchCapBucket, Limit: h.webSearchDailyLimit})
+	if err == nil {
+		return "", true
+	}
+	var abort *httpx.Error
+	if errors.As(err, &abort) && abort.Status == http.StatusTooManyRequests {
+		h.d.Logger.Info("assistant_web_search", "outcome", "daily_limit", "limit", h.webSearchDailyLimit)
+		return errorPayload(webSearchDailyError), false
+	}
+	h.d.Logger.Warn("assistant_web_search", "outcome", "budget_unavailable", "error", err)
+	return webSearchFailure, false
 }
 
 // webSearchRows keeps http(s) results with a host, at most

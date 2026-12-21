@@ -10,6 +10,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/caarlos0/env/v11"
@@ -128,4 +129,14 @@ func Bool(raw string, def bool) bool {
 		return false
 	}
 	return def
+}
+
+// Int reads a whole number, falling back to def when raw is blank, malformed
+// or negative, so a typo never turns a limit off.
+func Int(raw string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
 }

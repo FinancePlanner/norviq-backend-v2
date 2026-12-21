@@ -611,6 +611,60 @@ paths:
         '401':
           description: Unauthorized
 
+  /v1/onboarding/answers:
+    get:
+      operationId: getOnboardingAnswers
+      tags: [Onboarding]
+      summary: The current user's first-run questionnaire answers
+      description: >-
+        Answers 200 with empty lists and no goal when nothing is stored.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnboardingAnswersDTO'
+        '401':
+          description: Unauthorized
+    put:
+      operationId: saveOnboardingAnswers
+      tags: [Onboarding]
+      summary: Store the questionnaire answers once, or replace them on an explicit edit
+      description: >-
+        First write wins. Without replace, the first call stores the answers (201) and every later
+        call answers 200 with what is already stored, unchanged, so signing in to an existing account
+        never overwrites its answers. replace true is the user's explicit edit and overwrites the
+        whole set. Values outside the allowlists and an answer set with nothing in it are rejected.
+        The goal decides guidedStartOrder on /v1/onboarding.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnboardingAnswersRequest'
+      responses:
+        '200':
+          description: Answers were already stored and are returned unchanged, or replace was true and they were overwritten
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnboardingAnswersDTO'
+        '201':
+          description: First write, stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnboardingAnswersDTO'
+        '400':
+          description: A value is not on its allowlist, or there are no answers to save
+        '401':
+          description: Unauthorized
+
   /v1/users/{id}:
     get:
       operationId: getUserProfileByID
@@ -14108,7 +14162,7 @@ components:
 
     OnboardingStateDTO:
       type: object
-      required: [addHoldingCompleted, setBudgetCompleted, setGoalCompleted]
+      required: [addHoldingCompleted, setBudgetCompleted, setGoalCompleted, guidedStartOrder]
       properties:
         funnelStep: { type: string, nullable: true, enum: [questionnaire, paywall, welcome, import, budget, done] }
         funnelCompletedAt: { type: string, format: date-time, nullable: true }
@@ -14119,6 +14173,61 @@ components:
         setGoalCompleted: { type: boolean }
         firstGoalAt: { type: string, format: date-time, nullable: true }
         guidedStartDismissedAt: { type: string, format: date-time, nullable: true }
+        guidedStartOrder:
+          type: array
+          description: >-
+            The three guided-start steps in the order to show them. The user's onboarding goal puts
+            the closest step first; with no answers it is add_holding, set_budget, set_goal.
+          minItems: 3
+          maxItems: 3
+          items: { $ref: '#/components/schemas/GuidedStartStepId' }
+    GuidedStartStepId:
+      type: string
+      enum: [add_holding, set_budget, set_goal]
+    OnboardingGoalAnswer:
+      type: string
+      description: iOS and web option sets; a client treats a value it does not know as no answer.
+      enum: [trackEverything, seeWhereMoneyGoes, planLongTerm, saveSpendSmarter, getSeriousAboutPortfolio, justLooking, build_wealth, track_portfolio, control_spending, replace_spreadsheets]
+    OnboardingPainPointAnswer:
+      type: string
+      enum: [scattered, mysterySpending, notOnTrack, spreadsheetChore, saveMoreVibe, overweight, forgetExpenses, scattered_accounts, unclear_progress, manual_tracking, budget_blindspots]
+    OnboardingHoldingsPreferenceAnswer:
+      type: string
+      enum: [indexFunds, individualStocks, dividendPayers, international, bonds, justFiguringOut, import_csv, manual_entry, later]
+    OnboardingSpendingPreferenceAnswer:
+      type: string
+      enum: [dining, subscriptions, shopping, travel, transport, smallDailySpends, monthly_budget, recurring_expenses, partner_expenses]
+    OnboardingAnswersDTO:
+      type: object
+      required: [painPoints, holdingsPreference, spendingPreference]
+      properties:
+        goal: { $ref: '#/components/schemas/OnboardingGoalAnswer' }
+        painPoints:
+          type: array
+          items: { $ref: '#/components/schemas/OnboardingPainPointAnswer' }
+        holdingsPreference:
+          type: array
+          items: { $ref: '#/components/schemas/OnboardingHoldingsPreferenceAnswer' }
+        spendingPreference:
+          type: array
+          items: { $ref: '#/components/schemas/OnboardingSpendingPreferenceAnswer' }
+        updatedAt: { type: string, format: date-time, description: Absent when nothing is stored }
+    OnboardingAnswersRequest:
+      type: object
+      properties:
+        goal: { $ref: '#/components/schemas/OnboardingGoalAnswer' }
+        painPoints:
+          type: array
+          items: { $ref: '#/components/schemas/OnboardingPainPointAnswer' }
+        holdingsPreference:
+          type: array
+          items: { $ref: '#/components/schemas/OnboardingHoldingsPreferenceAnswer' }
+        spendingPreference:
+          type: array
+          items: { $ref: '#/components/schemas/OnboardingSpendingPreferenceAnswer' }
+        replace:
+          type: boolean
+          description: The explicit edit. Omitted or false keeps answers that are already stored.
     OnboardingPatchRequest:
       type: object
       additionalProperties: false
@@ -15604,7 +15713,7 @@ components:
 
     ExportType:
       type: string
-      enum: [portfolio, transactions, watchlist, insights, all]
+      enum: [portfolio, transactions, watchlist, insights, onboardingAnswers, all]
 
     ExportFormat:
       type: string

@@ -251,6 +251,8 @@ func exportRows(ctx context.Context, q *dataexportdb.Queries, kind string, userI
 		return watchlistRows(ctx, q, userID)
 	case "insights":
 		return insightRows(ctx, q, userID)
+	case "onboardingAnswers":
+		return onboardingAnswersRows(ctx, q, userID)
 	}
 	// .all: a placeholder manifest of counts.
 	p, err := portfolioRows(ctx, q, userID, f)
@@ -325,6 +327,41 @@ func insightRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID)
 	out := make([]row, len(notes))
 	for i, n := range notes {
 		out[i] = insightRow(n)
+	}
+	return out, nil
+}
+
+// onboardingAnswersRow is the user's first-run questionnaire answers: at most
+// one row. Lists are joined with ";" in the CSV and are arrays in the JSON.
+func onboardingAnswersRow(a *dataexportdb.OnboardingAnswersForExportRow) row {
+	list := func(key string, vs []string) jsonField {
+		parts := make([]string, len(vs))
+		for i, v := range vs {
+			parts[i] = jsonString(v)
+		}
+		return jsonField{key, "[" + strings.Join(parts, ",") + "]"}
+	}
+	fs := optStr(nil, "goal", a.Goal)
+	fs = append(fs,
+		list("painPoints", a.PainPoints), list("holdingsPreference", a.HoldingsPreference),
+		list("spendingPreference", a.SpendingPreference),
+		str("createdAt", iso8601(a.CreatedAt)), str("updatedAt", iso8601(a.UpdatedAt)))
+	return row{
+		header: "goal,painPoints,holdingsPreference,spendingPreference,createdAt,updatedAt",
+		csv: csvLine(deref(a.Goal), strings.Join(a.PainPoints, ";"), strings.Join(a.HoldingsPreference, ";"),
+			strings.Join(a.SpendingPreference, ";"), iso8601(a.CreatedAt), iso8601(a.UpdatedAt)),
+		fields: fs,
+	}
+}
+
+func onboardingAnswersRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID) ([]row, error) {
+	answers, err := q.OnboardingAnswersForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]row, len(answers))
+	for i := range answers {
+		out[i] = onboardingAnswersRow(&answers[i])
 	}
 	return out, nil
 }

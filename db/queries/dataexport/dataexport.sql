@@ -55,3 +55,7 @@ FROM watchlist_items WHERE user_id = @user_id;
 -- name: ResearchNotesForExport :many
 SELECT id, symbol, title, thesis, risks, catalysts, reference_links, created_at
 FROM research_notes WHERE user_id = @user_id;
+
+-- name: OnboardingAnswersForExport :many
+SELECT goal, pain_points, holdings_preference, spending_preference, created_at, updated_at
+FROM onboarding_answers WHERE user_id = @user_id;

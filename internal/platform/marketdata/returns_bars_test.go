@@ -127,6 +127,19 @@ func seedReturnBars(t *testing.T, fx *fixture, symbol string, bars []marketdatad
 	}
 }
 
+// seedReturnHistory stores bars as the history job leaves them: with its
+// anchor on the newest bar.
+func seedReturnHistory(t *testing.T, fx *fixture, symbol string, bars []marketdatadb.MarketPriceBarClosesRow) {
+	t.Helper()
+	seedReturnBars(t, fx, symbol, bars)
+	last := bars[len(bars)-1]
+	if err := fx.q.UpsertMarketHistoryAnchor(context.Background(), marketdatadb.UpsertMarketHistoryAnchorParams{
+		InstrumentKey: symbol, AnchorDate: last.Date, AnchorClose: last.AdjustedClose,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPeriodReturnsFallBackToStoredBars(t *testing.T) {
 	bars := weekdayBars(rday(2025, 11, 3), rday(2026, 12, 18), stepClose)
 	for name, setup := range map[string]func(fx *fixture){
@@ -141,7 +154,7 @@ func TestPeriodReturnsFallBackToStoredBars(t *testing.T) {
 				setup(fx)
 			}
 			fx.svc.Now = func() time.Time { return rday(2026, 12, 21) }
-			seedReturnBars(t, fx, "RKLB", bars)
+			seedReturnHistory(t, fx, "RKLB", bars)
 			r, err := fx.svc.PeriodReturns(context.Background(), "rklb")
 			if err != nil {
 				t.Fatal(err)
@@ -166,7 +179,7 @@ func TestPeriodReturnsOneYear(t *testing.T) {
 	// FMP's own one-year figure wins and no bar is used.
 	fx := newFixture(t, false, true)
 	fx.svc.Now = func() time.Time { return rday(2026, 12, 21) }
-	seedReturnBars(t, fx, "AAPL", bars)
+	seedReturnHistory(t, fx, "AAPL", bars)
 	fx.stub.on("/stable/stock-price-change", 200, []map[string]any{{"symbol": "AAPL", "3M": 4.5, "6M": -1, "ytd": 10, "1Y": 33}})
 	r, _ := fx.svc.PeriodReturns(ctx, "AAPL")
 	if !pctIs(r.OneYear, 33) || !pctIs(r.ThreeMonth, 4.5) || r.AsOf != nil {
@@ -176,7 +189,7 @@ func TestPeriodReturnsOneYear(t *testing.T) {
 	// FMP without a one-year figure: that window alone comes from the bars.
 	fx = newFixture(t, false, true)
 	fx.svc.Now = func() time.Time { return rday(2026, 12, 21) }
-	seedReturnBars(t, fx, "AAPL", bars)
+	seedReturnHistory(t, fx, "AAPL", bars)
 	fx.stub.on("/stable/stock-price-change", 200, []map[string]any{{"symbol": "AAPL", "3M": 4.5, "6M": -1, "ytd": 10}})
 	r, _ = fx.svc.PeriodReturns(ctx, "AAPL")
 	if !pctIs(r.OneYear, 80) || !pctIs(r.ThreeMonth, 4.5) || !pctIs(r.SixMonth, -1) || !pctIs(r.YearToDate, 10) {
@@ -202,15 +215,30 @@ func TestPeriodReturnsRefuseUnusableBars(t *testing.T) {
 	// Stale: the newest bar is two months old.
 	fx := newFixture(t, false, false)
 	fx.svc.Now = func() time.Time { return rday(2027, 2, 20) }
-	seedReturnBars(t, fx, "RKLB", bars)
+	seedReturnHistory(t, fx, "RKLB", bars)
 	if r, _ := fx.svc.PeriodReturns(ctx, "RKLB"); r.HasUsableWindows() || r.AsOf != nil || fx.cache.Has("market:returns:fmp:RKLB") {
 		t.Errorf("stale bars gave %+v", r)
 	}
 
-	// A split half written: the anchor disagrees with the stored close.
+	// Bars the history job never verified: no anchor.
 	fx = newFixture(t, false, false)
 	fx.svc.Now = func() time.Time { return rday(2026, 12, 21) }
 	seedReturnBars(t, fx, "RKLB", bars)
+	if r, _ := fx.svc.PeriodReturns(ctx, "RKLB"); r.HasUsableWindows() {
+		t.Errorf("unanchored bars gave %+v", r)
+	}
+
+	// An anchor on a day with no stored bar.
+	if err := fx.q.UpsertMarketHistoryAnchor(ctx, marketdatadb.UpsertMarketHistoryAnchorParams{
+		InstrumentKey: "RKLB", AnchorDate: rday(2026, 12, 19), AnchorClose: 180,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := fx.svc.PeriodReturns(ctx, "RKLB"); r.HasUsableWindows() {
+		t.Errorf("an anchor without its bar gave %+v", r)
+	}
+
+	// A split half written: the anchor disagrees with the stored close.
 	if err := fx.q.UpsertMarketHistoryAnchor(ctx, marketdatadb.UpsertMarketHistoryAnchorParams{
 		InstrumentKey: "RKLB", AnchorDate: rday(2026, 12, 18), AnchorClose: 90,
 	}); err != nil {

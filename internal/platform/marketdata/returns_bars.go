@@ -65,8 +65,10 @@ func ComputeBarReturns(bars []marketdatadb.MarketPriceBarClosesRow, today time.T
 }
 
 // storedBarReturns computes returns from the daily bars the history job
-// stores. ok is false when there is nothing usable, and when the stored
-// history disagrees with the job's anchor (a split half written).
+// stores. Only a history the job has verified is used, by the rule of the
+// Cadence zones job: the job's anchor must exist and match the stored close
+// on its day. Bars with no anchor were stored by a one-off request and may be
+// partial; a mismatch is a split half written.
 func (s *Service) storedBarReturns(ctx context.Context, symbol string) (BarReturns, bool) {
 	if s.Q == nil {
 		return BarReturns{}, false
@@ -87,7 +89,10 @@ func (s *Service) storedBarReturns(ctx context.Context, symbol string) (BarRetur
 		s.logger().Warn("market.returns anchor failed", "symbol", symbol, "error", err)
 		return BarReturns{}, false
 	}
-	if len(anchors) > 0 && !anchorAgrees(anchors[0], bars) {
+	if len(anchors) == 0 {
+		return BarReturns{}, false
+	}
+	if !anchorAgrees(anchors[0], bars) {
 		s.logger().Warn("market.returns stored history inconsistent", "symbol", symbol)
 		return BarReturns{}, false
 	}
@@ -95,7 +100,7 @@ func (s *Service) storedBarReturns(ctx context.Context, symbol string) (BarRetur
 }
 
 // anchorAgrees reports whether the stored close on the anchor day matches the
-// anchor. An anchor day outside bars says nothing and passes.
+// anchor. No bar on that day is a mismatch.
 func anchorAgrees(anchor marketdatadb.MarketHistoryAnchorRow, bars []marketdatadb.MarketPriceBarClosesRow) bool {
 	key := FormatDateOnly(anchor.AnchorDate)
 	for _, b := range bars {
@@ -107,5 +112,5 @@ func anchorAgrees(anchor marketdatadb.MarketHistoryAnchorRow, bars []marketdatad
 		}
 		return math.Abs(b.AdjustedClose/anchor.AnchorClose-1) <= anchorTolerance
 	}
-	return true
+	return false
 }

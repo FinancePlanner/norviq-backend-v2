@@ -146,3 +146,96 @@ func TestTraceListsEveryMonth(t *testing.T) {
 		t.Error("tracing an absent symbol should fail")
 	}
 }
+
+// TestFullHistoryMirrorsTheJobForRecentMonths: the job cuts at 21 years;
+// for the months it computes today, keeping older bars changes nothing.
+func TestFullHistoryMirrorsTheJobForRecentMonths(t *testing.T) {
+	var bars []cadence.Bar
+	ratios := map[cadence.Metric][]cadence.Ratio{}
+	for m := 0; m < 12*26; m++ {
+		end := time.Date(1998, time.February+time.Month(m), 0, 0, 0, 0, 0, time.UTC)
+		c := 50 * math.Pow(1.008, float64(m)) * (1 + 0.25*math.Sin(float64(m)/7))
+		bars = append(bars, cadence.Bar{Date: end, Close: c})
+		if m%3 == 2 {
+			for k, wob := range map[cadence.Metric]float64{cadence.MetricPE: 5, cadence.MetricPS: 9, cadence.MetricPFCF: 4} {
+				ratios[k] = append(ratios[k], cadence.Ratio{QuarterEnd: end, Value: c / (1 + 0.3*math.Sin(float64(m)/wob))})
+			}
+		}
+	}
+	now := time.Date(2024, 1, 15, 0, 0, 0, 0, time.UTC)
+	var cut []cadence.Bar
+	for _, b := range bars {
+		if !b.Date.Before(now.AddDate(-21, 0, 0)) {
+			cut = append(cut, b)
+		}
+	}
+	o := cadence.BacktestOptions{Lens: cadence.LensValuation}
+	full := cadence.MonthlyZones(bars, ratios, o, now)
+	job := cadence.MonthlyZones(cut, ratios, o, now)
+	byEnd := map[time.Time]cadence.MonthZone{}
+	for _, m := range job {
+		byEnd[m.PeriodEnd] = m
+	}
+	checked := 0
+	for _, m := range full {
+		if m.PeriodEnd.Before(now.AddDate(-5, 0, 0)) {
+			continue
+		}
+		checked++
+		if byEnd[m.PeriodEnd] != m {
+			t.Fatalf("%v: full %+v, job %+v", m.PeriodEnd, m, byEnd[m.PeriodEnd])
+		}
+	}
+	if checked < 50 {
+		t.Fatalf("checked %d months", checked)
+	}
+}
+
+func TestReportSaysWhatItChecked(t *testing.T) {
+	lines := []dumpLine{
+		fixtureLine(t, "ACME", "EQUITY", true, nil),
+		fixtureLine(t, "FUND", "ETF", false, nil),
+	}
+	r, err := build(lines, fixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.NoZone = []string{"BARE"}
+	var buf bytes.Buffer
+	if err := writeReport(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"| Skipped |",         // symbols with no window of that length
+		"Window starts from ", // the calendar span behind each table
+		"not run: the dump holds no stored zone",
+		"No confirmed zone (the job writes only insufficient rows): BARE",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "-0%") {
+		t.Error("report prints -0%")
+	}
+}
+
+func TestTraceWarnsOutsideTheCountedWindows(t *testing.T) {
+	l := fixtureLine(t, "ACME", "EQUITY", true, nil)
+	var buf bytes.Buffer
+	// 2014 is before ACME's first valuation-led month.
+	if err := trace(&buf, []dumpLine{l}, fixtureNow, "ACME@2015-01", cadence.BacktestOptions{Lens: cadence.LensTrend}, 12); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "not counted in the report") {
+		t.Errorf("no warning:\n%s", buf.String())
+	}
+	buf.Reset()
+	if err := trace(&buf, []dumpLine{l}, fixtureNow, "ACME@2022-01", cadence.BacktestOptions{Lens: cadence.LensValuation}, 12); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "not counted") {
+		t.Errorf("warned on a counted window:\n%s", buf.String())
+	}
+}

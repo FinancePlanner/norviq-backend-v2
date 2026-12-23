@@ -102,8 +102,13 @@ func run(dumpPath, outPath, nowFlag string) error {
 		_ = o.Close()
 		return err
 	}
-	log.Printf("%d symbols: %d comparable, %d trend-only, %d skipped; report %s",
-		r.Symbols, r.ComparableNames, len(r.TrendOnlyNames), len(r.Skipped), outPath)
+	log.Printf("%d symbols: %d comparable, %d trend-only, %d skipped, %d without a zone; report %s",
+		r.Symbols, r.ComparableNames, len(r.TrendOnlyNames), len(r.Skipped), len(r.NoZone), outPath)
+	if r.CrossCheck.Rows == 0 {
+		log.Print("WARNING: cross-check not run: no stored zone in the dump")
+	} else if len(r.CrossCheck.Mismatches) > 0 {
+		log.Printf("WARNING: %d of %d stored zones not reproduced; see Data notes", len(r.CrossCheck.Mismatches), r.CrossCheck.Rows)
+	}
 	return o.Close()
 }
 
@@ -199,7 +204,7 @@ func build(lines []dumpLine, now time.Time) (*report, error) {
 		}
 		start := firstZoned(trend)
 		if start < 0 {
-			r.Skipped[in.Symbol] = "no confirmed zone"
+			r.NoZone = append(r.NoZone, in.Symbol)
 			continue
 		}
 		trendOnly = append(trendOnly, series{Symbol: in.Symbol, Months: trend, Start: start})
@@ -307,16 +312,40 @@ func trace(w io.Writer, lines []dumpLine, now time.Time, spec string, o cadence.
 			return fmt.Errorf("trace %s: no %d-month window from %s", symbol, length, month)
 		}
 		res, steps := cadence.SimulateTrace(ms, from, from+length, o)
+		if why := uncounted(in, ms, from, length, now); why != "" {
+			fmt.Fprintf(w, "warning: this window is not counted in the report (%s)\n", why)
+		}
 		fmt.Fprintf(w, "window %s %s .. %s, lens %s, Extended %gx, P/S sibling %v, start zone %s/%s\n",
 			in.Symbol, res.Start.Format(time.DateOnly), res.End.Format(time.DateOnly), o.Lens, o.ExtendedMultiplier, o.PSSiblingUndefined, ms[from].Zone, ms[from].Basis)
-		fmt.Fprintln(w, "month_end\tclose\tsized_by\twant\tspend\tbank\tshares\tplain_shares\tbasis")
+		fmt.Fprintln(w, "month_end\tclose\tsized_by\tsized_by_basis\twant\tspend\tbank\tshares\tplain_shares")
 		for j, s := range steps {
-			fmt.Fprintf(w, "%s\t%.4f\t%s\t%g\t%g\t%g\t%.6f\t%.6f\t%s\n",
-				s.PeriodEnd.Format(time.DateOnly), s.Close, s.SizedBy, s.Want, s.Spend, s.Bank, s.Shares, s.PlainShares, ms[from+j+1].Basis)
+			fmt.Fprintf(w, "%s\t%.4f\t%s\t%s\t%g\t%g\t%g\t%.6f\t%.6f\n",
+				s.PeriodEnd.Format(time.DateOnly), s.Close, s.SizedBy, ms[from+j].Basis, s.Want, s.Spend, s.Bank, s.Shares, s.PlainShares)
 		}
 		fmt.Fprintf(w, "cadence end %.6f (spent %g, idle %g)  plain end %.6f  ratio %.4f\n",
 			res.Cadence.EndValue, res.Cadence.Spent, res.Cadence.Contributed-res.Cadence.Spent, res.Plain.EndValue, res.Cadence.EndValue/res.Plain.EndValue)
 		return nil
 	}
 	return fmt.Errorf("trace %s: not in the dump", symbol)
+}
+
+// uncounted says why the report leaves out the window from..from+length of
+// ms, or "": it starts before the symbol's first counted month (the same for
+// every variant), or spans a gap in the month-end samples.
+func uncounted(in symbolInput, ms []cadence.MonthZone, from, length int, now time.Time) string {
+	val := cadence.MonthlyZones(in.Bars, in.Ratios, cadence.BacktestOptions{Lens: cadence.LensValuation, IsETF: in.IsFund}, now)
+	start, kind := firstValuationLed(val), "valuation-led"
+	if start < 0 {
+		trend := cadence.MonthlyZones(in.Bars, in.Ratios, cadence.BacktestOptions{Lens: cadence.LensTrend}, now)
+		start, kind = firstZoned(trend), "zoned"
+	}
+	switch {
+	case start < 0:
+		return "the symbol has no confirmed zone"
+	case from < start:
+		return fmt.Sprintf("it starts before the first %s month, %s", kind, ms[start].PeriodEnd.Format(time.DateOnly))
+	case monthIndex(ms[from+length].PeriodEnd)-monthIndex(ms[from].PeriodEnd) != length:
+		return "it spans a gap in the month-end samples"
+	}
+	return ""
 }

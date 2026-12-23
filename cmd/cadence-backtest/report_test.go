@@ -51,6 +51,9 @@ func TestReportCountsAheadAndBehind(t *testing.T) {
 			t.Errorf("%s = %v, want %v", name, v, want)
 		}
 	}
+	if !got.FirstStart.Equal(time.Date(2020, 1, 31, 0, 0, 0, 0, time.UTC)) || !got.LastEnd.Equal(time.Date(2021, 2, 28, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("windows span %v .. %v", got.FirstStart, got.LastEnd)
+	}
 	near("ahead", got.Ahead, 2.0/5)
 	near("behind", got.Behind, 2.0/5)
 	near("tied", got.Tied, 1.0/5)
@@ -139,17 +142,20 @@ func TestPrepareDumpLine(t *testing.T) {
 	}
 }
 
-func TestPrepareKeepsTheJobsHistoryWindow(t *testing.T) {
+func TestPrepareKeepsFullHistory(t *testing.T) {
+	// The job cuts 21 years back from the day it runs; at a past month it
+	// would have cut back from that month. The engine's own ranking windows
+	// (15 and 10 years) already keep each month to its past, so the runner
+	// keeps every bar up to now.
 	line := `{"symbol":"OLD","type":"EQUITY","financials":null,
-	  "bars":[["2000-01-31",1,1,"yahoo"],["2002-12-31",2,2,"yahoo"],["2023-03-31",3,3,"yahoo"]],
+	  "bars":[["2000-01-31",1,1,"yahoo"],["2002-12-31",2,2,"yahoo"],["2023-03-31",3,3,"yahoo"],["2023-05-31",4,4,"yahoo"]],
 	  "anchors":[["2023-03-31",3]]}`
 	var l dumpLine
 	if err := json.Unmarshal([]byte(line), &l); err != nil {
 		t.Fatal(err)
 	}
 	in := prepare(&l, time.Date(2023, 4, 15, 0, 0, 0, 0, time.UTC))
-	// 21 years back from 2023-04-15 is 2002-04-15.
-	if len(in.Bars) != 2 || !in.Bars[0].Date.Equal(time.Date(2002, 12, 31, 0, 0, 0, 0, time.UTC)) {
+	if len(in.Bars) != 3 || !in.Bars[0].Date.Equal(time.Date(2000, 1, 31, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("bars %+v", in.Bars)
 	}
 }

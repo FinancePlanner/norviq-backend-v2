@@ -14,9 +14,6 @@ import (
 	"norviq-api/internal/platform/marketdata"
 )
 
-// historyYears is the zones job's window (zonesHistoryYears).
-const historyYears = 21
-
 // jumpRatio flags a month-end close that moved by more than this factor from
 // the previous one: an unadjusted split looks like this.
 const jumpRatio = 2.0
@@ -138,16 +135,18 @@ type symbolInput struct {
 	AdjustedDiffers int
 }
 
-// prepare mirrors the zones job's inputs: adjusted closes over its 21 years,
-// its anchor check, its fund test, and RatiosFrom on the cached payload.
+// prepare mirrors the zones job's inputs: adjusted closes, its anchor check,
+// its fund test, and RatiosFrom on the cached payload. It keeps every bar up
+// to now rather than the job's 21 years back from today: at a past month the
+// job would have cut 21 years back from that month, and the engine's ranking
+// windows (15 and 10 years) already keep each month to its own past.
 func prepare(l *dumpLine, now time.Time) symbolInput {
 	in := symbolInput{Symbol: l.Symbol, Quarters: map[cadence.Metric]int{}}
 	in.IsFund = l.Type != nil && cadence.IsFundType(*l.Type)
-	from := now.AddDate(-historyYears, 0, 0)
 	providers := map[string]bool{}
 	var kept []barRow
 	for _, b := range l.Bars {
-		if b.Date.Before(from) || b.Date.After(now) {
+		if b.Date.After(now) {
 			continue
 		}
 		kept = append(kept, b)

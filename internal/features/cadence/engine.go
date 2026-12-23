@@ -116,8 +116,28 @@ func AllTimeframes() []Timeframe {
 	return []Timeframe{TimeframeWeek, TimeframeMonth, TimeframeQuarter, TimeframeYear}
 }
 
-// Multiplier is the contribution multiplier for the zone.
+// Multiplier is the contribution multiplier for the zone. Extended and Very
+// extended keep the baseline (1x): the Gate G1 backtest (2026-12-23) found
+// that pausing never beat plain DCA, so the owner chose 1x over 0x.
 func (z Zone) Multiplier() float64 {
+	switch z {
+	case ZoneX4:
+		return 4
+	case ZoneX3:
+		return 3
+	case ZoneX2:
+		return 2
+	case ZoneSteady, ZoneExtended, ZoneVeryExtended:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// depth orders zones from cheap to expensive for the touched zone: higher
+// is deeper. Extended, Very extended and Insufficient share the bottom, as
+// they did when their multiplier was 0.
+func (z Zone) depth() int {
 	switch z {
 	case ZoneX4:
 		return 4
@@ -131,6 +151,9 @@ func (z Zone) Multiplier() float64 {
 		return 0
 	}
 }
+
+// deeper reports whether a is a deeper zone than b.
+func deeper(a, b Zone) bool { return a.depth() > b.depth() }
 
 // ZoneFor maps a percentile (0..1) to a zone.
 func ZoneFor(percentile float64, r RuleSet) Zone {
@@ -406,7 +429,7 @@ func Compute(daily []Bar, tf Timeframe, r RuleSet, now time.Time) []Reading {
 			if rd.ShortHistory {
 				rd.Zone, touch = ShortHistoryCap(rd.Zone), ShortHistoryCap(touch)
 			}
-			if touch.Multiplier() > rd.Zone.Multiplier() {
+			if deeper(touch, rd.Zone) {
 				rd.TouchZone = &touch
 			}
 			rd.window = window

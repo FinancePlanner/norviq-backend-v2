@@ -326,7 +326,7 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 			d.Logger.Warn("cadence_zones instrument type failed", "symbol", symbol, "error", err)
 			res.typeFailed = typ == ""
 		}
-		isETF = isFundType(typ)
+		isETF = IsFundType(typ)
 		res.fund, res.typeUnknown = isETF, typ == "" && !res.typeFailed
 	}
 	valuations := map[time.Time]Valuation{}
@@ -339,7 +339,7 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 			res.fundamentalsFailed = true
 			d.Logger.Warn("cadence_zones fundamentals unavailable", "symbol", symbol, "error", err)
 		}
-		for _, v := range ComputeValuation(bars, ratiosFrom(basic), o.Rules, now) {
+		for _, v := range ComputeValuation(bars, RatiosFrom(basic), o.Rules, now) {
 			valuations[v.PeriodEnd] = v
 		}
 	}
@@ -436,8 +436,8 @@ func computeSymbol(ctx context.Context, d *server.Deps, o ComputeOptions, symbol
 	return res, err
 }
 
-// ratiosFrom reads the quarterly multiples of a fundamentals response.
-func ratiosFrom(basic marketdata.BasicFinancialsResponse) map[Metric][]Ratio {
+// RatiosFrom reads the quarterly multiples of a fundamentals response.
+func RatiosFrom(basic marketdata.BasicFinancialsResponse) map[Metric][]Ratio {
 	keys := map[Metric]string{MetricPE: "peTTM", MetricPS: "psTTM", MetricPFCF: "pfcfTTM", MetricEVEBITDA: "evEbitdaTTM"}
 	out := map[Metric][]Ratio{}
 	for metric, key := range keys {

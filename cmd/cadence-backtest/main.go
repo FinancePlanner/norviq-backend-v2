@@ -189,7 +189,10 @@ func build(lines []dumpLine, now time.Time) (*report, error) {
 			months[k] = cadence.MonthlyZones(in.Bars, in.Ratios, cadence.BacktestOptions{Lens: k.lens, PSSiblingUndefined: k.sib, IsETF: in.IsFund}, now)
 		}
 		trend := months[lensKey{cadence.LensTrend, false}]
-		r.CrossCheck.add(in.Symbol, lines[i].Stored, months[lensKey{cadence.LensValuation, false}])
+		if len(lines[i].Stored) > 0 {
+			jobMonths := cadence.MonthlyZones(jobWindow(in.Bars, now), in.Ratios, cadence.BacktestOptions{Lens: cadence.LensValuation, IsETF: in.IsFund}, now)
+			r.CrossCheck.add(in.Symbol, lines[i].Stored, jobMonths)
+		}
 		for k, ms := range months {
 			if !aligned(trend, ms) {
 				return nil, fmt.Errorf("%s: %s months do not line up with trend", in.Symbol, k.lens)
@@ -348,4 +351,19 @@ func uncounted(in symbolInput, ms []cadence.MonthZone, from, length int, now tim
 		return "it spans a gap in the month-end samples"
 	}
 	return ""
+}
+
+// jobHistoryYears is the zones job's window (zonesHistoryYears).
+const jobHistoryYears = 21
+
+// jobWindow is the bars the zones job reads on the dump date: 21 years back.
+func jobWindow(bars []cadence.Bar, now time.Time) []cadence.Bar {
+	from := now.AddDate(-jobHistoryYears, 0, 0)
+	var out []cadence.Bar
+	for _, b := range bars {
+		if !b.Date.Before(from) {
+			out = append(out, b)
+		}
+	}
+	return out
 }

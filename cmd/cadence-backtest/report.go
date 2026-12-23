@@ -29,12 +29,12 @@ type series struct {
 type windowStats struct {
 	Length, Windows, Stocks int
 	// Skipped counts symbols with no clean window of this length.
-	Skipped               int
-	Ahead, Behind, Tied   float64 // shares of windows
-	MedianRatio, P10Ratio float64 // cadence end value / plain end value
-	MedianStockMedian     float64
-	MedianMaxIdle         float64 // in monthly contributions
-	FirstStart, LastEnd   time.Time
+	Skipped                         int
+	Ahead, Behind, Tied             float64 // shares of windows
+	MedianRatio, P10Ratio, P90Ratio float64 // cadence end value / plain end value
+	MedianStockMedian               float64
+	MedianMaxIdle                   float64 // in monthly contributions
+	FirstStart, LastEnd             time.Time
 }
 
 func monthIndex(t time.Time) int { return t.Year()*12 + int(t.Month()) - 1 }
@@ -86,9 +86,18 @@ func statsFor(all []series, o cadence.BacktestOptions, length int) windowStats {
 	st.Tied = float64(st.Windows-ahead-behind) / n
 	st.MedianRatio = median(ratios)
 	st.P10Ratio = quantile(ratios, 0.10)
+	st.P90Ratio = quantileUpper(ratios, 0.90)
 	st.MedianStockMedian = median(stockMedians)
 	st.MedianMaxIdle = median(idle)
 	return st
+}
+
+// quantileUpper is the upper nearest rank: at least 1-q of the values lie at
+// or below it. With quantile it brackets the same share from each end.
+func quantileUpper(v []float64, q float64) float64 {
+	s := append([]float64(nil), v...)
+	sort.Float64s(s)
+	return s[int(math.Ceil(q*float64(len(s)-1)))]
 }
 
 // median of a non-empty slice; the mean of the middle two when even.
@@ -212,7 +221,7 @@ func writeReport(w io.Writer, r *report) error {
 	if r.CrossCheck.Rows == 0 {
 		p("- **Cross-check not run: the dump holds no stored zone** of rule version %d to compare with.\n\n", cadence.RuleVersion)
 	} else {
-		p("- **Cross-check:** %d of %d confirmed monthly zones stored by the staging job (rule version %d) match this run's valuation lens.\n\n", r.CrossCheck.Match, r.CrossCheck.Rows, cadence.RuleVersion)
+		p("- **Cross-check:** %d of %d confirmed monthly zones stored by the staging job (rule version %d) match this run's valuation lens, recomputed on the job's own window (%d years back from the dump date). The backtest itself uses the full history.\n\n", r.CrossCheck.Match, r.CrossCheck.Rows, cadence.RuleVersion, jobHistoryYears)
 	}
 
 	p("## Comparable symbols\n\n")
@@ -265,17 +274,17 @@ func writeTables(b *strings.Builder, results []variantResult) {
 			s := results[0].Stats[li]
 			fmt.Fprintf(b, "Window starts from %s; the last window ends %s.\n\n", s.FirstStart.Format(time.DateOnly), s.LastEnd.Format(time.DateOnly))
 		}
-		b.WriteString("| Variant | Windows | Stocks | Skipped | Ahead | Behind | Tied | Median ratio | 10th pct ratio | Median of stock medians | Median largest idle (months) |\n")
-		b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+		b.WriteString("| Variant | Windows | Stocks | Skipped | Ahead | Behind | Tied | Median ratio | 10th pct ratio | 90th pct ratio | Median of stock medians | Median largest idle (months) |\n")
+		b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
 		for _, vr := range results {
 			s := vr.Stats[li]
 			if s.Windows == 0 {
-				fmt.Fprintf(b, "| %s | 0 | 0 | %d | | | | | | | |\n", vr.Variant.Name, s.Skipped)
+				fmt.Fprintf(b, "| %s | 0 | 0 | %d | | | | | | | | |\n", vr.Variant.Name, s.Skipped)
 				continue
 			}
-			fmt.Fprintf(b, "| %s | %d | %d | %d | %.0f%% | %.0f%% | %.0f%% | %.3f | %.3f | %.3f | %.1f |\n",
+			fmt.Fprintf(b, "| %s | %d | %d | %d | %.0f%% | %.0f%% | %.0f%% | %.3f | %.3f | %.3f | %.3f | %.1f |\n",
 				vr.Variant.Name, s.Windows, s.Stocks, s.Skipped, s.Ahead*100, s.Behind*100, s.Tied*100,
-				s.MedianRatio, s.P10Ratio, s.MedianStockMedian, s.MedianMaxIdle)
+				s.MedianRatio, s.P10Ratio, s.P90Ratio, s.MedianStockMedian, s.MedianMaxIdle)
 		}
 		b.WriteString("\n")
 	}

@@ -63,6 +63,9 @@ func TestReportCountsAheadAndBehind(t *testing.T) {
 	// worth about 16.8 against Cadence's 12 in cash (the second, about 16.4).
 	upFirst := 12 / (22 * sumInv(ramp(12, 11, 1)))
 	near("p10", got.P10Ratio, upFirst)
+	// The best window is DOWN's: the larger of its two ratios.
+	downBest := math.Max(12/(18*sumInv(ramp(12, 29, -1))), 12/(17*sumInv(ramp(12, 28, -1))))
+	near("p90", got.P90Ratio, downBest)
 	// UP and DOWN bank all 12 contributions, FLAT none: median of
 	// [12, 12, 12, 12, 0] is 12.
 	near("median max idle", got.MedianMaxIdle, 12)

@@ -239,3 +239,64 @@ func TestTraceWarnsOutsideTheCountedWindows(t *testing.T) {
 		t.Errorf("warned on a counted window:\n%s", buf.String())
 	}
 }
+
+// TestCrossCheckUsesTheJobsWindow: the stored rows came from the job, which
+// saw only 21 years back from its run. The cross-check must compare against
+// that, not against the full history the backtest uses.
+func TestCrossCheckUsesTheJobsWindow(t *testing.T) {
+	var rows [][]any
+	var bars []cadence.Bar
+	quarterly := map[string][]map[string]any{}
+	for m := 0; m < 12*26; m++ {
+		end := time.Date(1998, time.February+time.Month(m), 0, 0, 0, 0, 0, time.UTC)
+		c := 50 * math.Pow(1.008, float64(m)) * (1 + 0.25*math.Sin(float64(m)/7))
+		rows = append(rows, []any{end.Format(time.DateOnly), c, c, "yahoo"})
+		bars = append(bars, cadence.Bar{Date: end, Close: c})
+		if m%3 == 2 {
+			for k, wob := range map[string]float64{"peTTM": 5, "psTTM": 9, "pfcfTTM": 4} {
+				quarterly[k] = append(quarterly[k], map[string]any{"period": end.Format(time.DateOnly), "v": c / (1 + 0.3*math.Sin(float64(m)/wob))})
+			}
+		}
+	}
+	now := time.Date(2024, 1, 15, 0, 0, 0, 0, time.UTC)
+	var cut []cadence.Bar
+	for _, b := range bars {
+		if !b.Date.Before(now.AddDate(-21, 0, 0)) {
+			cut = append(cut, b)
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"series": map[string]any{"quarterly": quarterly}})
+	var l dumpLine
+	l.Financials = raw
+	in := prepare(&dumpLine{Symbol: "X", Financials: raw, Bars: []barRow{{Date: now.AddDate(0, 0, -1), Close: 1, Adjusted: 1}}, Anchors: []anchorRow{{Date: now.AddDate(0, 0, -1), Close: 1}}}, now)
+	o := cadence.BacktestOptions{Lens: cadence.LensValuation}
+	full := cadence.MonthlyZones(bars, in.Ratios, o, now)
+	job := cadence.MonthlyZones(cut, in.Ratios, o, now)
+	byEnd := map[time.Time]cadence.MonthZone{}
+	for _, m := range full {
+		byEnd[m.PeriodEnd] = m
+	}
+	var stored [][]any
+	for _, m := range job {
+		if f, ok := byEnd[m.PeriodEnd]; ok && (f.Zone != m.Zone || f.Basis != m.Basis) {
+			stored = append(stored, []any{m.PeriodEnd.Format(time.DateOnly), string(m.Zone), string(m.Basis), cadence.RuleVersion})
+		}
+	}
+	if len(stored) == 0 {
+		t.Fatal("fixture: full and cut history agree everywhere; the test proves nothing")
+	}
+	rec, _ := json.Marshal(map[string]any{
+		"symbol": "OLD", "type": "EQUITY", "bars": rows, "financials": json.RawMessage(raw),
+		"anchors": [][]any{{rows[len(rows)-1][0], rows[len(rows)-1][2]}}, "stored": stored,
+	})
+	if err := json.Unmarshal(rec, &l); err != nil {
+		t.Fatal(err)
+	}
+	r, err := build([]dumpLine{l}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.CrossCheck.Rows != len(stored) || r.CrossCheck.Match != len(stored) {
+		t.Fatalf("cross-check %d of %d, want all %d: %v", r.CrossCheck.Match, r.CrossCheck.Rows, len(stored), r.CrossCheck.Mismatches)
+	}
+}

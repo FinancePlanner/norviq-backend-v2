@@ -227,7 +227,7 @@ func build(lines []dumpLine, now time.Time) (*report, error) {
 }
 
 func runVariant(v variant, all []series) variantResult {
-	vr := variantResult{Variant: v, Mix: mixFor(all)}
+	vr := variantResult{Variant: v, Mix: mixFor(all), Diag: diagnose(all, v.Opts)}
 	for _, length := range windowLengths {
 		vr.Stats = append(vr.Stats, statsFor(all, v.Opts, length))
 	}

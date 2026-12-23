@@ -162,3 +162,17 @@ func TestPrepareKeepsFullHistory(t *testing.T) {
 		t.Fatalf("bars %+v", in.Bars)
 	}
 }
+
+func TestZoneDiagnostics(t *testing.T) {
+	s := monthSeries("D", 0, ramp(6, 10, 0), cadence.ZoneSteady)
+	for i, z := range []cadence.Zone{cadence.ZoneExtended, cadence.ZoneVeryExtended, cadence.ZoneExtended, cadence.ZoneX2, cadence.ZoneX4, cadence.ZoneSteady} {
+		s.Months[i].Zone = z
+	}
+	// Buys at months 1..5, sized by the month before: 0, 0 (bank 2),
+	// extended 0 (bank 3), x2 wants 2 with 4 banked (funded, bank 2), x4
+	// wants 4 with 3 banked (short).
+	d := diagnose([]series{s}, cadence.BacktestOptions{})
+	if d.Months != 6 || d.Extended != 3 || d.AboveOne != 2 || d.BigBuys != 2 || d.BigBuysFunded != 1 {
+		t.Fatalf("diag %+v", d)
+	}
+}

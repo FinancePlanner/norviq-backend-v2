@@ -139,6 +139,42 @@ func mixFor(all []series) basisMix {
 	return m
 }
 
+// diag says what the zones asked for, from each series' Start: how many
+// months were Extended or Very extended, how many asked above 1x, and how
+// many buys above 1x the saved cash fully funded, over one run per symbol.
+type diag struct {
+	Months, Extended, AboveOne int
+	BigBuys, BigBuysFunded     int
+}
+
+func diagnose(all []series, o cadence.BacktestOptions) diag {
+	var d diag
+	for _, s := range all {
+		for _, m := range s.Months[s.Start:] {
+			d.Months++
+			switch m.Zone {
+			case cadence.ZoneExtended, cadence.ZoneVeryExtended:
+				d.Extended++
+			case cadence.ZoneX2, cadence.ZoneX3, cadence.ZoneX4:
+				d.AboveOne++
+			}
+		}
+		if len(s.Months)-s.Start < 2 {
+			continue
+		}
+		_, steps := cadence.SimulateTrace(s.Months, s.Start, len(s.Months)-1, o)
+		for _, st := range steps {
+			if st.Want > 1 {
+				d.BigBuys++
+				if st.Spend >= st.Want {
+					d.BigBuysFunded++
+				}
+			}
+		}
+	}
+	return d
+}
+
 // variant is one row of the G1 tables.
 type variant struct {
 	Name string
@@ -168,6 +204,7 @@ func variants() []variant {
 type variantResult struct {
 	Variant variant
 	Mix     basisMix
+	Diag    diag
 	Stats   []windowStats // per windowLengths
 }
 
@@ -276,7 +313,8 @@ func writeTables(b *strings.Builder, results []variantResult) {
 		}
 		b.WriteString("| Variant | Windows | Stocks | Skipped | Ahead | Behind | Tied | Median ratio | 10th pct ratio | 90th pct ratio | Median of stock medians | Median largest idle (months) |\n")
 		b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
-		for _, vr := range results {
+		for i := range results {
+			vr := &results[i]
 			s := vr.Stats[li]
 			if s.Windows == 0 {
 				fmt.Fprintf(b, "| %s | 0 | 0 | %d | | | | | | | | |\n", vr.Variant.Name, s.Skipped)
@@ -288,8 +326,18 @@ func writeTables(b *strings.Builder, results []variantResult) {
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString("Zones from each symbol's first window start, and buys above 1x over one run per symbol:\n\n| Variant | Extended or Very extended | 2x to 4x | Buys above 1x | Fully funded |\n|---|---:|---:|---:|---:|\n")
+	for i := range results {
+		vr := &results[i]
+		d := vr.Diag
+		months, big := float64(max(d.Months, 1)), float64(max(d.BigBuys, 1))
+		fmt.Fprintf(b, "| %s | %.0f%% | %.0f%% | %d | %.0f%% |\n", vr.Variant.Name,
+			float64(d.Extended)/months*100, float64(d.AboveOne)/months*100, d.BigBuys, float64(d.BigBuysFunded)/big*100)
+	}
+	b.WriteString("\n")
 	b.WriteString("What sized each month (from each symbol's first window start):\n\n| Variant | Valuation | Trend | Insufficient (1x) |\n|---|---:|---:|---:|\n")
-	for _, vr := range results {
+	for i := range results {
+		vr := &results[i]
 		m := vr.Mix
 		total := float64(m.Valuation + m.Trend + m.Insufficient)
 		if total == 0 {

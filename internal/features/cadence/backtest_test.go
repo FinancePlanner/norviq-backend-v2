@@ -276,3 +276,29 @@ func TestMonthlyZonesPSSiblingUndefined(t *testing.T) {
 		t.Fatalf("caller's P/FCF ratios changed: %d", len(ratios[MetricPFCF]))
 	}
 }
+
+func TestSimulateTraceMatchesHandYear(t *testing.T) {
+	closes := []float64{10, 10, 8, 8, 12, 12, 15, 15, 10, 10, 10, 10, 20}
+	zones := []Zone{
+		ZoneSteady, ZoneSteady, ZoneX4, ZoneSteady, ZoneExtended, ZoneExtended,
+		ZoneSteady, ZoneX2, ZoneSteady, ZoneSteady, ZoneX3, ZoneSteady, ZoneSteady,
+	}
+	months := btMonths(closes, zones)
+	res, steps := SimulateTrace(months, 0, 12, BacktestOptions{})
+	if res != Simulate(months, 0, 12, BacktestOptions{}) {
+		t.Fatalf("trace result %+v differs from Simulate", res)
+	}
+	if len(steps) != 12 {
+		t.Fatalf("%d steps, want 12", len(steps))
+	}
+	// i=8 in the hand table: sized by x2, bank 3, spends 2 at 10, bank 1.
+	s := steps[7]
+	if s.SizedBy != ZoneX2 || s.Close != 10 || s.Want != 2 || s.Spend != 2 || s.Bank != 1 {
+		t.Errorf("step 8 = %+v", s)
+	}
+	if !s.PeriodEnd.Equal(months[8].PeriodEnd) {
+		t.Errorf("step 8 period %v, want %v", s.PeriodEnd, months[8].PeriodEnd)
+	}
+	btNear(t, "last cadence shares", steps[11].Shares, 1.15)
+	btNear(t, "last plain shares", steps[11].PlainShares, 1.1)
+}

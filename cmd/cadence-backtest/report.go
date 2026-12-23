@@ -154,6 +154,13 @@ type variantResult struct {
 	Stats   []windowStats // per windowLengths
 }
 
+// crossCheck compares the runner's valuation-lens months with the confirmed
+// monthly zones the job stored under the current rule version.
+type crossCheck struct {
+	Rows, Match int
+	Mismatches  []string
+}
+
 // report is everything the markdown needs.
 type report struct {
 	Now             time.Time
@@ -165,6 +172,9 @@ type report struct {
 	Skipped         map[string]string // symbol → reason
 	Notes           map[string][]string
 	Quarters        map[string]map[cadence.Metric]int
+	Bars            int // kept bars, all symbols
+	AdjustedDiffers int // of those, adjusted close is not the close
+	CrossCheck      crossCheck
 }
 
 func writeReport(w io.Writer, r *report) error {
@@ -173,7 +183,11 @@ func writeReport(w io.Writer, r *report) error {
 	p("# Cadence backtest for Gate G1\n\n")
 	p("Generated from a read-only staging dump, as of %s.\n\n", r.Now.Format(time.DateOnly))
 	p("## Read this first\n\n")
-	p("- **Price only.** Closes are split-adjusted, not dividend-adjusted. Dividends are left out on both sides.\n")
+	if r.AdjustedDiffers == 0 {
+		p("- **Price only.** In all %d bars the adjusted close equals the close, so nothing is dividend-adjusted: dividends are left out on both sides. Month-end jumps that could be unadjusted splits are listed under Data notes.\n", r.Bars)
+	} else {
+		p("- **Adjusted closes.** %d of %d bars have an adjusted close different from the close; the job and this run use the adjusted one. Whether that adjustment includes dividends depends on the provider.\n", r.AdjustedDiffers, r.Bars)
+	}
 	p("- **Survivors.** The universe is today's US large caps. Stocks that fell out of it are missing, which flatters buying dips.\n")
 	p("- **No guards.** The fundamentals guard has no point-in-time history, and the bull-range guard is per user.\n")
 	p("- **Overlapping windows.** A window starts every month, so neighboring windows share most of their months. The shares are not independent samples.\n")
@@ -184,7 +198,8 @@ func writeReport(w io.Writer, r *report) error {
 	p("## Universe\n\n")
 	p("- %d symbols in the dump; %d skipped (below).\n", r.Symbols, len(r.Skipped))
 	p("- **%d comparable symbols**: at least one month led by valuation. Every variant starts each symbol's windows at its first valuation-led month, so the lenses are compared on the same months.\n", r.ComparableNames)
-	p("- **%d trend-only symbols** (funds, or never valuation-led): %s. They are reported separately, trend variants only.\n\n", len(r.TrendOnlyNames), joinOrNone(r.TrendOnlyNames))
+	p("- **%d trend-only symbols** (funds, or never valuation-led): %s. They are reported separately, trend variants only.\n", len(r.TrendOnlyNames), joinOrNone(r.TrendOnlyNames))
+	p("- **Cross-check:** %d of %d confirmed monthly zones stored by the staging job (rule version %d) match this run's valuation lens.\n\n", r.CrossCheck.Match, r.CrossCheck.Rows, cadence.RuleVersion)
 
 	p("## Comparable symbols\n\n")
 	writeTables(&b, r.Comparable)
@@ -196,6 +211,13 @@ func writeReport(w io.Writer, r *report) error {
 	}
 
 	p("## Data notes\n\n")
+	if len(r.CrossCheck.Mismatches) > 0 {
+		p("Stored zones this run does not reproduce:\n\n")
+		for _, m := range r.CrossCheck.Mismatches {
+			p("- %s\n", m)
+		}
+		p("\n")
+	}
 	if len(r.Skipped) > 0 {
 		p("Skipped (the zones job would skip them too):\n\n")
 		for _, s := range sortedKeys(r.Skipped) {

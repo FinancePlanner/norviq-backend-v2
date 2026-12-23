@@ -3,10 +3,13 @@
 // the owner decides Gate G1 from.
 //
 //	go run ./cmd/cadence-backtest -dump dump.jsonl -out report.md [-now 2026-12-23]
+//	go run ./cmd/cadence-backtest -dump dump.jsonl -trace AAPL@2019-03 [-trace-lens trend -trace-extended 0.5]
 //
 // Each dump line is one symbol, as dump.sql writes it:
 //
-//	{"symbol":"AAPL","type":"EQUITY","financials":{...},"bars":[[date,adjusted_close,provider],...],"anchors":[[date,close]]}
+//	{"symbol":"AAPL","type":"EQUITY","financials":{...},
+//	 "bars":[[date,close,adjusted_close,provider],...],"anchors":[[date,close]],
+//	 "stored":[[period_end,zone,basis,rule_version],...]}
 //
 // Keep the dump and the report outside the repository: they hold
 // production-shaped data.
@@ -20,6 +23,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"norviq-api/internal/features/cadence"
@@ -29,14 +33,47 @@ func main() {
 	dump := flag.String("dump", "", "dump.jsonl from dump.sql")
 	out := flag.String("out", "", "markdown report to write")
 	nowFlag := flag.String("now", "", "as-of date (YYYY-MM-DD); default: the day after the newest bar")
+	traceSpec := flag.String("trace", "", "print one window month by month instead: SYMBOL@YYYY-MM")
+	traceLens := flag.String("trace-lens", "valuation", "trace: trend or valuation")
+	traceExt := flag.Float64("trace-extended", 0, "trace: Extended multiplier")
+	traceSib := flag.Bool("trace-sibling", false, "trace: P/S-sibling rule")
+	traceMonths := flag.Int("trace-months", 12, "trace: window length in months")
 	flag.Parse()
-	if *dump == "" || *out == "" {
+	if *dump == "" || (*out == "" && *traceSpec == "") {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if *traceSpec != "" {
+		lens, ok := cadence.ParseLens(*traceLens)
+		if !ok {
+			log.Fatalf("unknown lens %q", *traceLens)
+		}
+		o := cadence.BacktestOptions{Lens: lens, ExtendedMultiplier: *traceExt, PSSiblingUndefined: *traceSib}
+		if err := runTrace(*dump, *nowFlag, *traceSpec, o, *traceMonths); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if err := run(*dump, *out, *nowFlag); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func runTrace(dumpPath, nowFlag, spec string, o cadence.BacktestOptions, length int) error {
+	f, err := os.Open(dumpPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	lines, err := readDump(f)
+	if err != nil {
+		return err
+	}
+	now, err := asOf(lines, nowFlag)
+	if err != nil {
+		return err
+	}
+	return trace(os.Stdout, lines, now, spec, o, length)
 }
 
 func run(dumpPath, outPath, nowFlag string) error {
@@ -113,6 +150,13 @@ func asOf(lines []dumpLine, flagValue string) (time.Time, error) {
 // valuation-led month and start their windows there under every variant;
 // the rest run on trend from their first real zone.
 func build(lines []dumpLine, now time.Time) (*report, error) {
+	anchored := false
+	for i := range lines {
+		anchored = anchored || len(lines[i].Anchors) > 0
+	}
+	if !anchored {
+		return nil, errors.New("no record carries anchors: was the dump made from an older dump.sql?")
+	}
 	r := &report{
 		Now: now, Symbols: len(lines),
 		Skipped: map[string]string{}, Notes: map[string][]string{}, Quarters: map[string]map[cadence.Metric]int{},
@@ -133,11 +177,14 @@ func build(lines []dumpLine, now time.Time) (*report, error) {
 			r.Notes[in.Symbol] = in.Notes
 		}
 		r.Quarters[in.Symbol] = in.Quarters
+		r.Bars += len(in.Bars)
+		r.AdjustedDiffers += in.AdjustedDiffers
 		months := map[lensKey][]cadence.MonthZone{}
 		for _, k := range []lensKey{{cadence.LensTrend, false}, {cadence.LensValuation, false}, {cadence.LensValuation, true}} {
 			months[k] = cadence.MonthlyZones(in.Bars, in.Ratios, cadence.BacktestOptions{Lens: k.lens, PSSiblingUndefined: k.sib, IsETF: in.IsFund}, now)
 		}
 		trend := months[lensKey{cadence.LensTrend, false}]
+		r.CrossCheck.add(in.Symbol, lines[i].Stored, months[lensKey{cadence.LensValuation, false}])
 		for k, ms := range months {
 			if !aligned(trend, ms) {
 				return nil, fmt.Errorf("%s: %s months do not line up with trend", in.Symbol, k.lens)
@@ -157,6 +204,9 @@ func build(lines []dumpLine, now time.Time) (*report, error) {
 		}
 		trendOnly = append(trendOnly, series{Symbol: in.Symbol, Months: trend, Start: start})
 		r.TrendOnlyNames = append(r.TrendOnlyNames, in.Symbol)
+	}
+	if r.ComparableNames == 0 {
+		return nil, errors.New("no comparable symbols: no symbol has a valuation-led month")
 	}
 	for _, v := range variants() {
 		k := lensKey{v.Opts.Lens, v.Opts.PSSiblingUndefined}
@@ -204,4 +254,69 @@ func firstZoned(ms []cadence.MonthZone) int {
 		}
 	}
 	return -1
+}
+
+// add checks one symbol's stored rows of the current rule version.
+func (c *crossCheck) add(symbol string, stored []storedRow, months []cadence.MonthZone) {
+	byEnd := make(map[time.Time]cadence.MonthZone, len(months))
+	for _, m := range months {
+		byEnd[m.PeriodEnd] = m
+	}
+	for _, z := range stored {
+		if z.RuleVersion != cadence.RuleVersion {
+			continue
+		}
+		c.Rows++
+		m, ok := byEnd[z.PeriodEnd]
+		switch {
+		case !ok:
+			c.Mismatches = append(c.Mismatches, fmt.Sprintf("%s %s: stored %s/%s, not computed", symbol, z.PeriodEnd.Format(time.DateOnly), z.Zone, z.Basis))
+		case m.Zone != z.Zone || m.Basis != z.Basis:
+			c.Mismatches = append(c.Mismatches, fmt.Sprintf("%s %s: stored %s/%s, runner %s/%s", symbol, z.PeriodEnd.Format(time.DateOnly), z.Zone, z.Basis, m.Zone, m.Basis))
+		default:
+			c.Match++
+		}
+	}
+}
+
+// trace writes one symbol's window month by month: spec is SYMBOL@YYYY-MM,
+// the window's first month end.
+func trace(w io.Writer, lines []dumpLine, now time.Time, spec string, o cadence.BacktestOptions, length int) error {
+	symbol, month, ok := strings.Cut(spec, "@")
+	start, err := time.Parse("2006-01", month)
+	if !ok || err != nil {
+		return fmt.Errorf("trace %q: want SYMBOL@YYYY-MM", spec)
+	}
+	for i := range lines {
+		if !strings.EqualFold(lines[i].Symbol, symbol) {
+			continue
+		}
+		in := prepare(&lines[i], now)
+		if in.Skip != "" {
+			return fmt.Errorf("trace %s: skipped: %s", symbol, in.Skip)
+		}
+		o.IsETF = in.IsFund
+		ms := cadence.MonthlyZones(in.Bars, in.Ratios, o, now)
+		from := -1
+		for j, m := range ms {
+			if m.PeriodEnd.Year() == start.Year() && m.PeriodEnd.Month() == start.Month() {
+				from = j
+			}
+		}
+		if from < 0 || from+length >= len(ms) {
+			return fmt.Errorf("trace %s: no %d-month window from %s", symbol, length, month)
+		}
+		res, steps := cadence.SimulateTrace(ms, from, from+length, o)
+		fmt.Fprintf(w, "window %s %s .. %s, lens %s, Extended %gx, P/S sibling %v, start zone %s/%s\n",
+			in.Symbol, res.Start.Format(time.DateOnly), res.End.Format(time.DateOnly), o.Lens, o.ExtendedMultiplier, o.PSSiblingUndefined, ms[from].Zone, ms[from].Basis)
+		fmt.Fprintln(w, "month_end\tclose\tsized_by\twant\tspend\tbank\tshares\tplain_shares\tbasis")
+		for j, s := range steps {
+			fmt.Fprintf(w, "%s\t%.4f\t%s\t%g\t%g\t%g\t%.6f\t%.6f\t%s\n",
+				s.PeriodEnd.Format(time.DateOnly), s.Close, s.SizedBy, s.Want, s.Spend, s.Bank, s.Shares, s.PlainShares, ms[from+j+1].Basis)
+		}
+		fmt.Fprintf(w, "cadence end %.6f (spent %g, idle %g)  plain end %.6f  ratio %.4f\n",
+			res.Cadence.EndValue, res.Cadence.Spent, res.Cadence.Contributed-res.Cadence.Spent, res.Plain.EndValue, res.Cadence.EndValue/res.Plain.EndValue)
+		return nil
+	}
+	return fmt.Errorf("trace %s: not in the dump", symbol)
 }

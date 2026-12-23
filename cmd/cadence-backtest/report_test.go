@@ -95,7 +95,7 @@ func TestPrepareDumpLine(t *testing.T) {
 	  "financials":{"symbol":"ACME","metricType":"all","metric":{},"series":{"quarterly":{
 	    "peTTM":[{"period":"2023-03-31","v":20},{"period":"2023-06-30","v":21}],
 	    "psTTM":[{"period":"2023-03-31","v":5}]}}},
-	  "bars":[["2023-01-31",100,"yahoo"],["2023-02-28",101,"yahoo"],["2023-03-31",250,"fmp"]],
+	  "bars":[["2023-01-31",100,100,"yahoo"],["2023-02-28",101,101,"yahoo"],["2023-03-31",250,250,"fmp"]],
 	  "anchors":[["2023-03-31",250]]}`
 	var l dumpLine
 	if err := json.Unmarshal([]byte(line), &l); err != nil {
@@ -120,10 +120,10 @@ func TestPrepareDumpLine(t *testing.T) {
 		fund             bool
 	}{
 		"no bars":        {`{"symbol":"X","type":null,"financials":null,"bars":null,"anchors":null}`, "no bars", "", false},
-		"no anchor":      {`{"symbol":"X","type":"ETF","financials":null,"bars":[["2023-03-31",10,"yahoo"]],"anchors":null}`, "no anchor", "", true},
-		"anchor differs": {`{"symbol":"X","type":"EQUITY","financials":null,"bars":[["2023-03-31",10,"yahoo"]],"anchors":[["2023-03-31",20]]}`, "anchor close differs from stored close", "", false},
-		"anchor missing": {`{"symbol":"X","type":"EQUITY","financials":null,"bars":[["2023-03-31",10,"yahoo"]],"anchors":[["2023-03-30",10]]}`, "no stored bar on anchor date", "", false},
-		"empty ratios":   {`{"symbol":"X","type":"mutualfund","financials":{"series":{}},"bars":[["2023-03-31",10,"yahoo"]],"anchors":[["2023-03-31",10]]}`, "", "financials present but no quarterly ratio parsed", true},
+		"no anchor":      {`{"symbol":"X","type":"ETF","financials":null,"bars":[["2023-03-31",10,10,"yahoo"]],"anchors":null}`, "no anchor", "", true},
+		"anchor differs": {`{"symbol":"X","type":"EQUITY","financials":null,"bars":[["2023-03-31",10,10,"yahoo"]],"anchors":[["2023-03-31",20]]}`, "anchor close differs from stored close", "", false},
+		"anchor missing": {`{"symbol":"X","type":"EQUITY","financials":null,"bars":[["2023-03-31",10,10,"yahoo"]],"anchors":[["2023-03-30",10]]}`, "no stored bar on anchor date", "", false},
+		"empty ratios":   {`{"symbol":"X","type":"mutualfund","financials":{"series":{}},"bars":[["2023-03-31",10,10,"yahoo"]],"anchors":[["2023-03-31",10]]}`, "", "financials present but no quarterly ratio parsed", true},
 	} {
 		var l dumpLine
 		if err := json.Unmarshal([]byte(tc.line), &l); err != nil {
@@ -141,7 +141,7 @@ func TestPrepareDumpLine(t *testing.T) {
 
 func TestPrepareKeepsTheJobsHistoryWindow(t *testing.T) {
 	line := `{"symbol":"OLD","type":"EQUITY","financials":null,
-	  "bars":[["2000-01-31",1,"yahoo"],["2002-12-31",2,"yahoo"],["2023-03-31",3,"yahoo"]],
+	  "bars":[["2000-01-31",1,1,"yahoo"],["2002-12-31",2,2,"yahoo"],["2023-03-31",3,3,"yahoo"]],
 	  "anchors":[["2023-03-31",3]]}`
 	var l dumpLine
 	if err := json.Unmarshal([]byte(line), &l); err != nil {

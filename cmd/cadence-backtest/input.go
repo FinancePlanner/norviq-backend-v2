@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -27,19 +28,20 @@ type dumpLine struct {
 	Financials json.RawMessage `json:"financials"`
 	Bars       []barRow        `json:"bars"`
 	Anchors    []anchorRow     `json:"anchors"`
+	Stored     []storedRow     `json:"stored"`
 }
 
-// barRow is [date, adjusted_close, provider].
+// barRow is [date, close, adjusted_close, provider].
 type barRow struct {
-	Date     time.Time
-	Close    float64
-	Provider string
+	Date            time.Time
+	Close, Adjusted float64
+	Provider        string
 }
 
 func (b *barRow) UnmarshalJSON(raw []byte) error {
 	var row []json.RawMessage
-	if err := json.Unmarshal(raw, &row); err != nil || len(row) != 3 {
-		return fmt.Errorf("bar %s: want [date, close, provider]", raw)
+	if err := json.Unmarshal(raw, &row); err != nil || len(row) != 4 {
+		return fmt.Errorf("bar %s: want [date, close, adjusted_close, provider]", raw)
 	}
 	var date string
 	if err := json.Unmarshal(row[0], &date); err != nil {
@@ -53,7 +55,42 @@ func (b *barRow) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(row[1], &b.Close); err != nil {
 		return err
 	}
-	return json.Unmarshal(row[2], &b.Provider)
+	if err := json.Unmarshal(row[2], &b.Adjusted); err != nil {
+		return err
+	}
+	return json.Unmarshal(row[3], &b.Provider)
+}
+
+// storedRow is a confirmed monthly zone the job stored:
+// [period_end, zone, basis, rule_version].
+type storedRow struct {
+	PeriodEnd   time.Time
+	Zone        cadence.Zone
+	Basis       cadence.Lens
+	RuleVersion int
+}
+
+func (z *storedRow) UnmarshalJSON(raw []byte) error {
+	var row []json.RawMessage
+	if err := json.Unmarshal(raw, &row); err != nil || len(row) != 4 {
+		return fmt.Errorf("stored zone %s: want [period_end, zone, basis, rule_version]", raw)
+	}
+	var date string
+	if err := json.Unmarshal(row[0], &date); err != nil {
+		return err
+	}
+	d, err := parseDay(date)
+	if err != nil {
+		return err
+	}
+	z.PeriodEnd = d
+	if err := json.Unmarshal(row[1], &z.Zone); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(row[2], &z.Basis); err != nil {
+		return err
+	}
+	return json.Unmarshal(row[3], &z.RuleVersion)
 }
 
 // anchorRow is [anchor_date, anchor_close].
@@ -97,6 +134,8 @@ type symbolInput struct {
 	Skip string
 	// Notes are data warnings that do not stop the run.
 	Notes []string
+	// AdjustedDiffers counts kept bars whose adjusted close is not the close.
+	AdjustedDiffers int
 }
 
 // prepare mirrors the zones job's inputs: adjusted closes over its 21 years,
@@ -113,7 +152,10 @@ func prepare(l *dumpLine, now time.Time) symbolInput {
 		}
 		kept = append(kept, b)
 		providers[b.Provider] = true
-		in.Bars = append(in.Bars, cadence.Bar{Date: b.Date, Close: b.Close})
+		in.Bars = append(in.Bars, cadence.Bar{Date: b.Date, Close: b.Adjusted})
+		if math.Abs(b.Adjusted-b.Close) > 1e-9*math.Max(1, math.Abs(b.Close)) {
+			in.AdjustedDiffers++
+		}
 	}
 	if len(in.Bars) == 0 {
 		in.Skip = "no bars"
@@ -163,7 +205,7 @@ func anchorMismatch(bars []barRow, anchors []anchorRow) string {
 			continue
 		}
 		key := a.Date.Format(time.DateOnly)
-		if market.HistoryDiverged(map[string]float64{key: a.Close}, map[string]float64{key: b.Close}) {
+		if market.HistoryDiverged(map[string]float64{key: a.Close}, map[string]float64{key: b.Adjusted}) {
 			return "anchor close differs from stored close"
 		}
 		return ""
@@ -181,8 +223,8 @@ func monthEndJumps(bars []barRow) []string {
 		if !last {
 			continue
 		}
-		if prev != nil && prev.Close > 0 {
-			r := b.Close / prev.Close
+		if prev != nil && prev.Adjusted > 0 {
+			r := b.Adjusted / prev.Adjusted
 			if r > jumpRatio || r < 1/jumpRatio {
 				notes = append(notes, fmt.Sprintf("month-end jump x%.2f on %s", r, b.Date.Format(time.DateOnly)))
 			}

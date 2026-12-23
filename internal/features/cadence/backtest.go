@@ -102,12 +102,33 @@ type WindowResult struct {
 	Plain      SideResult
 }
 
+// SimStep is one month of a simulated window, after its purchase.
+type SimStep struct {
+	PeriodEnd time.Time
+	Close     float64
+	// SizedBy is the zone confirmed at the previous month end.
+	SizedBy             Zone
+	Want, Spend, Bank   float64
+	Shares, PlainShares float64 // cumulative
+}
+
 // Simulate contributes 1 to each side at every month in months[from+1..to].
 // Plain DCA buys 1 at that month's close. Cadence wants the multiplier of the
 // previous month's zone and spends what it can from its bank, which earns
 // nothing. The end value is the shares at months[to]'s close plus the bank.
 func Simulate(months []MonthZone, from, to int, o BacktestOptions) WindowResult {
+	res, _ := simulate(months, from, to, o, false)
+	return res
+}
+
+// SimulateTrace is Simulate with every month's step, for checking by hand.
+func SimulateTrace(months []MonthZone, from, to int, o BacktestOptions) (WindowResult, []SimStep) {
+	return simulate(months, from, to, o, true)
+}
+
+func simulate(months []MonthZone, from, to int, o BacktestOptions, keep bool) (WindowResult, []SimStep) {
 	res := WindowResult{Start: months[from].PeriodEnd, End: months[to].PeriodEnd, Months: to - from}
+	var steps []SimStep
 	var cBank, cShares, pShares float64
 	for i := from + 1; i <= to; i++ {
 		price := months[i].Close
@@ -117,18 +138,25 @@ func Simulate(months []MonthZone, from, to int, o BacktestOptions) WindowResult 
 
 		res.Cadence.Contributed++
 		cBank++
-		spend := math.Min(backtestMultiplier(months[i-1].Zone, o), cBank)
+		want := backtestMultiplier(months[i-1].Zone, o)
+		spend := math.Min(want, cBank)
 		cBank -= spend
 		res.Cadence.Spent += spend
 		cShares += spend / price
 		res.Cadence.MaxIdle = math.Max(res.Cadence.MaxIdle, cBank)
+		if keep {
+			steps = append(steps, SimStep{
+				PeriodEnd: months[i].PeriodEnd, Close: price, SizedBy: months[i-1].Zone,
+				Want: want, Spend: spend, Bank: cBank, Shares: cShares, PlainShares: pShares,
+			})
+		}
 	}
 	last := months[to].Close
 	res.Plain.Shares, res.Plain.EndValue = pShares, pShares*last
 	res.Cadence.Shares, res.Cadence.EndValue = cShares, cShares*last+cBank
 	res.Plain.AvgCost = avgCost(res.Plain)
 	res.Cadence.AvgCost = avgCost(res.Cadence)
-	return res
+	return res, steps
 }
 
 // backtestMultiplier is Zone.Multiplier with the variant's Extended value,

@@ -31,10 +31,10 @@ var errTypeUnverified = errors.New("cadence: instrument type not verified")
 // production shares the address with the market brief. A var for tests.
 var instrumentPause = 2 * time.Second
 
-// isFundType reports whether the provider's type is a basket: ETFs, mutual
+// IsFundType reports whether the provider's type is a basket: ETFs, mutual
 // funds and indexes have no company figures to value, so they stay on trend
 // and skip the fundamentals guard.
-func isFundType(t string) bool {
+func IsFundType(t string) bool {
 	switch strings.ToUpper(strings.TrimSpace(t)) {
 	case "ETF", "MUTUALFUND", "INDEX":
 		return true

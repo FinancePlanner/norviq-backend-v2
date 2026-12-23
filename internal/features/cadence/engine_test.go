@@ -93,14 +93,35 @@ func TestZoneWireValues(t *testing.T) {
 	}
 }
 
+// TestMultiplier: Extended and Very extended keep the baseline (owner, Gate
+// G1, 2026-12-23): the backtest found no pause that beat plain DCA.
 func TestMultiplier(t *testing.T) {
 	want := map[Zone]float64{
 		ZoneX4: 4, ZoneX3: 3, ZoneX2: 2, ZoneSteady: 1,
-		ZoneExtended: 0, ZoneVeryExtended: 0, ZoneInsufficient: 0,
+		ZoneExtended: 1, ZoneVeryExtended: 1, ZoneInsufficient: 0,
 	}
 	for z, m := range want {
 		if got := z.Multiplier(); got != m {
 			t.Errorf("%s.Multiplier() = %v, want %v", z, got, m)
+		}
+	}
+}
+
+// TestTouchDepth: a touched zone is reported when it is deeper than the
+// close's zone. The order is the one before Extended became 1x, so an
+// Extended month whose low reached Steady still reports Steady.
+func TestTouchDepth(t *testing.T) {
+	order := []Zone{ZoneX4, ZoneX3, ZoneX2, ZoneSteady, ZoneExtended}
+	for i, deep := range order {
+		for _, shallow := range order[i+1:] {
+			if !deeper(deep, shallow) || deeper(shallow, deep) {
+				t.Errorf("deeper(%s, %s) wrong", deep, shallow)
+			}
+		}
+	}
+	for _, pair := range [][2]Zone{{ZoneExtended, ZoneVeryExtended}, {ZoneVeryExtended, ZoneExtended}, {ZoneSteady, ZoneSteady}, {ZoneExtended, ZoneInsufficient}} {
+		if deeper(pair[0], pair[1]) {
+			t.Errorf("deeper(%s, %s) = true, want false", pair[0], pair[1])
 		}
 	}
 }

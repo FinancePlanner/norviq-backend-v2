@@ -11299,7 +11299,7 @@ components:
       properties:
         zone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The engine's zone. `insufficient` means there is not enough consecutive history to rank the symbol: the engine needs a minimum number of samples with a trend (weekly 260, quarterly and yearly 60, monthly 15), which in practice is roughly 6, 8 and 10 years of unbroken history for W, Q and Y and about 2 years for M. A monthly reading on 15 to 59 samples is a short-history reading (see shortHistory): its zone is never x4 or very_extended. Clients must not hardcode a number of years; use historyMonths to say how much history there is." }
         cappedZone: { type: string, enum: [x4, x3, x2, steady, extended, very_extended, insufficient], description: "The zone after the fundamentals and bull range guards. insufficient is never capped and means not enough consecutive history to rank (see zone)." }
-        multiplier: { type: number, description: Contribution multiplier of cappedZone }
+        multiplier: { type: number, description: "Contribution multiplier of cappedZone: 4, 3, 2, or 1 for steady, extended and very_extended (extended paused buying until 2026-12-23); 0 for insufficient" }
         guardReason: { type: string, nullable: true, enum: [fundamentals_weakening, above_bull_range, null], description: A fundamentals reason stored on the reading wins over the bull range reason }
         guardChecked: { type: boolean, description: Whether the fundamentals guard could be evaluated }
         periodEnd: { type: string, format: date }

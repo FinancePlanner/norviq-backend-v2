@@ -97,11 +97,13 @@ func TestBuildPlanUnknownSurplus(t *testing.T) {
 	}
 }
 
-func TestBuildPlanExtendedPausesLine(t *testing.T) {
-	syms := []cadence.PlanSymbolInput{{Symbol: "VWCE", Baseline: fp(200), Zone: zoneOf("extended", 0), Quote: eurQuote(), QuoteToPlan: fp(1)}}
+// TestBuildPlanExtendedKeepsBaseline: Extended buys the baseline (Gate G1,
+// 2026-12-23); it used to pause the line.
+func TestBuildPlanExtendedKeepsBaseline(t *testing.T) {
+	syms := []cadence.PlanSymbolInput{{Symbol: "VWCE", Baseline: fp(200), Zone: zoneOf("extended", 1), Quote: eurQuote(), QuoteToPlan: fp(1)}}
 	p := cadence.BuildPlan(baseInput(fp(500), syms))
 	l := line(t, p, "VWCE")
-	if l.Multiplier != 0 || *l.Amount != 0 || p.Totals.Planned != 0 || *p.Totals.Unallocated != 500 {
+	if l.Multiplier != 1 || *l.Amount != 200 || p.Totals.Planned != 200 || *p.Totals.Unallocated != 300 {
 		t.Fatalf("%+v %+v", l, p.Totals)
 	}
 }
@@ -243,7 +245,7 @@ func TestBuildPlanOutdatedZoneKeepsBaseline(t *testing.T) {
 	if l := mk(planNow, zoneEnding("x4", 4, "2026-09-30")); l.Multiplier != 4 || l.ZoneStatus != "ready" || hasNote(l.Notes, cadence.NoteZoneOutdated) {
 		t.Fatalf("sep %+v", l)
 	}
-	if l := mk(planNow, zoneEnding("extended", 0, "2026-10-31")); l.Multiplier != 0 || *l.Amount != 0 {
+	if l := mk(planNow, zoneEnding("extended", 1, "2026-10-31")); l.Multiplier != 1 || *l.Amount != 100 {
 		t.Fatalf("oct %+v", l)
 	}
 	dec := time.Date(2026, 12, 1, 0, 5, 0, 0, time.UTC)

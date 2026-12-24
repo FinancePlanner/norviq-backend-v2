@@ -114,26 +114,39 @@ var appClientKey = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // parseAppClients reads OAUTH_APP_CLIENTS: comma-separated key=address pairs.
 // A bad entry is skipped with a warning, so a typo takes out one app build and
-// not everyone's sign-in. The first of two entries with one key wins.
+// not everyone's sign-in. A key used twice is ambiguous and gets no entry.
 func parseAppClients(raw string, log *slog.Logger) map[string]string {
-	out := map[string]string{}
-	for _, entry := range strings.Split(raw, ",") {
-		if entry = strings.TrimSpace(entry); entry == "" {
+	type entry struct{ key, uri string }
+	var entries []entry
+	uses := map[string]int{}
+	for _, e := range strings.Split(raw, ",") {
+		if e = strings.TrimSpace(e); e == "" {
 			continue
 		}
-		key, uri, _ := strings.Cut(entry, "=")
-		key, uri = strings.TrimSpace(key), strings.TrimSpace(uri)
-		problem := appReturnURIProblem(uri)
-		if !appClientKey.MatchString(key) {
+		key, uri, _ := strings.Cut(e, "=")
+		key = strings.TrimSpace(key)
+		entries = append(entries, entry{key, strings.TrimSpace(uri)})
+		uses[key]++
+	}
+	out := map[string]string{}
+	warned := map[string]bool{}
+	for _, e := range entries {
+		problem := appReturnURIProblem(e.uri)
+		if !appClientKey.MatchString(e.key) {
 			problem = "the key must be 1 to 32 of a-z, 0-9 and -"
-		} else if _, ok := out[key]; ok {
-			problem = "the key is already used"
+		}
+		if uses[e.key] > 1 {
+			if warned[e.key] {
+				continue
+			}
+			warned[e.key] = true
+			problem = "the key is used more than once, so none of its entries count"
 		}
 		if problem != "" {
-			log.Warn("OAUTH_APP_CLIENTS entry skipped", "key", key, "problem", problem)
+			log.Warn("OAUTH_APP_CLIENTS entry skipped", "key", e.key, "problem", problem)
 			continue
 		}
-		out[key] = uri
+		out[e.key] = e.uri
 	}
 	return out
 }
@@ -142,18 +155,24 @@ func parseAppClients(raw string, log *slog.Logger) map[string]string {
 // An accepted address is plain ASCII with a host and no query or fragment, so
 // the bridge can append "?" and an escaped query to it and nothing else.
 func appReturnURIProblem(uri string) string {
+	// Checked first: it is most likely a comma typed wrong, which would hide the
+	// next entry inside this address.
+	if strings.Contains(uri, ";") {
+		return "the address has a semicolon; entries are separated by commas"
+	}
 	u, err := url.Parse(uri)
 	switch {
-	case err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" || u.User != nil:
+	case err != nil || u.Scheme == "" || u.Hostname() == "" || u.Opaque != "" || u.User != nil:
 		return "the address must look like scheme://host/path"
 	case strings.ContainsAny(uri, "?#"):
 		return "the address must not have a query or a fragment"
 	case strings.ContainsFunc(uri, unsafeInURL):
 		return "the address has a character that is not allowed"
 	}
-	switch u.Scheme { // url.Parse lower-cases it
-	case "http", "javascript", "vbscript", "data", "file", "about":
-		return "the scheme is not allowed"
+	// An app's own scheme is a reverse domain name or one of ours. That keeps out
+	// what a browser or Android gives a meaning, such as javascript or intent.
+	if u.Scheme != "https" && !strings.Contains(u.Scheme, ".") && !strings.HasPrefix(u.Scheme, "norviqa") {
+		return "the scheme must be https, contain a dot or start with norviqa"
 	}
 	return ""
 }

@@ -132,15 +132,15 @@ func (h *harness) startApp(provider, client, token string) (flowID, state string
 	return out.FlowID, state
 }
 
-// rawGet sends a query exactly as given: no client-side check or escaping.
-func (h *harness) rawGet(path, query string) *testutil.Response {
+// rawGet sends a query to the Google bridge exactly as given: no client-side check or escaping.
+func (h *harness) rawGet(query string) *testutil.Response {
 	h.t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", h.Server.Listener.Addr().String())
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := io.WriteString(conn, "GET "+path+"?"+query+" HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /v1/auth/oauth/google/callback?"+query+" HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n"); err != nil {
 		h.t.Fatal(err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -238,7 +238,6 @@ func TestOAuthBridgeInjection(t *testing.T) {
 		}
 	}
 	_, s := h.startApp("google", "android", "")
-	const path = "/v1/auth/oauth/google/callback"
 	for _, c := range []struct{ sent, want string }{
 		{"code=a%0d%0aSet-Cookie:%20x=1%0d%0aX-Evil:%201", "code=a%0d%0aSet-Cookie:%20x=1%0d%0aX-Evil:%201"},
 		{`code="><script>alert(1)</script>`, "code=%22%3E%3Cscript%3Ealert(1)%3C/script%3E"},
@@ -246,16 +245,17 @@ func TestOAuthBridgeInjection(t *testing.T) {
 		{"code=\\`{|}^", "code=%5C%60%7B%7C%7D%5E"},
 		{"code=\u00e9\xff", "code=%C3%A9%FF"},
 		{"code=%", "code=%"},
+		{"code=a#b", "code=a%23b"},
 		{"redirect_uri=https://evil.example/&appClient=evil", "redirect_uri=https://evil.example/&appClient=evil"},
 	} {
 		// url.Parse would refuse some of these; the wire does not.
-		r := h.rawGet(path, c.sent+"&state="+s)
+		r := h.rawGet(c.sent + "&state=" + s)
 		expectReturn(t, r, androidReturn+"?"+c.want+"&state="+s)
 		clean(r)
 	}
 	// Only the first state counts, and it decides nothing but which client.
-	expectReturn(t, h.rawGet(path, "state="+s+"&state=other"), androidReturn+"?state="+s+"&state=other")
-	expectLegacy(t, h.rawGet(path, "state=other&state="+s), legacyGetPage)
+	expectReturn(t, h.rawGet("state="+s+"&state=other"), androidReturn+"?state="+s+"&state=other")
+	expectLegacy(t, h.rawGet("state=other&state="+s), legacyGetPage)
 
 	_, s = h.startApp("apple", "android", "")
 	r := h.req("POST", "/v1/auth/oauth/apple/callback", "", url.Values{
@@ -263,6 +263,31 @@ func TestOAuthBridgeInjection(t *testing.T) {
 	}.Encode(), nil)
 	expectReturn(t, r, androidReturn+"?code=a%0D%0ASet-Cookie%3A%20x%3D1&state="+s+"&user=%22%3E%3Cscript%3Ealert%28%271%27%29%3C%2Fscript%3E")
 	clean(r)
+}
+
+// The query ends up in a header, escaped, up to three times its size. Past the
+// limit the answer is today's page, and the flow is not even looked up.
+func TestOAuthBridgeQueryLimit(t *testing.T) {
+	h, logs := newLoggedHarness(t, withAppClients())
+	const path = "/v1/auth/oauth/google/callback"
+	_, s := h.startApp("google", "android", "")
+	fill := func(n int) string { return strings.Repeat("a", n-len("code=&state="+s)) }
+	fits := "code=" + fill(16<<10) + "&state=" + s
+	expectReturn(t, h.req("GET", path+"?"+fits, "", nil, nil), androidReturn+"?"+fits)
+	expectReturn(t, h.req("POST", path, "", fits, nil), androidReturn+"?"+fits)
+
+	// A lookup would now fail and say so.
+	h.exec(`ALTER TABLE oauth_flows RENAME TO oauth_flows_gone`)
+	over := "code=" + fill(16<<10+1) + "&state=" + s
+	expectLegacy(t, h.req("GET", path+"?"+over, "", nil, nil), legacyGetPage)
+	expectLegacy(t, h.req("POST", path, "", over, nil), legacyPostPage("?"+over))
+	// The escaped size counts, not the size sent.
+	quotes, escaped := strings.Repeat(`"`, 6000), strings.Repeat("%22", 6000)
+	expectLegacy(t, h.rawGet("code="+quotes+"&state="+s), legacyGetPage)
+	expectLegacy(t, h.req("POST", path, "", "code="+quotes+"&state="+s, nil), legacyPostPage("?code="+escaped+"&state="+s))
+	if out := logs.String(); strings.Contains(out, "app_client_lookup_failed") {
+		t.Fatalf("an oversized query was looked up: %s", out)
+	}
 }
 
 func TestOAuthBridgeLogsNoSecrets(t *testing.T) {

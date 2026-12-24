@@ -57,7 +57,14 @@ func TestParseAppClientsSkipsBadEntries(t *testing.T) {
 		"angle bracket":     {"x=org.norviq.app://oauth/<cb", "x"},
 		"line break":        {"x=org.norviq.app://oauth/\r\ncb", "x"},
 		"non-ASCII":         {"x=org.norviq.app://oauth/\u00e9", "x"},
-		"duplicate key":     {"android=org.other://oauth/callback", "android"},
+		"no https host":     {"h=https://:443/cb", "h"},
+		"intent":            {"evil=intent://oauth/callback", "evil"},
+		"content":           {"evil=content://oauth/callback", "evil"},
+		"blob":              {"evil=blob://oauth/callback", "evil"},
+		"filesystem":        {"evil=filesystem://oauth/callback", "evil"},
+		"unknown scheme":    {"evil=otherapp://oauth/callback", "evil"},
+		"semicolon":         {"s=" + good + ";t=" + good, "s"},
+		"semicolon alone":   {"s=" + good + ";", "s"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -67,6 +74,35 @@ func TestParseAppClientsSkipsBadEntries(t *testing.T) {
 			}
 			if out := logs.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, `"key":"`+c.key+`"`) {
 				t.Fatalf("want one warning naming %q, got %s", c.key, out)
+			}
+		})
+	}
+}
+
+// Two entries with one key: neither is taken, whichever of them is valid, and
+// the key is named once.
+func TestParseAppClientsDuplicateKey(t *testing.T) {
+	const good, other = "org.norviq.app://oauth/callback", "org.other.app://oauth/callback"
+	for name, entries := range map[string]string{
+		"both valid":     "android=" + good + ",android=" + other,
+		"same address":   "android=" + good + ",android=" + good,
+		"first rejected": "android=http://x.example/cb,android=" + other,
+		"last rejected":  "android=" + good + ",android=http://x.example/cb",
+		"apart":          "android=" + good + ",first=" + good + ", android = " + other,
+		"three times":    "android=" + good + ",android=" + other + ",android=" + good,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			got := parseAppClients(entries+",last="+good, slog.New(slog.NewJSONHandler(&logs, nil)))
+			want := map[string]string{"last": good}
+			if name == "apart" {
+				want["first"] = good
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("got %v", got)
+			}
+			if out := logs.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, `"key":"android"`) {
+				t.Fatalf("want one warning naming android, got %s", out)
 			}
 		})
 	}

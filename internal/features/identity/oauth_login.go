@@ -562,13 +562,18 @@ func isOAuthState(v string) bool {
 // other client is waiting for.
 const appReturnLookupTimeout = 2 * time.Second
 
-// appReturnURI is the configured address of the app build that started the open
-// flow with this state. Without one it answers false and the bridge serves the
-// page it always did, also when the lookup fails: a sign-in that still reaches
-// iOS is better than a 500.
-func (s *service) appReturnURI(ctx context.Context, provider, state string) (string, bool) {
+// maxAppReturnQuery caps the escaped query that goes into a Location header. A
+// real answer is far smaller; proxies refuse headers much larger than this.
+const maxAppReturnQuery = 16 << 10
+
+// appReturnURI is where the open flow with this state returns to: the
+// configured address of the app build that started it, plus the escaped query.
+// Without one it answers false and the bridge serves the page it always did,
+// also when the lookup fails: a sign-in that still reaches iOS is better than
+// a 500.
+func (s *service) appReturnURI(ctx context.Context, provider, state, query string) (string, bool) {
 	provider = strings.ToLower(provider)
-	if _, known := providerDisplayName[provider]; !known || len(s.cfg.AppClients) == 0 || !isOAuthState(state) {
+	if _, known := providerDisplayName[provider]; !known || len(s.cfg.AppClients) == 0 || !isOAuthState(state) || len(query) > maxAppReturnQuery {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(ctx, appReturnLookupTimeout)
@@ -589,8 +594,9 @@ func (s *service) appReturnURI(ctx context.Context, provider, state string) (str
 	uri, ok := s.cfg.AppClients[*client]
 	if !ok {
 		s.log.Warn("auth.oauth app_client_unmapped", "provider", provider, "app_client", *client)
+		return "", false
 	}
-	return uri, ok
+	return uri + "?" + query, true
 }
 
 // appBridge sends the browser to location, a configured app address plus an
@@ -621,8 +627,8 @@ func escapeRawQuery(raw string) string {
 }
 
 func (s *service) oauthCallbackBridge(c *echo.Context) error {
-	if uri, ok := s.appReturnURI(c.Request().Context(), c.Param("provider"), c.QueryParam("state")); ok {
-		return appBridge(c, uri+"?"+escapeRawQuery(c.Request().URL.RawQuery))
+	if uri, ok := s.appReturnURI(c.Request().Context(), c.Param("provider"), c.QueryParam("state"), escapeRawQuery(c.Request().URL.RawQuery)); ok {
+		return appBridge(c, uri)
 	}
 	return htmlBridge(c, `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>OAuth callback</title></head>
@@ -668,8 +674,8 @@ func (s *service) oauthCallbackBridgePost(c *echo.Context) error {
 	if len(items) > 0 {
 		query = "?" + strings.Join(items, "&")
 	}
-	if uri, ok := s.appReturnURI(c.Request().Context(), c.Param("provider"), strings.TrimSpace(form.Get("state"))); ok {
-		return appBridge(c, uri+query)
+	if uri, ok := s.appReturnURI(c.Request().Context(), c.Param("provider"), strings.TrimSpace(form.Get("state")), strings.Join(items, "&")); ok {
+		return appBridge(c, uri)
 	}
 	redirect := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s.cfg.AppCallbackScheme + "://oauth/callback" + query)
 	return htmlBridge(c, `<!DOCTYPE html>

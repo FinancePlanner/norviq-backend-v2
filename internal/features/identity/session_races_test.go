@@ -129,6 +129,7 @@ func TestPasswordChangeRacingRefresh(t *testing.T) {
 	release()
 	o.wg.Wait()
 	expect(t, changed, 200, "")
+	expect(t, refreshed, 200, "") // or there was no race to survive
 	h.expectSignedOut(a, refreshed)
 }
 
@@ -151,6 +152,7 @@ func TestPasswordResetRacingRefresh(t *testing.T) {
 	release()
 	o.wg.Wait()
 	expect(t, reset, 204, "")
+	expect(t, refreshed, 200, "") // or there was no race to survive
 	h.expectSignedOut(a, refreshed)
 	// The access token of that refresh ends as well. It is newer than the
 	// start of the reset, so the cutoff must be taken after the wait.

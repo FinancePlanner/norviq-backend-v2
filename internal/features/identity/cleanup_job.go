@@ -18,8 +18,9 @@ import (
 const CleanupJobName = "auth-token-cleanup"
 
 // CleanupJob is AuthTokenCleanup: every AUTH_TOKEN_CLEANUP_INTERVAL_MINUTES
-// (default 60, first run after 10s) it deletes expired password reset codes
-// and refresh tokens that are expired or revoked.
+// (default 60, first run after 10s) it deletes expired password reset codes,
+// refresh tokens that expired unused, and revoked ones once revokedTokenGrace
+// has passed.
 type CleanupJob struct {
 	Interval     time.Duration // zero reads the environment
 	InitialDelay time.Duration // zero means 10s

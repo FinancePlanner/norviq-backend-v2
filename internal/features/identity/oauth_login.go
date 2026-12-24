@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -30,6 +31,9 @@ var providerDisplayName = map[string]string{"apple": "Apple", "google": "Google"
 
 type oauthStartRequest struct {
 	RedirectURI *string `json:"redirectURI"`
+	// AppClient names the app build the callback bridge returns this flow to, a
+	// key of OAUTH_APP_CLIENTS. Without it the bridge does what it always did.
+	AppClient *string `json:"appClient"`
 }
 
 type oauthStartResponse struct {
@@ -133,11 +137,16 @@ func (s *service) startFlow(c *echo.Context, purpose string, userID *uuid.UUID) 
 	if err := s.validateRedirectURI(redirect); err != nil {
 		return err
 	}
+	if p.AppClient != nil {
+		if _, ok := s.cfg.AppClients[*p.AppClient]; !ok {
+			return httpx.BadRequest("Unknown OAuth app client")
+		}
+	}
 	client, err := s.providerClient(provider, redirect)
 	if err != nil {
 		return err
 	}
-	state, nonce, verifier := randomURLSafeString(32), randomURLSafeString(32), randomURLSafeString(64)
+	state, nonce, verifier := randomURLSafeString(oauthStateLength), randomURLSafeString(32), randomURLSafeString(64)
 	authURL := client.AuthorizationURL(authContext{
 		State: state, Nonce: nonce, CodeChallenge: codeChallengeS256(verifier), RedirectURI: redirect,
 	})
@@ -147,6 +156,7 @@ func (s *service) startFlow(c *echo.Context, purpose string, userID *uuid.UUID) 
 	if err := identitydb.New(s.d.DB).InsertOAuthFlow(c.Request().Context(), identitydb.InsertOAuthFlowParams{
 		ID: id, Provider: provider, State: state, Nonce: nonce, CodeVerifier: verifier, RedirectUri: redirect,
 		ExpiresAt: now.Add(expiresIn * time.Second), CreatedAt: now, Purpose: purpose, UserID: userID,
+		AppClient: p.AppClient,
 	}); err != nil {
 		return err
 	}
@@ -532,12 +542,94 @@ func (s *service) oauthIdentities(c *echo.Context) error {
 
 // --- callback bridges ---------------------------------------------------------
 
-func htmlBridge(c *echo.Context, html string) error {
+func htmlBridge(c *echo.Context, page string) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.Blob(http.StatusOK, "text/html; charset=utf-8", []byte(html))
+	return c.Blob(http.StatusOK, "text/html; charset=utf-8", []byte(page))
+}
+
+// oauthStateLength is the length of the state startFlow sends.
+const oauthStateLength = 32
+
+// isOAuthState reports whether v could be a state startFlow made. Anything
+// else is not worth a query on a route anyone can call.
+func isOAuthState(v string) bool {
+	return len(v) == oauthStateLength && !strings.ContainsFunc(v, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_'
+	})
+}
+
+// appReturnLookupTimeout keeps a slow database from holding up the page every
+// other client is waiting for.
+const appReturnLookupTimeout = 2 * time.Second
+
+// maxAppReturnQuery caps the escaped query that goes into a Location header. A
+// real answer is far smaller; proxies refuse headers much larger than this.
+const maxAppReturnQuery = 16 << 10
+
+// appReturnURI is where the open flow with this state returns to: the
+// configured address of the app build that started it, plus the escaped query.
+// Without one it answers false and the bridge serves the page it always did,
+// also when the lookup fails: a sign-in that still reaches iOS is better than
+// a 500.
+func (s *service) appReturnURI(ctx context.Context, provider, state, query string) (string, bool) {
+	provider = strings.ToLower(provider)
+	if _, known := providerDisplayName[provider]; !known || len(s.cfg.AppClients) == 0 || !isOAuthState(state) || len(query) > maxAppReturnQuery {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, appReturnLookupTimeout)
+	defer cancel()
+	client, err := identitydb.New(s.d.DB).OAuthFlowAppClientByState(ctx, identitydb.OAuthFlowAppClientByStateParams{
+		State: state, Provider: provider, ExpiresAt: s.now(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false
+	}
+	if err != nil {
+		s.log.Error("auth.oauth app_client_lookup_failed", "provider", provider, "error", err)
+		return "", false
+	}
+	if client == nil {
+		return "", false
+	}
+	uri, ok := s.cfg.AppClients[*client]
+	if !ok {
+		s.log.Warn("auth.oauth app_client_unmapped", "provider", provider, "app_client", *client)
+		return "", false
+	}
+	return uri + "?" + query, true
+}
+
+// appBridge sends the browser to location, a configured app address plus an
+// escaped query. The page is for a browser that does not follow it.
+func appBridge(c *echo.Context, location string) error {
+	h := c.Response().Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("Location", location)
+	return c.Blob(http.StatusSeeOther, "text/html; charset=utf-8", []byte(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Return to Norviq</title></head>
+<body>
+<p><a href="`+html.EscapeString(location)+`">Tap to return to the Norviq app.</a></p>
+</body></html>`))
+}
+
+// escapeRawQuery passes a query through as it came, except for the bytes that
+// have no place unescaped in one. Browsers send those escaped already.
+func escapeRawQuery(raw string) string {
+	var b strings.Builder
+	for i := range len(raw) {
+		if c := raw[i]; c == '#' || unsafeInURL(rune(c)) {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func (s *service) oauthCallbackBridge(c *echo.Context) error {
+	if uri, ok := s.appReturnURI(c.Request().Context(), c.Param("provider"), c.QueryParam("state"), escapeRawQuery(c.Request().URL.RawQuery)); ok {
+		return appBridge(c, uri)
+	}
 	return htmlBridge(c, `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>OAuth callback</title></head>
 <body>
@@ -581,6 +673,9 @@ func (s *service) oauthCallbackBridgePost(c *echo.Context) error {
 	query := ""
 	if len(items) > 0 {
 		query = "?" + strings.Join(items, "&")
+	}
+	if uri, ok := s.appReturnURI(c.Request().Context(), c.Param("provider"), strings.TrimSpace(form.Get("state")), strings.Join(items, "&")); ok {
+		return appBridge(c, uri)
 	}
 	redirect := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s.cfg.AppCallbackScheme + "://oauth/callback" + query)
 	return htmlBridge(c, `<!DOCTYPE html>

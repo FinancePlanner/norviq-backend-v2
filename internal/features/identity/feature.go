@@ -59,7 +59,7 @@ type service struct {
 func (f Feature) build(d *server.Deps) (*service, error) {
 	cfg := f.Settings
 	if cfg == nil {
-		loaded := LoadSettings(d.Config.IsProduction(), d.Config.Environment == config.Testing)
+		loaded := LoadSettings(d.Config.IsProduction(), d.Config.Environment == config.Testing, d.Logger)
 		cfg = &loaded
 	}
 	pii, err := crypto.PIIFromEnv(d.Config.IsProduction(), d.Logger)

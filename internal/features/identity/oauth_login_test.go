@@ -279,3 +279,102 @@ func TestOAuthCallbackBridges(t *testing.T) {
 		t.Fatalf("%s", r.Body)
 	}
 }
+
+const androidReturn = "org.norviq.app://oauth/callback"
+
+func bridgeURI(provider string) string {
+	return "https://api.test/v1/auth/oauth/" + provider + "/callback"
+}
+
+// withAppClients configures one app client, the HTTPS bridges and the web
+// client Google needs for them.
+func withAppClients() option {
+	return withSettings(func(s *Settings) {
+		s.AppClients = map[string]string{"android": androidReturn}
+		s.AllowedRedirectURIs = map[string]bool{nativeRedirect: true}
+		for _, p := range oauthProviderOrder {
+			s.AllowedRedirectURIs[bridgeURI(p)] = true
+		}
+		s.GoogleWeb = &OAuthClientSettings{ClientID: "google-web", ClientSecret: "web-secret"}
+	})
+}
+
+func (h *harness) flowCount() int {
+	h.t.Helper()
+	var n int
+	if err := h.Deps.DB.QueryRow(context.Background(), `SELECT count(*) FROM oauth_flows`).Scan(&n); err != nil {
+		h.t.Fatal(err)
+	}
+	return n
+}
+
+func TestOAuthStartAppClient(t *testing.T) {
+	h := newHarness(t, withAppClients())
+	const path = "/v1/auth/oauth/google/start"
+	bridge := bridgeURI("google")
+	// start runs a start request and returns the authorization URL with the
+	// values that are random per flow blanked, and what the row stores.
+	start := func(path, token string, body map[string]any) (authURL, purpose string, client *string) {
+		t.Helper()
+		r := h.req("POST", path, token, body, nil)
+		expect(t, r, 200, "")
+		if strings.Contains(string(r.Body), "android") || strings.Contains(string(r.Body), "appClient") {
+			t.Fatalf("the response names the app client: %s", r.Body)
+		}
+		var out oauthStartResponse
+		r.JSON(t, &out)
+		var state, nonce, verifier string
+		if err := h.Deps.DB.QueryRow(context.Background(), `SELECT state, nonce, code_verifier, purpose, app_client FROM oauth_flows WHERE id=$1`,
+			out.FlowID.String()).Scan(&state, &nonce, &verifier, &purpose, &client); err != nil {
+			t.Fatal(err)
+		}
+		return strings.NewReplacer(state, "STATE", nonce, "NONCE", codeChallengeS256(verifier), "CHALLENGE").Replace(out.AuthorizationURL), purpose, client
+	}
+
+	plainURL, purpose, client := start(path, "", map[string]any{"redirectURI": bridge})
+	if client != nil || purpose != "login" {
+		t.Fatalf("a flow without appClient stored %v, purpose %s", client, purpose)
+	}
+	if want := "https://accounts.example/auth?client_id=google-web&redirect_uri=https%3A%2F%2Fapi.test%2Fv1%2Fauth%2Foauth%2Fgoogle%2Fcallback" +
+		"&response_type=code&scope=openid%20email%20profile&state=STATE&nonce=NONCE&code_challenge=CHALLENGE&code_challenge_method=S256" +
+		"&prompt=select_account&access_type=offline"; plainURL != want {
+		t.Fatalf("authorization URL\n got %s\nwant %s", plainURL, want)
+	}
+	if _, _, client := start(path, "", map[string]any{"redirectURI": bridge, "appClient": nil}); client != nil {
+		t.Fatalf("null appClient stored %q", *client)
+	}
+	for _, key := range []string{"appClient", "app_client"} {
+		u, purpose, client := start(path, "", map[string]any{"redirectURI": bridge, key: "android"})
+		if client == nil || *client != "android" || purpose != "login" {
+			t.Fatalf("%s: stored %v, purpose %s", key, client, purpose)
+		}
+		if u != plainURL {
+			t.Fatalf("%s changed the authorization URL\n got %s\nwant %s", key, u, plainURL)
+		}
+	}
+
+	a := h.register("linker", "linker@example.com")
+	const linkPath = "/v1/auth/oauth/google/link/start"
+	if _, purpose, client := start(linkPath, a.Token, map[string]any{"redirectURI": bridge, "appClient": "android"}); purpose != "link" || client == nil || *client != "android" {
+		t.Fatalf("link start stored %v, purpose %s", client, purpose)
+	}
+
+	flows := h.flowCount()
+	for _, bad := range []string{"ios-beta", "", "Android", " android", "https://evil.example/cb"} {
+		expect(t, h.req("POST", path, "", map[string]any{"redirectURI": bridge, "appClient": bad}, nil), 400, "Unknown OAuth app client")
+	}
+	expect(t, h.req("POST", linkPath, a.Token, map[string]any{"redirectURI": bridge, "appClient": "ios-beta"}, nil), 400, "Unknown OAuth app client")
+	// The redirect is checked first, so its errors stay what they were.
+	expect(t, h.req("POST", path, "", map[string]any{"redirectURI": "https://evil.example/cb", "appClient": "nope"}, nil), 400, "OAuth redirect URI is not allowed")
+	if n := h.flowCount(); n != flows {
+		t.Fatalf("refused starts left %d flows", n-flows)
+	}
+}
+
+// With OAUTH_APP_CLIENTS unset, naming a client is refused and nothing else
+// changes.
+func TestOAuthStartAppClientUnconfigured(t *testing.T) {
+	h := newHarness(t)
+	expect(t, h.req("POST", "/v1/auth/oauth/google/start", "", map[string]any{"redirectURI": nativeRedirect, "appClient": "android"}, nil), 400, "Unknown OAuth app client")
+	expect(t, h.req("POST", "/v1/auth/oauth/google/start", "", map[string]any{"redirectURI": nativeRedirect}, nil), 200, "")
+}

@@ -102,7 +102,7 @@ func (q *Queries) IdentityByProviderUserID(ctx context.Context, arg IdentityByPr
 }
 
 const importFlowByID = `-- name: ImportFlowByID :one
-SELECT id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id FROM oauth_flows WHERE id = $1
+SELECT id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id, app_client FROM oauth_flows WHERE id = $1
 `
 
 func (q *Queries) ImportFlowByID(ctx context.Context, id uuid.UUID) (OauthFlow, error) {
@@ -120,6 +120,7 @@ func (q *Queries) ImportFlowByID(ctx context.Context, id uuid.UUID) (OauthFlow, 
 		&i.CreatedAt,
 		&i.Purpose,
 		&i.UserID,
+		&i.AppClient,
 	)
 	return i, err
 }

@@ -76,7 +76,8 @@ replica** until the bus is moved to Redis.
 ## Shared state with Vapor's formats
 
 Redis keys and values (rate-limit buckets, idempotency keys, caches, the AI
-daily cap), sealed secrets and env variable names are Vapor's, unchanged.
+daily cap), sealed secrets and env variable names are Vapor's, unchanged
+except for the per-user idempotency keys below.
 That is why the code reads `DATABASE_*`, `JWT_SECRET` and the feature flags
 under Vapor's names.
 The config loader ignores env variables it does not know, so leftovers in the
@@ -115,6 +116,12 @@ Vapor bugs were ported faithfully unless they are listed here or in
   mounts, so a repeated key on `/v1/expenses` and similar routes ran the write
   again from the 2026-10-30 cutover. Keys from that window were never stored,
   so a retry of a write from then is not replayed.
+- **Idempotency by user, where the user is known** (`middleware/ratelimit.go`):
+  Vapor keyed a replay on the `Authorization` header, so a retry sent after a
+  token refresh ran the write again. The mounts behind an authenticator
+  (`/v1/brokers`, `/v1/pilot-follows`) now key a first-party session on its
+  user id. The global mount and the receipt, spreadsheet and bank mounts run
+  before the authenticator and still key on the header.
 - **Enable Banking pagination** fails a fetch whose provider sends a
   continuation key it already sent in that fetch (back to back or in a
   cycle), instead of looping until shutdown.

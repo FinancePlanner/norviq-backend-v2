@@ -81,9 +81,11 @@ func (l *Limiter) identifier(c *echo.Context) string {
 }
 
 // Idempotency is IdempotencyMiddleware: a mutating request repeating an
-// Idempotency-Key under the same Authorization replays the first 2xx/3xx
-// response for ttl. The cache format is Vapor's, so a retry may land on
-// either backend.
+// Idempotency-Key from the same caller replays the first 2xx/3xx response for
+// ttl. Mounted after the authenticator, a caller is a signed-in user, so a
+// retry still matches when the client refreshed its token in between. Mounted
+// before it, as the global mount is, a caller is an Authorization header, and
+// such a retry runs again.
 func (l *Limiter) Idempotency(keyPrefix string) echo.MiddlewareFunc {
 	const ttl = 24 * time.Hour
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -108,7 +110,7 @@ func (l *Limiter) Idempotency(keyPrefix string) echo.MiddlewareFunc {
 				return next(c)
 			}
 			ctx := c.Request().Context()
-			key := keyPrefix + ":" + auth.SHA256Hex(authorization)[:32] + ":" + idemKey
+			key := keyPrefix + ":" + idempotencyCaller(c, authorization) + ":" + idemKey
 			cached, err := l.Redis.Get(ctx, key).Result()
 			switch {
 			case err == nil:
@@ -165,6 +167,18 @@ func (l *Limiter) Idempotency(keyPrefix string) echo.MiddlewareFunc {
 			return err
 		}
 	}
+}
+
+// idempotencyCaller names whose replay a request may get. Only a verified
+// first-party session counts as its user; reading the user from a token nobody
+// has checked would hand out replays for a forged one. Personal access and
+// OAuth tokens stay apart, because a replay is answered before RequireScope
+// runs. The two forms cannot collide: a hash is 32 hex digits.
+func idempotencyCaller(c *echo.Context, authorization string) string {
+	if s := auth.FromContext(c); s != nil && s.Scope == nil {
+		return "user:" + apijson.FormatUUID(s.UserID)
+	}
+	return auth.SHA256Hex(authorization)[:32]
 }
 
 // storeTimeout bounds the cache write after the handler has committed.

@@ -101,8 +101,14 @@ WHERE id = sqlc.arg(id) AND consumed_at IS NULL
 RETURNING *;
 
 -- name: InsertOAuthFlow :exec
-INSERT INTO oauth_flows (id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10);
+INSERT INTO oauth_flows (id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id, app_client)
+VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11);
+
+-- name: OAuthFlowAppClientByState :one
+-- The app client of a flow the provider may still call back for.
+SELECT app_client FROM oauth_flows
+WHERE state = $1 AND provider = $2 AND used_at IS NULL AND expires_at > $3
+LIMIT 1;
 
 -- name: ValidOAuthFlow :one
 SELECT * FROM oauth_flows

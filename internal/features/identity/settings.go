@@ -1,7 +1,10 @@
 package identity
 
 import (
+	"log/slog"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -51,11 +54,14 @@ type Settings struct {
 
 	AllowedRedirectURIs map[string]bool // OAUTH_ALLOWED_REDIRECT_URIS
 	AppCallbackScheme   string          // OAUTH_APP_CALLBACK_SCHEME, default norviqa
-	Google              *OAuthClientSettings
-	GoogleWeb           *OAuthClientSettings
-	Apple               *AppleSettings
-	X                   *OAuthClientSettings
-	XScopes             string
+	// AppClients maps an app build's key to the address its sign-ins return to
+	// (OAUTH_APP_CLIENTS). Empty means no client may name one.
+	AppClients map[string]string
+	Google     *OAuthClientSettings
+	GoogleWeb  *OAuthClientSettings
+	Apple      *AppleSettings
+	X          *OAuthClientSettings
+	XScopes    string
 
 	WebAuthn *webAuthnConfig
 
@@ -104,8 +110,62 @@ func oauthClientFromEnv(idKey, secretKey string) *OAuthClientSettings {
 	return &OAuthClientSettings{ClientID: id, ClientSecret: envTrimmed(secretKey)}
 }
 
+var appClientKey = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+// parseAppClients reads OAUTH_APP_CLIENTS: comma-separated key=address pairs.
+// A bad entry is skipped with a warning, so a typo takes out one app build and
+// not everyone's sign-in. The first of two entries with one key wins.
+func parseAppClients(raw string, log *slog.Logger) map[string]string {
+	out := map[string]string{}
+	for _, entry := range strings.Split(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
+		}
+		key, uri, _ := strings.Cut(entry, "=")
+		key, uri = strings.TrimSpace(key), strings.TrimSpace(uri)
+		problem := appReturnURIProblem(uri)
+		if !appClientKey.MatchString(key) {
+			problem = "the key must be 1 to 32 of a-z, 0-9 and -"
+		} else if _, ok := out[key]; ok {
+			problem = "the key is already used"
+		}
+		if problem != "" {
+			log.Warn("OAUTH_APP_CLIENTS entry skipped", "key", key, "problem", problem)
+			continue
+		}
+		out[key] = uri
+	}
+	return out
+}
+
+// appReturnURIProblem says why uri cannot be an app's return address, or "".
+// An accepted address is plain ASCII with a host and no query or fragment, so
+// the bridge can append "?" and an escaped query to it and nothing else.
+func appReturnURIProblem(uri string) string {
+	u, err := url.Parse(uri)
+	switch {
+	case err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" || u.User != nil:
+		return "the address must look like scheme://host/path"
+	case strings.ContainsAny(uri, "?#"):
+		return "the address must not have a query or a fragment"
+	case strings.ContainsFunc(uri, unsafeInURL):
+		return "the address has a character that is not allowed"
+	}
+	switch u.Scheme { // url.Parse lower-cases it
+	case "http", "javascript", "vbscript", "data", "file", "about":
+		return "the scheme is not allowed"
+	}
+	return ""
+}
+
+// unsafeInURL reports the characters that have no place unescaped in a URL:
+// everything normalizeRedirectURI rejects, control characters and non-ASCII.
+func unsafeInURL(r rune) bool {
+	return r <= ' ' || r >= 0x7f || strings.ContainsRune("\"<>\\^`{|}", r)
+}
+
 // LoadSettings reads the environment once at startup.
-func LoadSettings(production, testing bool) Settings {
+func LoadSettings(production, testing bool, log *slog.Logger) Settings {
 	s := Settings{
 		Production:          production,
 		Testing:             testing,
@@ -125,6 +185,7 @@ func LoadSettings(production, testing bool) Settings {
 		ResetReturnCode:     testing && strings.ToLower(os.Getenv("AUTH_RESET_RETURN_CODE")) == "true",
 		AllowedRedirectURIs: envSet("OAUTH_ALLOWED_REDIRECT_URIS", false),
 		AppCallbackScheme:   envTrimmed("OAUTH_APP_CALLBACK_SCHEME"),
+		AppClients:          parseAppClients(os.Getenv("OAUTH_APP_CLIENTS"), log),
 		Google:              oauthClientFromEnv("OAUTH_GOOGLE_CLIENT_ID", "OAUTH_GOOGLE_CLIENT_SECRET"),
 		GoogleWeb:           oauthClientFromEnv("OAUTH_GOOGLE_WEB_CLIENT_ID", "OAUTH_GOOGLE_WEB_CLIENT_SECRET"),
 		X:                   oauthClientFromEnv("OAUTH_X_CLIENT_ID", "OAUTH_X_CLIENT_SECRET"),

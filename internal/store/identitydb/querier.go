@@ -78,6 +78,8 @@ type Querier interface {
 	OAuthAuthorizationFlowByCodeHash(ctx context.Context, codeHash *string) (OauthAuthorizationFlow, error)
 	OAuthAuthorizationFlowByID(ctx context.Context, id uuid.UUID) (OauthAuthorizationFlow, error)
 	OAuthClientByClientID(ctx context.Context, clientID string) (OauthClient, error)
+	// The app client of a flow the provider may still call back for.
+	OAuthFlowAppClientByState(ctx context.Context, arg OAuthFlowAppClientByStateParams) (*string, error)
 	OAuthIdentitiesByUser(ctx context.Context, userID uuid.UUID) ([]OauthIdentity, error)
 	OAuthIdentityByProviderUser(ctx context.Context, arg OAuthIdentityByProviderUserParams) (OauthIdentity, error)
 	OAuthIdentityByUserProvider(ctx context.Context, arg OAuthIdentityByUserProviderParams) (OauthIdentity, error)

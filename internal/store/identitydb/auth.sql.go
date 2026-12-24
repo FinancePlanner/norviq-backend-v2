@@ -585,6 +585,24 @@ func (q *Queries) ResendMFAChallenge(ctx context.Context, arg ResendMFAChallenge
 	return i, err
 }
 
+const revokeRefreshTokenByHash = `-- name: RevokeRefreshTokenByHash :execrows
+UPDATE refresh_tokens SET revoked_at = $1::timestamptz
+WHERE token_hash = $2 AND revoked_at IS NULL
+`
+
+type RevokeRefreshTokenByHashParams struct {
+	Now       time.Time
+	TokenHash string
+}
+
+func (q *Queries) RevokeRefreshTokenByHash(ctx context.Context, arg RevokeRefreshTokenByHashParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeRefreshTokenByHash, arg.Now, arg.TokenHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const validOAuthFlow = `-- name: ValidOAuthFlow :one
 SELECT id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id FROM oauth_flows
 WHERE id = $1 AND provider = $2 AND used_at IS NULL AND expires_at > $3

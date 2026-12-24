@@ -516,6 +516,28 @@ func (s *service) rotateRefreshToken(ctx context.Context, tokenHash string) (*Au
 	return resp, nil
 }
 
+// logout revokes the refresh token it is given. It takes no session, so a
+// client whose access token has expired can still sign out, and it answers 204
+// whether or not the token existed, so it reveals nothing. The access token
+// stays valid until it expires; the client drops it.
+func (s *service) logout(c *echo.Context) error {
+	var p refreshRequest
+	if err := httpx.Decode(c, &p); err != nil {
+		return err
+	}
+	if err := requireStrings("refreshToken", p.RefreshToken); err != nil {
+		return err
+	}
+	n, err := identitydb.New(s.d.DB).RevokeRefreshTokenByHash(c.Request().Context(), identitydb.RevokeRefreshTokenByHashParams{
+		TokenHash: users.HashToken(*p.RefreshToken), Now: s.now(),
+	})
+	if err != nil {
+		return err
+	}
+	s.log.Info("auth.logout", "revoked", n)
+	return c.NoContent(http.StatusNoContent)
+}
+
 // --- password reset ---------------------------------------------------------
 
 type emailRequest struct {

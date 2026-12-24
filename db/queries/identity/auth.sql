@@ -12,6 +12,10 @@ UPDATE refresh_tokens SET revoked_at = sqlc.arg(now)::timestamptz
 WHERE token_hash = sqlc.arg(token_hash) AND revoked_at IS NULL AND expires_at > sqlc.arg(now)::timestamptz
 RETURNING *;
 
+-- name: RevokeRefreshTokenByHash :execrows
+UPDATE refresh_tokens SET revoked_at = sqlc.arg(now)::timestamptz
+WHERE token_hash = sqlc.arg(token_hash) AND revoked_at IS NULL;
+
 -- name: InsertPasswordResetToken :exec
 INSERT INTO password_reset_tokens (id, user_id, code_hash, expires_at, used_at, created_at, failed_attempts, locked_until)
 VALUES ($1, $2, $3, $4, NULL, $5, 0, NULL);

@@ -319,6 +319,7 @@ func TestCleanupDeletesDeadTokens(t *testing.T) {
 	a := h.register("cleanup", "cleanup@example.com")
 	h.Do("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": a.RefreshToken}) // revokes the first
 	h.Do("POST", "/v1/auth/forgot-password", "", map[string]any{"email": "cleanup@example.com"})
+	h.ageRevocations(a, 25*time.Hour)
 	resets, refresh := CleanupOnce(context.Background(), h.Deps, time.Now().Add(time.Hour))
 	if resets != 1 || refresh != 1 {
 		t.Fatalf("deleted resets=%d refresh=%d", resets, refresh)

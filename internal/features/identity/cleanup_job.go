@@ -60,6 +60,10 @@ func (j CleanupJob) Run(ctx context.Context, d *server.Deps) {
 	}
 }
 
+// revokedTokenGrace is how long a revoked refresh token is kept, and so how
+// long a client can still sign out with the one its last refresh replaced.
+const revokedTokenGrace = 24 * time.Hour
+
 // CleanupOnce runs one AuthTokenCleanup pass and returns the rows deleted.
 func CleanupOnce(ctx context.Context, d *server.Deps, now time.Time) (resets, refresh int64) {
 	q := identitydb.New(d.DB)
@@ -67,7 +71,7 @@ func CleanupOnce(ctx context.Context, d *server.Deps, now time.Time) (resets, re
 	if err != nil {
 		d.Logger.Warn("Password reset token cleanup failed", "error", err)
 	}
-	refresh, err = q.DeleteRefreshTokensDeadBy(ctx, now)
+	refresh, err = q.DeleteRefreshTokensDeadBy(ctx, identitydb.DeleteRefreshTokensDeadByParams{Now: now, RevokedBefore: now.Add(-revokedTokenGrace)})
 	if err != nil {
 		d.Logger.Warn("refresh_token cleanup failed", "error", err)
 	}

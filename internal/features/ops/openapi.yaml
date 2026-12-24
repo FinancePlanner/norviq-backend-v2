@@ -273,8 +273,10 @@ paths:
       summary: End the sign-in a refresh token belongs to
       description: >-
         Revokes the token and every token rotated from the same sign-in; the
-        user's other sign-ins stay. Needs no bearer token. Answers 204 whether or not the refresh token
-        existed. The access token stays valid until it expires, so the client
+        user's other sign-ins stay. Send the newest token the client has: one
+        that a refresh replaced more than a day ago may no longer be known, and
+        then nothing is revoked. Needs no bearer token. Answers 204 whether or
+        not the refresh token existed. The access token stays valid until it expires, so the client
         must drop it. Shipped iOS builds call the same handler at /v2/logout.
       requestBody:
         required: true

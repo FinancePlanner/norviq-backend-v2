@@ -112,7 +112,10 @@ Vapor bugs were ported faithfully unless they are listed here or in
   succeed; the rest get the usual 401. `POST /v1/auth/logout` and its alias
   `POST /v2/logout`, which shipped iOS builds call, are v2-only: they revoke
   every refresh token of the presented token's sign-in
-  (`refresh_tokens.family_id`, migration 00018).
+  (`refresh_tokens.family_id`, migration 00018). The presented token may be one
+  a refresh replaced up to a day ago; after that the cleanup, which deleted
+  revoked tokens within the hour in Vapor, removes it and the logout still
+  answers 204 but ends nothing.
 - **Idempotency fails closed on a Redis read error** (`middleware/ratelimit.go`):
   Vapor treated any `GET` failure as a cache miss and ran the handler, so a
   retry could commit the same write twice. v2 answers 503 in production

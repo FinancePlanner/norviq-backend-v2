@@ -179,11 +179,20 @@ func (q *Queries) DeletePasswordResetTokensExpiredBy(ctx context.Context, expire
 }
 
 const deleteRefreshTokensDeadBy = `-- name: DeleteRefreshTokensDeadBy :execrows
-DELETE FROM refresh_tokens WHERE expires_at <= $1 OR revoked_at IS NOT NULL
+DELETE FROM refresh_tokens
+WHERE (revoked_at IS NULL AND expires_at <= $1::timestamptz) OR revoked_at <= $2::timestamptz
 `
 
-func (q *Queries) DeleteRefreshTokensDeadBy(ctx context.Context, expiresAt time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteRefreshTokensDeadBy, expiresAt)
+type DeleteRefreshTokensDeadByParams struct {
+	Now           time.Time
+	RevokedBefore time.Time
+}
+
+// A revoked token stays until revoked_before, expired or not: a client that
+// lost the answer to a refresh still holds it, and logout finds the live token
+// through it.
+func (q *Queries) DeleteRefreshTokensDeadBy(ctx context.Context, arg DeleteRefreshTokensDeadByParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRefreshTokensDeadBy, arg.Now, arg.RevokedBefore)
 	if err != nil {
 		return 0, err
 	}

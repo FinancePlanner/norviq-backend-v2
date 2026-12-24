@@ -141,5 +141,9 @@ DELETE FROM portfolio_share_links WHERE user_id = $1;
 DELETE FROM password_reset_tokens WHERE expires_at <= $1;
 
 -- name: DeleteRefreshTokensDeadBy :execrows
-DELETE FROM refresh_tokens WHERE expires_at <= $1 OR revoked_at IS NOT NULL;
+-- A revoked token stays until revoked_before, expired or not: a client that
+-- lost the answer to a refresh still holds it, and logout finds the live token
+-- through it.
+DELETE FROM refresh_tokens
+WHERE (revoked_at IS NULL AND expires_at <= sqlc.arg(now)::timestamptz) OR revoked_at <= sqlc.arg(revoked_before)::timestamptz;
 

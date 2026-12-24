@@ -34,7 +34,10 @@ type Querier interface {
 	CountActivePersonalAccessTokens(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountRecentPasswordResetTokens(ctx context.Context, arg CountRecentPasswordResetTokensParams) (int64, error)
 	DeletePasswordResetTokensExpiredBy(ctx context.Context, expiresAt time.Time) (int64, error)
-	DeleteRefreshTokensDeadBy(ctx context.Context, expiresAt time.Time) (int64, error)
+	// A revoked token stays until revoked_before, expired or not: a client that
+	// lost the answer to a refresh still holds it, and logout finds the live token
+	// through it.
+	DeleteRefreshTokensDeadBy(ctx context.Context, arg DeleteRefreshTokensDeadByParams) (int64, error)
 	DeleteUserMessagingLinkCodes(ctx context.Context, userID uuid.UUID) error
 	DeleteUserMessagingLinks(ctx context.Context, userID uuid.UUID) error
 	DeleteUserPortfolioShareLinks(ctx context.Context, userID uuid.UUID) error

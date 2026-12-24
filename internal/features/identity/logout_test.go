@@ -1,10 +1,13 @@
 package identity
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"norviq-api/internal/platform/users"
 	"norviq-api/internal/testutil"
 )
 
@@ -134,5 +137,38 @@ func TestLogoutRacingRefresh(t *testing.T) {
 		if _, err := h.Deps.DB.Exec(t.Context(), `DELETE FROM users WHERE id = $1`, a.UserID.Std()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// ageRevocations moves every revocation of a's back by d.
+func (h *harness) ageRevocations(a AuthResponse, d time.Duration) {
+	h.t.Helper()
+	if _, err := h.Deps.DB.Exec(context.Background(), `UPDATE refresh_tokens SET revoked_at = revoked_at - make_interval(secs => $2)
+		WHERE user_id = $1`, a.UserID.Std(), d.Seconds()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// A client that never received the answer to its last refresh signs out with
+// the token it still holds. The cleanup must keep that one for a day, even
+// past its own expiry, or the logout finds nothing to end.
+func TestLogoutAfterCleanup(t *testing.T) {
+	h := newHarness(t)
+	a := h.register("dropped", "dropped@example.com")
+	expect(t, h.refresh(a.RefreshToken), 200, "") // the answer is lost
+	h.ageRevocations(a, 23*time.Hour)
+	if _, err := h.Deps.DB.Exec(t.Context(), `UPDATE refresh_tokens SET expires_at = now() - interval '1 minute' WHERE token_hash = $1`, users.HashToken(a.RefreshToken)); err != nil {
+		t.Fatal(err)
+	}
+	if _, swept := CleanupOnce(t.Context(), h.Deps, time.Now()); swept != 0 {
+		t.Errorf("swept %d tokens within a day of their rotation", swept)
+	}
+	h.expectLogout("/v1/auth/logout", map[string]any{"refreshToken": a.RefreshToken}, nil)
+	if _, live := h.refreshTokenCounts(a); live != 0 {
+		t.Errorf("%d live refresh tokens after logout", live)
+	}
+	h.ageRevocations(a, 2*time.Hour)
+	if _, swept := CleanupOnce(t.Context(), h.Deps, time.Now()); swept != 1 {
+		t.Errorf("swept %d tokens, want only the one revoked over a day ago", swept)
 	}
 }

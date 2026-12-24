@@ -253,44 +253,19 @@ func TestPortfolioAcceptsJSON(t *testing.T) {
 				}
 			}
 
+			s, b = a.send(http.MethodPut, "/v1/crypto/portfolio/"+created.ID, tok, jsonType+"; charset=utf-8", body("eth", "Ether", "2", "10"))
+			updated := item(s, b)
+			if s != http.StatusOK || updated.ID != created.ID || updated.Symbol != "ETH" || updated.Quantity != 2 || updated.AverageBuyPrice != 10 {
+				t.Fatalf("update: %d %s", s, b)
+			}
+
 			// A second buy merges into the weighted average, as a form's does.
-			s, b = a.send(http.MethodPost, "/v1/crypto/portfolio", tok, jsonType+"; charset=utf-8", body("BTC", "Bitcoin", "0.12345678", "64270.5"))
+			s, b = a.send(http.MethodPost, "/v1/crypto/portfolio", tok, jsonType, body("ETH", "Ether", "2", "20"))
 			merged := item(s, b)
-			if s != http.StatusCreated || merged.ID != created.ID || merged.Quantity != 0.24691356 || merged.AverageBuyPrice != 64260.5 {
+			if s != http.StatusCreated || merged.ID != created.ID || merged.Quantity != 4 || merged.AverageBuyPrice != 15 {
 				t.Fatalf("merge: %d %s", s, b)
 			}
 		})
-	}
-}
-
-// Editing with JSON still answers 400, as before. Released iOS builds fill the
-// edit form with the stored number, 0.125, and a Portuguese device reads that
-// back as 125: accepting the body would save a thousand times the holding.
-func TestPortfolioEditStillRefusesJSON(t *testing.T) {
-	a := newCryptoApp(t)
-	tok := a.Token(a.proUser())
-	s, b := a.send(http.MethodPost, "/v1/crypto/portfolio", tok, "application/json",
-		`{"symbol":"BTC","name":"Bitcoin","quantity":0.125,"average_buy_price":100}`)
-	var created PortfolioItemResponse
-	if err := json.Unmarshal([]byte(b), &created); err != nil || s != http.StatusCreated {
-		t.Fatalf("create: %d %s", s, b)
-	}
-	path := "/v1/crypto/portfolio/" + created.ID
-	for _, price := range []string{"average_buy_price", "averageBuyPrice"} {
-		s, b = a.send(http.MethodPut, path, tok, "application/json",
-			`{"symbol":"BTC","name":"Bitcoin","quantity":125,"`+price+`":100}`)
-		if s != http.StatusBadRequest || !strings.Contains(b, "No such key 'average_buy_price' at path ''.") {
-			t.Errorf("json edit with %s: %d %s", price, s, b)
-		}
-	}
-	var items []PortfolioItemResponse
-	a.Do(http.MethodGet, "/v1/crypto/portfolio", tok, nil).JSON(t, &items)
-	if len(items) != 1 || items[0].Quantity != 0.125 {
-		t.Errorf("stored: %+v", items)
-	}
-	s, b = a.send(http.MethodPut, path, tok, "application/x-www-form-urlencoded", "symbol=BTC&name=Bitcoin&quantity=0.25&average_buy_price=100")
-	if s != http.StatusOK || !strings.Contains(b, `"quantity":0.25`) {
-		t.Errorf("form edit: %d %s", s, b)
 	}
 }
 

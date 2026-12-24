@@ -6,8 +6,7 @@
 //
 // Vapor answered 400 to every JSON body on POST/PUT /v1/crypto/portfolio: its
 // key rewrite and the DTO's CodingKey could not both match the average price.
-// v2 accepts JSON on POST only; see decodePortfolioEdit and
-// docs/vapor-bugs/portfolio.md.
+// v2 accepts JSON; see docs/vapor-bugs/portfolio.md.
 package crypto
 
 import (
@@ -443,7 +442,7 @@ func (h *handlers) updatePortfolioItem(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	p, err := decodePortfolioEdit(c)
+	p, err := decodePortfolioRequest(c)
 	if err != nil {
 		return err
 	}

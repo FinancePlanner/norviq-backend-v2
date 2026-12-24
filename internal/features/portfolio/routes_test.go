@@ -3,6 +3,7 @@ package portfolio_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"sort"
@@ -377,6 +378,47 @@ func TestSectorExposureAndDividends(t *testing.T) {
 	if math.Abs(d.Annual-82.5) > 1e-9 || len(d.Upcoming) != 4 || perShare["jpm"] != 5 || perShare["XLE"] != 4 ||
 		len(d.Monthly) != 4 || d.Monthly[3].Month != "2027-04" || d.Monthly[0].Amount != 20.625 {
 		t.Fatalf("%s", r.Body)
+	}
+}
+
+// A stored company profile names the sector, whatever its provider or the
+// user's notes say; the newest one that has an industry wins.
+func TestSectorExposureReadsCompanyIndustry(t *testing.T) {
+	h := newHarness(t)
+	user := h.CreateUser("industry@example.com")
+	list := h.list(user, "Main", true)
+	h.stock(user, list, "AAPL", 1, 300)
+	h.stock(user, list, "AMGN", 1, 200)
+	h.stock(user, list, "VT", 1, 100)
+	h.exec(`INSERT INTO research_notes (id, user_id, symbol, title, thesis, created_at) VALUES ($1, $2, 'AAPL', 'A retail giant', 'x', now())`, uuid.New(), user)
+	for _, p := range []struct{ provider, symbol, industry, updated string }{
+		{"finnhub", "AAPL", "Technology", "2026-12-01"},
+		{"ibkr", "AAPL", "", "2026-12-20"},
+		{"finnhub", "AMGN", "Biotechnology", "2026-12-01"},
+	} {
+		h.exec(`INSERT INTO profile_cache (id, provider, symbol, finnhub_industry, updated_at) VALUES ($1, $2, $3, $4, $5::date)`,
+			uuid.New(), p.provider, p.symbol, p.industry, p.updated)
+	}
+	r := h.Do(http.MethodGet, "/v1/portfolio/sector-exposure", h.Token(user), nil)
+	ok(t, r, 200)
+	var s struct {
+		Sectors []struct {
+			Sector   string `json:"sector"`
+			Holdings []struct {
+				Symbol string `json:"symbol"`
+			} `json:"holdings"`
+		} `json:"sectors"`
+	}
+	r.JSON(t, &s)
+	got := map[string]string{}
+	for _, sector := range s.Sectors {
+		for _, hd := range sector.Holdings {
+			got[hd.Symbol] = sector.Sector
+		}
+	}
+	want := map[string]string{"AAPL": "Technology", "AMGN": "Healthcare", "VT": "Unknown"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
 	}
 }
 

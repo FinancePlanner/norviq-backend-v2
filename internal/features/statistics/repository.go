@@ -3,7 +3,6 @@ package statistics
 import (
 	"context"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -244,6 +243,10 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 	if err != nil {
 		return ViewModel{}, err
 	}
+	profiles, err := r.loadProfiles(ctx, concat(stockSymbols, watchlistSymbols))
+	if err != nil {
+		return ViewModel{}, err
+	}
 
 	notesBySymbol := map[string][]note{}
 	for _, n := range notes {
@@ -266,8 +269,8 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 	}
 	m := ViewModel{
 		GeneratedAt:    generatedAt,
-		ImportedStocks: buildImportedStocks(snapshots, notesBySymbol, history, asOf),
-		Watchlist:      buildWatchlist(watchlistSymbols, notesBySymbol, targetsBySymbol, opts.Top),
+		ImportedStocks: buildImportedStocks(snapshots, profiles, notesBySymbol, history, asOf),
+		Watchlist:      buildWatchlist(watchlistSymbols, profiles, notesBySymbol, targetsBySymbol, opts.Top),
 		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
@@ -316,6 +319,10 @@ func (r *Repository) overviewLegacy(ctx context.Context, userID uuid.UUID, opts 
 	if err != nil {
 		return ViewModel{}, err
 	}
+	profiles, err := r.loadProfiles(ctx, concat(stockSymbols, watchlistSymbols))
+	if err != nil {
+		return ViewModel{}, err
+	}
 
 	notesBySymbol := map[string][]note{}
 	for _, n := range notes {
@@ -331,8 +338,8 @@ func (r *Repository) overviewLegacy(ctx context.Context, userID uuid.UUID, opts 
 	snapshots := buildStockSnapshots(stocks, quotes, history, asOf)
 	return ViewModel{
 		GeneratedAt:    generatedAt,
-		ImportedStocks: buildImportedStocks(snapshots, notesBySymbol, history, asOf),
-		Watchlist:      buildWatchlist(watchlistSymbols, notesBySymbol, targetsBySymbol, opts.Top),
+		ImportedStocks: buildImportedStocks(snapshots, profiles, notesBySymbol, history, asOf),
+		Watchlist:      buildWatchlist(watchlistSymbols, profiles, notesBySymbol, targetsBySymbol, opts.Top),
 		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
@@ -453,11 +460,7 @@ func sectorGains(snapshots []snapshotRow, profiles map[string]*string, notesBySy
 		totalMV += row.marketValue
 		totalCB += row.costBasis
 		totalPnl += row.unrealizedPnl
-		var industry *string
-		if p, ok := profiles[row.symbol]; ok {
-			industry = p
-		}
-		sector := resolveSector(row.symbol, industry, notesBySymbol[row.symbol])
+		sector := resolveSector(row.symbol, profiles[row.symbol], notesBySymbol[row.symbol])
 		a, ok := bySector[sector]
 		if !ok {
 			a = &acc{}
@@ -495,7 +498,7 @@ func sectorGains(snapshots []snapshotRow, profiles map[string]*string, notesBySy
 	}
 }
 
-func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, history map[string][]bar, asOf time.Time) ImportedStocksView {
+func buildImportedStocks(rows []snapshotRow, profiles map[string]*string, notesBySymbol map[string][]note, history map[string][]bar, asOf time.Time) ImportedStocksView {
 	var totalMV, totalCB, totalPnl float64
 	for _, r := range rows {
 		totalMV += r.marketValue
@@ -529,7 +532,7 @@ func buildImportedStocks(rows []snapshotRow, notesBySymbol map[string][]note, hi
 	bySector := map[string]float64{}
 	var order []string
 	for _, r := range rows {
-		s := inferSector(r.symbol, notesBySymbol[r.symbol])
+		s := resolveSector(r.symbol, profiles[r.symbol], notesBySymbol[r.symbol])
 		if _, ok := bySector[s]; !ok {
 			order = append(order, s)
 		}
@@ -614,7 +617,7 @@ func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time)
 	return out
 }
 
-func buildWatchlist(symbols []string, notesBySymbol map[string][]note, targetsBySymbol map[string][]target, top int) WatchlistStatisticsDTO {
+func buildWatchlist(symbols []string, profiles map[string]*string, notesBySymbol map[string][]note, targetsBySymbol map[string][]target, top int) WatchlistStatisticsDTO {
 	withNotes := 0
 	for _, s := range symbols {
 		if len(notesBySymbol[s]) > 0 {
@@ -624,7 +627,7 @@ func buildWatchlist(symbols []string, notesBySymbol map[string][]note, targetsBy
 	counts := map[string]float64{}
 	var order []string
 	for _, s := range symbols {
-		sector := inferSector(s, notesBySymbol[s])
+		sector := resolveSector(s, profiles[s], notesBySymbol[s])
 		if _, ok := counts[sector]; !ok {
 			order = append(order, sector)
 		}
@@ -901,99 +904,14 @@ func uniqueSymbols(values []string) []string {
 	return out
 }
 
-// resolveSector is resolveSector: the Finnhub industry when it maps to a
-// sector, else the notes heuristic.
+// resolveSector is portfolio.ResolveSector over the user's notes on symbol.
 func resolveSector(symbol string, industry *string, notes []note) string {
-	if industry != nil {
-		if s, ok := SectorFromFinnhubIndustry(*industry); ok {
-			return s
-		}
-	}
-	return inferSector(symbol, notes)
-}
-
-// SectorFromFinnhubIndustry is sectorFromFinnhubIndustry.
-func SectorFromFinnhubIndustry(raw string) (string, bool) {
-	industry := strings.ToLower(strings.TrimSpace(raw))
-	if industry == "" {
-		return "", false
-	}
-	has := func(subs ...string) bool {
-		for _, s := range subs {
-			if strings.Contains(industry, s) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("technology", "software", "semiconductor", "electronic", "computer"):
-		return "Technology", true
-	case has("energy", "oil", "gas", "coal"):
-		return "Energy", true
-	case has("financial", "bank", "insurance", "capital markets", "mortgage"):
-		return "Financials", true
-	case has("health", "pharmaceutical", "biotechnology", "medical"):
-		return "Healthcare", true
-	case has("communication", "telecom", "media", "entertainment"):
-		return "Communication Services", true
-	case has("consumer cyclical", "consumer defensive", "consumer staples", "retail", "apparel", "auto", "restaurant"):
-		return "Consumer", true
-	case has("industrial", "aerospace", "defense", "machinery", "transport", "manufacturing"):
-		return "Industrials", true
-	case has("utility"):
-		return "Utilities", true
-	case has("material", "chemical", "metal", "mining", "paper"):
-		return "Materials", true
-	case has("real estate", "reit"):
-		return "Real Estate", true
-	}
-	return "", false
-}
-
-// inferSector is inferSector: keyword search over the notes, then the
-// sector-ETF prefixes, else "Unknown". Deliberate fix: Vapor matched "ai"
-// inside any word, so notes mentioning "retail", "maintain" or "said" made a
-// stock Technology; "ai" now has to be a whole word.
-var aiWord = regexp.MustCompile(`\bai\b`)
-
-func inferSector(symbol string, notes []note) string {
-	parts := make([]string, 0, len(notes)*4)
+	var text strings.Builder
 	for _, n := range notes {
-		parts = append(parts, deref(n.Title), n.Thesis, deref(n.Risks), deref(n.Catalysts))
+		text.WriteString(portfolio.NoteText(n.Title, n.Thesis, n.Risks, n.Catalysts))
+		text.WriteByte(' ')
 	}
-	blob := strings.ToLower(strings.Join(parts, " "))
-	has := func(subs ...string) bool {
-		for _, s := range subs {
-			if strings.Contains(blob, s) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("bank", "insurance", "financial"):
-		return "Financials"
-	case has("semiconductor", "software", "cloud") || aiWord.MatchString(blob):
-		return "Technology"
-	case has("oil", "gas", "energy"):
-		return "Energy"
-	case has("health", "pharma", "biotech"):
-		return "Healthcare"
-	case has("retail", "consumer"):
-		return "Consumer"
-	case has("industrial", "manufacturing"):
-		return "Industrials"
-	case strings.HasPrefix(symbol, "XLE"):
-		return "Energy"
-	case strings.HasPrefix(symbol, "XLK"):
-		return "Technology"
-	case strings.HasPrefix(symbol, "XLF"):
-		return "Financials"
-	case strings.HasPrefix(symbol, "XLV"):
-		return "Healthcare"
-	}
-	return "Unknown"
+	return portfolio.ResolveSector(symbol, industry, text.String())
 }
 
 func deref(s *string) string {

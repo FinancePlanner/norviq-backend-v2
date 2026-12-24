@@ -371,6 +371,39 @@ func (q *Queries) DuplicateStockInList(ctx context.Context, arg DuplicateStockIn
 	return items, nil
 }
 
+const industriesForSymbols = `-- name: IndustriesForSymbols :many
+SELECT DISTINCT ON (symbol) symbol, finnhub_industry
+FROM profile_cache
+WHERE symbol = ANY($1::text[]) AND finnhub_industry <> ''
+ORDER BY symbol, updated_at DESC NULLS LAST
+`
+
+type IndustriesForSymbolsRow struct {
+	Symbol          string
+	FinnhubIndustry *string
+}
+
+// The newest stored company profile of each symbol that names an industry.
+func (q *Queries) IndustriesForSymbols(ctx context.Context, symbols []string) ([]IndustriesForSymbolsRow, error) {
+	rows, err := q.db.Query(ctx, industriesForSymbols, symbols)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IndustriesForSymbolsRow{}
+	for rows.Next() {
+		var i IndustriesForSymbolsRow
+		if err := rows.Scan(&i.Symbol, &i.FinnhubIndustry); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertShareLink = `-- name: InsertShareLink :one
 INSERT INTO portfolio_share_links (id, user_id, portfolio_list_id, slug, revoked_at, created_at)
 VALUES ($1, $2, $3, $4, NULL, $5)

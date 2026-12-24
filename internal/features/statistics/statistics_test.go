@@ -90,20 +90,6 @@ func TestInvalidQueries(t *testing.T) {
 	}
 }
 
-func TestSectorFromFinnhubIndustry(t *testing.T) {
-	for raw, want := range map[string]string{
-		"Semiconductors": "Technology", "Banking": "Financials", "Oil & Gas": "Energy",
-		"Pharmaceuticals": "Healthcare", "Media": "Communication Services", "Retail": "Consumer",
-		"Aerospace & Defense": "Industrials", "Utilities": "", "Utility": "Utilities", "Metals & Mining": "Materials",
-		"Real Estate": "Real Estate", "Tobacco": "", "  ": "",
-	} {
-		got, _ := statistics.SectorFromFinnhubIndustry(raw)
-		if got != want {
-			t.Errorf("%q -> %q, want %q", raw, got, want)
-		}
-	}
-}
-
 // --- HTTP + repository against a real database ---
 
 type env struct {
@@ -224,8 +210,8 @@ func TestOverview(t *testing.T) {
 	}
 	// Notes say "bank" for JPM; AAPL/XOM have no notes (profiles are only
 	// used by sector-gains).
-	wantSectors := map[string]float64{"Unknown": 1695, "Financials": 400}
-	if len(is.SectorAllocations) != 2 || is.SectorAllocations[0].Sector != "Unknown" {
+	wantSectors := map[string]float64{"Technology": 1200, "Energy": 495, "Financials": 400}
+	if len(is.SectorAllocations) != 3 || is.SectorAllocations[0].Sector != "Technology" {
 		t.Fatalf("sectors = %+v", is.SectorAllocations)
 	}
 	for _, s := range is.SectorAllocations {
@@ -269,7 +255,7 @@ func TestTrimmedEndpoints(t *testing.T) {
 
 	var sector statistics.StatisticsDTO
 	e.get(t, "/v1/statistics/stocks/sector-allocation", &sector)
-	if len(sector.ImportedStocks.StockSummaries) != 0 || len(sector.ImportedStocks.SectorAllocations) != 2 {
+	if len(sector.ImportedStocks.StockSummaries) != 0 || len(sector.ImportedStocks.SectorAllocations) != 3 {
 		t.Errorf("sector = %+v", sector.ImportedStocks)
 	}
 

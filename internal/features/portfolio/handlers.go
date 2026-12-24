@@ -3,11 +3,8 @@ package portfolio
 import (
 	"errors"
 	"math"
-	"slices"
 	"sort"
-	"strings"
 	"time"
-	"unicode"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
@@ -268,17 +265,9 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 		hd := &v.Holdings[i]
 		symbols = append(symbols, hd.Symbol)
 	}
-	notesBySymbol := map[string][]portfoliodb.ResearchNote{}
-	if len(symbols) > 0 {
-		notes, err := portfoliodb.New(h.d.DB).ResearchNotesForSymbols(ctx, portfoliodb.ResearchNotesForSymbolsParams{UserID: filter.DataOwnerUserID, Symbols: symbols})
-		if err != nil {
-			return err
-		}
-		for iN := range notes {
-			n := &notes[iN]
-			k := NormalizeSymbol(n.Symbol)
-			notesBySymbol[k] = append(notesBySymbol[k], *n)
-		}
+	sectorBySymbol, err := holdingSectors(ctx, portfoliodb.New(h.d.DB), portfoliodb.ResearchNotesForSymbolsParams{UserID: filter.DataOwnerUserID, Symbols: symbols})
+	if err != nil {
+		return err
 	}
 
 	// Swift kept these in dictionaries, so sectors of equal value came out
@@ -292,7 +281,7 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 			continue // no rate: left out, as the totals leave it out
 		}
 		value := *hd.MarketValueInBase
-		sector := inferSector(hd.Symbol, notesBySymbol[hd.Symbol])
+		sector := sectorBySymbol[hd.Symbol]
 		if _, ok := sectorValues[sector]; !ok {
 			sectorOrder = append(sectorOrder, sector)
 		}
@@ -337,62 +326,6 @@ func (h *handlers) sectorExposure(c *echo.Context) error {
 		FxMissing:     v.FxMissing,
 		Unpriced:      v.Unpriced,
 	})
-}
-
-// inferSector is PortfolioController.inferSector: keywords in the user's
-// research notes, then a few sector-ETF prefixes.
-func inferSector(symbol string, notes []portfoliodb.ResearchNote) string {
-	var parts []string
-	for iN := range notes {
-		n := &notes[iN]
-		for _, p := range []*string{n.Title, &n.Thesis, n.Risks, n.Catalysts} {
-			if p != nil {
-				parts = append(parts, *p)
-			}
-		}
-	}
-	blob := strings.ToLower(strings.Join(parts, " "))
-	words := strings.FieldsFunc(blob, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	// Vapor matched every keyword as a substring, so "ai" made any note
-	// containing "retail", "said" or "maintain" Technology. Short keywords
-	// now match whole words only.
-	has := func(keywords ...string) bool {
-		for _, k := range keywords {
-			if len(k) > 2 {
-				if strings.Contains(blob, k) {
-					return true
-				}
-				continue
-			}
-			if slices.Contains(words, k) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("bank", "insurance", "financial"):
-		return "Financials"
-	case has("semiconductor", "software", "cloud", "ai"):
-		return "Technology"
-	case has("oil", "gas", "energy"):
-		return "Energy"
-	case has("health", "pharma", "biotech"):
-		return "Healthcare"
-	case has("retail", "consumer"):
-		return "Consumer"
-	case has("industrial", "manufacturing"):
-		return "Industrials"
-	case strings.HasPrefix(symbol, "XLE"):
-		return "Energy"
-	case strings.HasPrefix(symbol, "XLK"):
-		return "Technology"
-	case strings.HasPrefix(symbol, "XLF"):
-		return "Financials"
-	case strings.HasPrefix(symbol, "XLV"):
-		return "Healthcare"
-	}
-	return "Unknown"
 }
 
 // MARK: - summary

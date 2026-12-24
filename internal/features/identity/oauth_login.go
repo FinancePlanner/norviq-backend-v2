@@ -30,6 +30,9 @@ var providerDisplayName = map[string]string{"apple": "Apple", "google": "Google"
 
 type oauthStartRequest struct {
 	RedirectURI *string `json:"redirectURI"`
+	// AppClient names the app build the callback bridge returns this flow to, a
+	// key of OAUTH_APP_CLIENTS. Without it the bridge does what it always did.
+	AppClient *string `json:"appClient"`
 }
 
 type oauthStartResponse struct {
@@ -133,6 +136,11 @@ func (s *service) startFlow(c *echo.Context, purpose string, userID *uuid.UUID) 
 	if err := s.validateRedirectURI(redirect); err != nil {
 		return err
 	}
+	if p.AppClient != nil {
+		if _, ok := s.cfg.AppClients[*p.AppClient]; !ok {
+			return httpx.BadRequest("Unknown OAuth app client")
+		}
+	}
 	client, err := s.providerClient(provider, redirect)
 	if err != nil {
 		return err
@@ -147,6 +155,7 @@ func (s *service) startFlow(c *echo.Context, purpose string, userID *uuid.UUID) 
 	if err := identitydb.New(s.d.DB).InsertOAuthFlow(c.Request().Context(), identitydb.InsertOAuthFlowParams{
 		ID: id, Provider: provider, State: state, Nonce: nonce, CodeVerifier: verifier, RedirectUri: redirect,
 		ExpiresAt: now.Add(expiresIn * time.Second), CreatedAt: now, Purpose: purpose, UserID: userID,
+		AppClient: p.AppClient,
 	}); err != nil {
 		return err
 	}

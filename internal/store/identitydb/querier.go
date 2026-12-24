@@ -28,6 +28,9 @@ type Querier interface {
 	ConsumeActiveMFAChallenges(ctx context.Context, arg ConsumeActiveMFAChallengesParams) error
 	ConsumeMFAChallenge(ctx context.Context, arg ConsumeMFAChallengeParams) (int64, error)
 	ConsumePasswordResetToken(ctx context.Context, arg ConsumePasswordResetTokenParams) (int64, error)
+	// Claims a live token for rotation. The check and the revocation are one
+	// statement, so concurrent refreshes with one token get one row between them.
+	ConsumeRefreshToken(ctx context.Context, arg ConsumeRefreshTokenParams) (RefreshToken, error)
 	CountActivePersonalAccessTokens(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountRecentPasswordResetTokens(ctx context.Context, arg CountRecentPasswordResetTokensParams) (int64, error)
 	DeletePasswordResetTokensExpiredBy(ctx context.Context, expiresAt time.Time) (int64, error)
@@ -76,11 +79,9 @@ type Querier interface {
 	ResendMFAChallenge(ctx context.Context, arg ResendMFAChallengeParams) (MfaChallenge, error)
 	RevokeOAuthTokenFamily(ctx context.Context, arg RevokeOAuthTokenFamilyParams) error
 	RevokePersonalAccessToken(ctx context.Context, arg RevokePersonalAccessTokenParams) error
-	RevokeRefreshToken(ctx context.Context, arg RevokeRefreshTokenParams) error
 	SetOAuthTokenRevoked(ctx context.Context, arg SetOAuthTokenRevokedParams) error
 	SetWebAuthnSignCount(ctx context.Context, arg SetWebAuthnSignCountParams) error
 	ValidOAuthFlow(ctx context.Context, arg ValidOAuthFlowParams) (OauthFlow, error)
-	ValidRefreshToken(ctx context.Context, arg ValidRefreshTokenParams) (RefreshToken, error)
 	WebAuthnCredentialByCredentialID(ctx context.Context, credentialID string) (WebauthnCredential, error)
 	WebAuthnLoginChallengeByBytes(ctx context.Context, challenge []byte) (WebauthnLoginChallenge, error)
 	WebAuthnRegisterChallengeByBytes(ctx context.Context, arg WebAuthnRegisterChallengeByBytesParams) (WebauthnRegisterChallenge, error)

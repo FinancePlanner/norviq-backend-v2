@@ -122,6 +122,33 @@ func (q *Queries) ConsumePasswordResetToken(ctx context.Context, arg ConsumePass
 	return result.RowsAffected(), nil
 }
 
+const consumeRefreshToken = `-- name: ConsumeRefreshToken :one
+UPDATE refresh_tokens SET revoked_at = $1::timestamptz
+WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > $1::timestamptz
+RETURNING id, user_id, token_hash, expires_at, revoked_at, created_at
+`
+
+type ConsumeRefreshTokenParams struct {
+	Now       time.Time
+	TokenHash string
+}
+
+// Claims a live token for rotation. The check and the revocation are one
+// statement, so concurrent refreshes with one token get one row between them.
+func (q *Queries) ConsumeRefreshToken(ctx context.Context, arg ConsumeRefreshTokenParams) (RefreshToken, error) {
+	row := q.db.QueryRow(ctx, consumeRefreshToken, arg.Now, arg.TokenHash)
+	var i RefreshToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const countRecentPasswordResetTokens = `-- name: CountRecentPasswordResetTokens :one
 SELECT count(*) FROM password_reset_tokens WHERE user_id = $1 AND created_at >= $2
 `
@@ -558,20 +585,6 @@ func (q *Queries) ResendMFAChallenge(ctx context.Context, arg ResendMFAChallenge
 	return i, err
 }
 
-const revokeRefreshToken = `-- name: RevokeRefreshToken :exec
-UPDATE refresh_tokens SET revoked_at = $2 WHERE id = $1
-`
-
-type RevokeRefreshTokenParams struct {
-	ID        uuid.UUID
-	RevokedAt *time.Time
-}
-
-func (q *Queries) RevokeRefreshToken(ctx context.Context, arg RevokeRefreshTokenParams) error {
-	_, err := q.db.Exec(ctx, revokeRefreshToken, arg.ID, arg.RevokedAt)
-	return err
-}
-
 const validOAuthFlow = `-- name: ValidOAuthFlow :one
 SELECT id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id FROM oauth_flows
 WHERE id = $1 AND provider = $2 AND used_at IS NULL AND expires_at > $3
@@ -599,31 +612,6 @@ func (q *Queries) ValidOAuthFlow(ctx context.Context, arg ValidOAuthFlowParams) 
 		&i.CreatedAt,
 		&i.Purpose,
 		&i.UserID,
-	)
-	return i, err
-}
-
-const validRefreshToken = `-- name: ValidRefreshToken :one
-SELECT id, user_id, token_hash, expires_at, revoked_at, created_at FROM refresh_tokens
-WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2
-LIMIT 1
-`
-
-type ValidRefreshTokenParams struct {
-	TokenHash string
-	ExpiresAt time.Time
-}
-
-func (q *Queries) ValidRefreshToken(ctx context.Context, arg ValidRefreshTokenParams) (RefreshToken, error) {
-	row := q.db.QueryRow(ctx, validRefreshToken, arg.TokenHash, arg.ExpiresAt)
-	var i RefreshToken
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.TokenHash,
-		&i.ExpiresAt,
-		&i.RevokedAt,
-		&i.CreatedAt,
 	)
 	return i, err
 }

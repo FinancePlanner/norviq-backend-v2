@@ -438,13 +438,19 @@ func randomURLSafeString(length int) string {
 }
 
 func (s *service) makeAuthResponse(ctx context.Context, u *users.User) (*AuthResponse, error) {
+	return s.issueSession(ctx, identitydb.New(s.d.DB), u)
+}
+
+// issueSession mints an access token and stores a new refresh token through q,
+// which may be a transaction's.
+func (s *service) issueSession(ctx context.Context, q *identitydb.Queries, u *users.User) (*AuthResponse, error) {
 	now := s.now()
 	token, err := s.signer.Mint(u.ID, now.Add(time.Duration(s.cfg.JWTExpiresIn)*time.Second), now)
 	if err != nil {
 		return nil, err
 	}
 	refresh := randomURLSafe(32)
-	if err := identitydb.New(s.d.DB).InsertRefreshToken(ctx, identitydb.InsertRefreshTokenParams{
+	if err := q.InsertRefreshToken(ctx, identitydb.InsertRefreshTokenParams{
 		ID: uuid.New(), UserID: u.ID, TokenHash: users.HashToken(refresh),
 		ExpiresAt: now.Add(time.Duration(s.cfg.RefreshExpiresIn) * time.Second), CreatedAt: now,
 	}); err != nil {
@@ -469,31 +475,45 @@ func (s *service) refresh(c *echo.Context) error {
 	if err := requireStrings("refreshToken", p.RefreshToken); err != nil {
 		return err
 	}
-	ctx := c.Request().Context()
-	now := s.now()
-	q := identitydb.New(s.d.DB)
-	stored, err := q.ValidRefreshToken(ctx, identitydb.ValidRefreshTokenParams{TokenHash: users.HashToken(*p.RefreshToken), ExpiresAt: now})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return unauthorized("Invalid refresh token")
-	}
-	if err != nil {
-		return err
-	}
-	u, err := s.requireUser(ctx, stored.UserID, "User not found")
-	if err != nil {
-		return err
-	}
-	if u.SessionsValidAfter != nil && stored.CreatedAt.Before(*u.SessionsValidAfter) {
-		return unauthorized("Invalid refresh token")
-	}
-	if err := q.RevokeRefreshToken(ctx, identitydb.RevokeRefreshTokenParams{ID: stored.ID, RevokedAt: &now}); err != nil {
-		return err
-	}
-	resp, err := s.makeAuthResponse(ctx, u)
+	resp, err := s.rotateRefreshToken(c.Request().Context(), users.HashToken(*p.RefreshToken))
 	if err != nil {
 		return err
 	}
 	return httpx.OK(c, resp)
+}
+
+// rotateRefreshToken spends a refresh token and issues its replacement in one
+// transaction. Concurrent calls with one token queue on its row and only the
+// first finds it live. A failure rolls the spending back, so the client can
+// retry with the token it still holds.
+func (s *service) rotateRefreshToken(ctx context.Context, tokenHash string) (*AuthResponse, error) {
+	var resp *AuthResponse
+	err := pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
+		q := identitydb.New(tx)
+		spent, err := q.ConsumeRefreshToken(ctx, identitydb.ConsumeRefreshTokenParams{TokenHash: tokenHash, Now: s.now()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return unauthorized("Invalid refresh token")
+		}
+		if err != nil {
+			return err
+		}
+		u, err := s.users.ByID(ctx, tx, spent.UserID)
+		if err != nil {
+			return err
+		}
+		if u == nil {
+			return unauthorized("User not found")
+		}
+		if u.SessionsValidAfter != nil && spent.CreatedAt.Before(*u.SessionsValidAfter) {
+			return unauthorized("Invalid refresh token")
+		}
+		resp, err = s.issueSession(ctx, q, u)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // --- password reset ---------------------------------------------------------

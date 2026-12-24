@@ -5,13 +5,12 @@
 INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at)
 VALUES ($1, $2, $3, $4, NULL, $5);
 
--- name: ValidRefreshToken :one
-SELECT * FROM refresh_tokens
-WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2
-LIMIT 1;
-
--- name: RevokeRefreshToken :exec
-UPDATE refresh_tokens SET revoked_at = $2 WHERE id = $1;
+-- name: ConsumeRefreshToken :one
+-- Claims a live token for rotation. The check and the revocation are one
+-- statement, so concurrent refreshes with one token get one row between them.
+UPDATE refresh_tokens SET revoked_at = sqlc.arg(now)::timestamptz
+WHERE token_hash = sqlc.arg(token_hash) AND revoked_at IS NULL AND expires_at > sqlc.arg(now)::timestamptz
+RETURNING *;
 
 -- name: InsertPasswordResetToken :exec
 INSERT INTO password_reset_tokens (id, user_id, code_hash, expires_at, used_at, created_at, failed_attempts, locked_until)

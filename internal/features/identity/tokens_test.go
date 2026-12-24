@@ -6,8 +6,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"norviq-api/internal/auth"
+	"norviq-api/internal/platform/users"
+	"norviq-api/internal/testutil"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Ports OAuthServerTests and the token-management parts of MCPTokenAuthTests.
@@ -290,4 +295,140 @@ func TestWellKnownMetadata(t *testing.T) {
 	if m.Issuer != "https://api.norviqa.io" {
 		t.Fatal(m.Issuer)
 	}
+}
+
+// holdRow locks a refresh token's row from a connection of its own, so requests
+// that write the row queue behind it. waitForBlocked returns once n of them
+// are waiting; release lets them all go.
+func (h *harness) holdRow(refreshToken string) (waitForBlocked func(n int), release func()) {
+	h.t.Helper()
+	ctx := context.Background()
+	// Two connections outside the pool: queued requests may hold all of its
+	// connections, and pg_stat_activity is frozen inside a transaction.
+	connect := func() *pgx.Conn {
+		conn, err := pgx.ConnectConfig(ctx, h.Deps.DB.Config().ConnConfig)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.t.Cleanup(func() { _ = conn.Close(ctx) })
+		return conn
+	}
+	watcher := connect()
+	tx, err := connect().Begin(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`, users.HashToken(refreshToken)); err != nil {
+		h.t.Fatal(err)
+	}
+	waitForBlocked = func(n int) {
+		h.t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for blocked := 0; blocked < n; time.Sleep(5 * time.Millisecond) {
+			if err := watcher.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+				WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&blocked); err != nil {
+				h.t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				h.t.Fatalf("%d requests blocked on the row, want %d", blocked, n)
+			}
+		}
+	}
+	return waitForBlocked, func() {
+		h.t.Helper()
+		if err := tx.Rollback(ctx); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// Concurrent refreshes with one token: exactly one succeeds, and the losers
+// leave nothing behind. The held row makes the overlap certain: every request
+// the pool can carry has looked the token up before any of them may revoke it.
+func TestRefreshConcurrent(t *testing.T) {
+	h := newHarness(t)
+	a := h.register("racer", "racer@example.com")
+	const n = 10
+	waitForBlocked, release := h.holdRow(a.RefreshToken)
+	responses := make([]*testutil.Response, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			responses[i] = h.Do("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": a.RefreshToken})
+		})
+	}
+	waitForBlocked(min(n, int(h.Deps.DB.Config().MaxConns)))
+	release()
+	wg.Wait()
+	ok := 0
+	var next AuthResponse
+	for _, r := range responses {
+		if r.Status == 200 {
+			ok++
+			r.JSON(t, &next)
+			continue
+		}
+		if r.Status != 401 || reason(t, r) != "Invalid refresh token" {
+			t.Errorf("loser: %d %s", r.Status, r.Body)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d of %d concurrent refreshes succeeded, want 1", ok, n)
+	}
+	total, live := h.refreshTokenCounts(a)
+	if total != 2 || live != 1 {
+		t.Fatalf("refresh_tokens rows=%d live=%d, want 2 rows with 1 live", total, live)
+	}
+	expect(t, h.Do("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": next.RefreshToken}), 200, "")
+}
+
+// refreshTokenCounts counts a's refresh tokens, and those not revoked.
+func (h *harness) refreshTokenCounts(a AuthResponse) (total, live int) {
+	h.t.Helper()
+	if err := h.Deps.DB.QueryRow(context.Background(),
+		`SELECT count(*), count(*) FILTER (WHERE revoked_at IS NULL) FROM refresh_tokens WHERE user_id = $1`, a.UserID.Std()).Scan(&total, &live); err != nil {
+		h.t.Fatal(err)
+	}
+	return total, live
+}
+
+func TestRefreshRejectsExpiredAndPreCutoffTokens(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	refresh := func(a AuthResponse) *testutil.Response {
+		return h.Do("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": a.RefreshToken})
+	}
+	expired := h.register("expired", "expired@example.com")
+	if _, err := h.Deps.DB.Exec(ctx, `UPDATE refresh_tokens SET expires_at = now() - interval '1 minute' WHERE user_id = $1`, expired.UserID.Std()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, refresh(expired), 401, "Invalid refresh token")
+
+	cutoff := h.register("cutoff", "cutoff@example.com")
+	if _, err := h.Deps.DB.Exec(ctx, `UPDATE users SET sessions_valid_after = now() + interval '1 minute' WHERE id = $1`, cutoff.UserID.Std()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, refresh(cutoff), 401, "Invalid refresh token")
+	if total, _ := h.refreshTokenCounts(cutoff); total != 1 {
+		t.Fatalf("a rejected refresh minted a token: %d rows", total)
+	}
+}
+
+// A refresh that fails after claiming the token must not spend it, or one
+// database error signs the client out.
+func TestRefreshFailureLeavesTheTokenUsable(t *testing.T) {
+	h := newHarness(t)
+	a := h.register("unlucky", "unlucky@example.com")
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := h.Deps.DB.Exec(context.Background(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`)
+	exec(`CREATE TRIGGER refuse BEFORE INSERT ON refresh_tokens FOR EACH ROW EXECUTE FUNCTION refuse()`)
+	body := map[string]any{"refreshToken": a.RefreshToken}
+	expect(t, h.Do("POST", "/v1/auth/refresh", "", body), 500, "")
+	exec(`DROP TRIGGER refuse ON refresh_tokens`)
+	expect(t, h.Do("POST", "/v1/auth/refresh", "", body), 200, "")
 }

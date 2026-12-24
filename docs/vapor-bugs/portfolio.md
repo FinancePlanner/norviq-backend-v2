@@ -54,7 +54,8 @@ Fixes are v2-only; Vapor is archived.
 | scenarios | Snapshot cash counted every account of the user → only accounts linked to the snapshot's portfolio (`accounts.portfolio_id`) | dbcd7ed |
 | portfoliomgmt | Revoking an accepted invitation: 204, invitation revoked, membership still active → 409 "This invitation was accepted; remove the member instead.", nothing changes | 97ef97e |
 | portfoliomgmt | POST /v1/portfolios could leave two defaults (archived legacy default, racing creates) → same rule for when the new one is default, but it demotes every other default in the same transaction under a per-user lock | 9d7b8a0 |
-| crypto | POST /v1/crypto/portfolio with a JSON body, which iOS and web send: 400 "No such key 'average_buy_price'" → saved; `average_buy_price` and `averageBuyPrice` both work, form bodies unchanged. PUT still answers that 400 on purpose: released iOS builds can turn a prefilled 0.125 into 125 | 165dee2 |
+| crypto | POST /v1/crypto/portfolio with a JSON body, which iOS and web send: 400 "No such key 'average_buy_price'" → saved; `average_buy_price` and `averageBuyPrice` both work, form bodies unchanged | 165dee2 |
+| crypto | PUT /v1/crypto/portfolio/:id with a JSON body: the same 400 → saved, as on POST | a159ae6 |
 
 ## KEEP
 

@@ -376,7 +376,7 @@ func TestCommitReplaysAcrossATokenRefresh(t *testing.T) {
 	e := newImportEnv(t, nil, entitlements.Config{BypassBilling: true}, testutil.WithRedis(rdb))
 	user := e.app.CreateUser("xlsx_retry@example.com")
 	e.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
-		Scope: "expenses:write", FirstPartyOnly: true,
+		Scopes: []string{"expenses:write"}, FirstPartyOnly: true,
 		New: func() (string, any) {
 			a := e.upload(e.app.Token(user))
 			return "/v1/expenses/import/spreadsheet/" + a.SessionID + "/commit", decision(a, nil)

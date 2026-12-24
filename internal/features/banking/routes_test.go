@@ -150,7 +150,7 @@ func TestImportReplaysAcrossATokenRefresh(t *testing.T) {
 	user := tb.app.CreateUser("bank-retry@example.com")
 	_, account := tb.makeConnection(t, user, KindEnableBanking, "session-1", "uid-1")
 	tb.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
-		Scope: "integrations:write",
+		Scopes: []string{"integrations:write"},
 		New: func() (string, any) {
 			tx := tb.addTx(t, account, user, uuid.NewString(), -23.5, "2026-10-18", false)
 			return "/v1/banks/transactions/" + tx.String() + "/import", map[string]any{"pillar": "fun"}

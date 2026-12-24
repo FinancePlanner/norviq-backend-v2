@@ -162,8 +162,11 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	read := slices.Concat(group, []echo.MiddlewareFunc{auth.RequireScope(auth.ScopeIntegrationsRead, auth.ScopeBankRead)})
 	write := slices.Concat(group, []echo.MiddlewareFunc{
 		auth.RequireScope(auth.ScopeIntegrationsWrite),
-		// Last, so a replay is keyed on the user and nobody gets one the
-		// handler would have refused. Reads never replay.
+		// Last, so a replay is keyed on the user and this mount never answers
+		// a credential the checks above refuse. The global mount runs before
+		// them, and two overlapping requests can both run: the key is stored
+		// after the handler, not claimed before it. See docs/MIGRATION.md.
+		// Reads never replay.
 		d.Limiter.Idempotency("idempotency:banks"),
 	})
 

@@ -72,8 +72,10 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		d.Limiter.Limit(10, time.Minute, "ratelimit:expense-import"),
 		d.Auth.Scoped(), auth.Guard(),
 		auth.RequireScope(auth.ScopeExpensesWrite), auth.FirstPartyOnly(),
-		// Last, so a replay is keyed on the user and nobody gets one the
-		// handler would have refused.
+		// Last, so a replay is keyed on the user and this mount never answers
+		// a credential the checks above refuse. The global mount runs before
+		// them, and two overlapping requests can both run: the key is stored
+		// after the handler, not claimed before it. See docs/MIGRATION.md.
 		d.Limiter.Idempotency("idempotency:expense-import"),
 	}
 	const base = "/expenses/import/spreadsheet"

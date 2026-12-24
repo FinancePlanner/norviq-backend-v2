@@ -186,6 +186,19 @@ func (h *harness) startConnect(t *testing.T, tok string) string {
 	return u.RequestURI()
 }
 
+// A second run answers with a flow of its own.
+func TestStartConnectReplaysAcrossATokenRefresh(t *testing.T) {
+	rdb := testutil.NewMemRedis()
+	h := newHarness(t, map[string]string{"OAUTH_ALLOWED_REDIRECT_URIS": "norviq://brokers"}, testutil.WithRedis(rdb))
+	user, _ := h.user(t)
+	h.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
+		Scopes: []string{"integrations:write"}, ReplaysBeforeScope: true,
+		New: func() (string, any) {
+			return "/v1/brokers/ibkr/connect/start", map[string]string{"redirectURI": "norviq://brokers"}
+		},
+	})
+}
+
 func TestStartConnectValidation(t *testing.T) {
 	h := newHarness(t, nil)
 	_, tok := h.user(t)

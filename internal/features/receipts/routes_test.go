@@ -324,7 +324,7 @@ func TestReceiptCommitReplaysAcrossATokenRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
-		Scope: "expenses:write",
+		Scopes: []string{"expenses:write"},
 		New: func() (string, any) {
 			return "/v1/expenses/import/receipts/commit", map[string]any{"items": []any{commitItem("Pão "+uuid.NewString(), 2.1, "2026-09-01", nil)}}
 		},

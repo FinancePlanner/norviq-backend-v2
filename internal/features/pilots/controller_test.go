@@ -18,9 +18,9 @@ type envelope struct {
 	Reason string `json:"reason"`
 }
 
-func newApp(t *testing.T) *testutil.App {
+func newApp(t *testing.T, deps ...func(*server.Deps)) *testutil.App {
 	t.Helper()
-	return testutil.NewApp(t, []server.Feature{Feature{Mirror: func(*server.Deps) *Mirror { return flatMirror() }}})
+	return testutil.NewApp(t, []server.Feature{Feature{Mirror: func(*server.Deps) *Mirror { return flatMirror() }}}, deps...)
 }
 
 func pat(t *testing.T, app *testutil.App, user uuid.UUID, scopes ...string) string {
@@ -176,6 +176,22 @@ func TestCreateValidation(t *testing.T) {
 	if r := app.Do(http.MethodPost, "/v1/pilot-follows", tok, map[string]any{"pilot_slug": "nancy-pelosi", "target_kind": "watchlist"}); r.Status != http.StatusCreated {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
+}
+
+// A second run answers with a follow of its own.
+func TestCreateFollowReplaysAcrossATokenRefresh(t *testing.T) {
+	t.Setenv("PILOTS_ENABLED", "1")
+	rdb := testutil.NewMemRedis()
+	app := newApp(t, testutil.WithRedis(rdb))
+	addVersion(t, app.Deps.DB, pelosiID(t, app), 1, map[string]float64{"NVDA": 1})
+	user := app.CreateUser("pilot-retry@example.com")
+	mustExec(t, app.Deps.DB, `INSERT INTO entitlements (id, user_id, level, created_at) VALUES ($1, $2, 'pro', now())`, uuid.New(), user)
+	app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
+		Scopes: []string{"portfolio:write", "watchlist:write"}, ReplaysBeforeScope: true,
+		New: func() (string, any) {
+			return "/v1/pilot-follows", map[string]any{"pilotSlug": "nancy-pelosi", "targetKind": "watchlist"}
+		},
+	})
 }
 
 func TestOwnership(t *testing.T) {

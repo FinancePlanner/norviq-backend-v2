@@ -123,8 +123,12 @@ Vapor bugs were ported faithfully unless they are listed here or in
   `/v1/banks`) now runs after the authenticator and keys a first-party session
   on its user id; personal access and OAuth tokens keep a key each. Vapor ran
   the last three before the authenticator; here they run after the scope
-  checks too, so a replay never answers for a credential the handler would
-  have refused.
+  checks too, so those three mounts never replay to a credential the route
+  would have refused. Brokers and pilots still check the scope after the
+  replay, as in Vapor: a scoped token can get its own stored response, and
+  only its own. No mount claims the key before the handler: a response is
+  stored once the handler has answered, so two overlapping requests with one
+  key can both run.
 - **The global idempotency mount is unchanged, on purpose**: it still runs
   before any authenticator and keys on the `Authorization` header, as in
   Vapor. Two limits follow. A route with no group mount (`/v1/expenses`,

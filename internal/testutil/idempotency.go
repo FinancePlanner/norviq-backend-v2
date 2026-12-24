@@ -85,10 +85,13 @@ type IdempotentWrite struct {
 	// to answer differently the second time, or a replay cannot be told apart
 	// from a second run.
 	New func() (path string, body any)
-	// Scope is what a personal access token needs for the write.
-	Scope string
+	// Scopes are what a personal access token needs for the write.
+	Scopes []string
 	// FirstPartyOnly routes refuse a personal access token whatever its scope.
 	FirstPartyOnly bool
+	// ReplaysBeforeScope routes check the scope after their idempotency mount,
+	// so a token that lost the scope still gets the response it stored itself.
+	ReplaysBeforeScope bool
 }
 
 // CheckIdempotentWrite sends w as user and checks who may get its replay: the
@@ -144,7 +147,7 @@ func (a *App) CheckIdempotentWrite(rdb *MemRedis, user uuid.UUID, w IdempotentWr
 	// The scope is checked before the replay: a token that loses the scope loses
 	// the response it stored itself.
 	path, body = w.New()
-	pat := a.personalToken(user, w.Scope)
+	pat := a.personalToken(user, w.Scopes...)
 	stored := send(pat)
 	if w.FirstPartyOnly {
 		if stored.Status != http.StatusForbidden {
@@ -161,8 +164,12 @@ func (a *App) CheckIdempotentWrite(rdb *MemRedis, user uuid.UUID, w IdempotentWr
 	}
 	// The global mount runs before any authenticator and would answer first.
 	rdb.forget(pat)
-	if r := send(pat); r.Status != http.StatusForbidden {
-		a.T.Errorf("token that lost the scope = %d %s, want 403", r.Status, r.Body)
+	want := http.StatusForbidden
+	if w.ReplaysBeforeScope {
+		want = stored.Status
+	}
+	if r := send(pat); r.Status != want {
+		a.T.Errorf("token that lost the scope = %d %s, want %d", r.Status, r.Body, want)
 	}
 }
 

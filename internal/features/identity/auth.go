@@ -484,13 +484,19 @@ func (s *service) refresh(c *echo.Context) error {
 }
 
 // rotateRefreshToken spends a refresh token and issues its replacement in one
-// transaction. Concurrent calls with one token queue on its row and only the
-// first finds it live. A failure rolls the spending back, so the client can
+// transaction. Concurrent calls queue on the user's row and only the first
+// finds the token live. A failure rolls the spending back, so the client can
 // retry with the token it still holds.
 func (s *service) rotateRefreshToken(ctx context.Context, tokenHash string) (*AuthResponse, error) {
 	var resp *AuthResponse
 	err := pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
 		q := identitydb.New(tx)
+		// The user's row first; see the query.
+		if _, err := q.LockRefreshTokenUser(ctx, tokenHash); errors.Is(err, pgx.ErrNoRows) {
+			return unauthorized("Invalid refresh token")
+		} else if err != nil {
+			return err
+		}
 		spent, err := q.ConsumeRefreshToken(ctx, identitydb.ConsumeRefreshTokenParams{TokenHash: tokenHash, Now: s.now()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unauthorized("Invalid refresh token")
@@ -540,7 +546,9 @@ func (s *service) logout(c *echo.Context) error {
 	var revoked int64
 	if err := pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
 		q := identitydb.New(tx)
-		if err := q.LockRefreshTokenFamily(ctx, hash); err != nil {
+		if _, err := q.LockRefreshTokenUser(ctx, hash); errors.Is(err, pgx.ErrNoRows) {
+			return nil // no such token
+		} else if err != nil {
 			return err
 		}
 		n, err := q.RevokeRefreshTokenFamily(ctx, identitydb.RevokeRefreshTokenFamilyParams{TokenHash: hash, Now: s.now()})

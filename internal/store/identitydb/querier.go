@@ -62,11 +62,14 @@ type Querier interface {
 	InsertWebAuthnRegisterChallenge(ctx context.Context, arg InsertWebAuthnRegisterChallengeParams) error
 	LatestActivePasswordResetToken(ctx context.Context, arg LatestActivePasswordResetTokenParams) (PasswordResetToken, error)
 	LockPasswordResetToken(ctx context.Context, arg LockPasswordResetTokenParams) error
-	// Locks every token of the presented token's sign-in, which waits for a
-	// rotation in progress. Run it in a transaction before
-	// RevokeRefreshTokenFamily: an UPDATE alone cannot see a token that was
-	// committed while it waited. The order keeps two logouts from deadlocking.
-	LockRefreshTokenFamily(ctx context.Context, tokenHash string) error
+	// Locks the row of the user a refresh token belongs to. Whatever rotates or
+	// revokes a user's refresh tokens takes that row first, in its transaction:
+	// password and email changes by updating it, account deletion by deleting it.
+	// So they take turns: none misses a token another one is still inserting, and
+	// they cannot deadlock over the tokens. The hourly cleanup does not take it: it
+	// only deletes tokens that are already dead. NO KEY, so inserts that only
+	// reference the user do not wait.
+	LockRefreshTokenUser(ctx context.Context, tokenHash string) (uuid.UUID, error)
 	MFAChallengeByID(ctx context.Context, id uuid.UUID) (MfaChallenge, error)
 	MarkOAuthFlowUsed(ctx context.Context, arg MarkOAuthFlowUsedParams) error
 	OAuthAuthorizationFlowByCodeHash(ctx context.Context, codeHash *string) (OauthAuthorizationFlow, error)
@@ -85,6 +88,9 @@ type Querier interface {
 	ResendMFAChallenge(ctx context.Context, arg ResendMFAChallengeParams) (MfaChallenge, error)
 	RevokeOAuthTokenFamily(ctx context.Context, arg RevokeOAuthTokenFamilyParams) error
 	RevokePersonalAccessToken(ctx context.Context, arg RevokePersonalAccessTokenParams) error
+	// Ends the presented token's sign-in: that token and all rotated from the same
+	// first one. Writes live tokens only: locking the spent ones as well could
+	// deadlock with the cleanup that deletes them.
 	RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefreshTokenFamilyParams) (int64, error)
 	SetOAuthTokenRevoked(ctx context.Context, arg SetOAuthTokenRevokedParams) error
 	SetWebAuthnSignCount(ctx context.Context, arg SetWebAuthnSignCountParams) error

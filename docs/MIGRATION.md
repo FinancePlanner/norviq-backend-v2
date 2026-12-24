@@ -101,6 +101,11 @@ Vapor bugs were ported faithfully unless they are listed here or in
   unlocked would duplicate sends: a Postgres error such as 53300 during a
   rollout, a lock statement failing on an established connection, a pool
   that pings, or a pool too busy for the ping to get a connection.
+- **Refresh tokens change under the user's row lock** (`LockRefreshTokenUser`):
+  refresh, logout, password change and reset, email change and account deletion
+  take turns per user. In Vapor a refresh overlapping a password change or
+  reset kept a working token. New code that rotates, revokes or deletes a
+  user's refresh tokens must take that row first too, or it can deadlock.
 - **Refresh rotation is atomic, and logout exists** (`features/identity/auth.go`):
   Vapor checked a refresh token and revoked it in two statements, so
   concurrent refreshes with one token each got a session. v2 lets exactly one

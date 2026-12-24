@@ -6,13 +6,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"norviq-api/internal/auth"
-	"norviq-api/internal/platform/users"
 	"norviq-api/internal/testutil"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Ports OAuthServerTests and the token-management parts of MCPTokenAuthTests.
@@ -297,69 +293,24 @@ func TestWellKnownMetadata(t *testing.T) {
 	}
 }
 
-// holdRow locks a refresh token's row from a connection of its own, so requests
-// that write the row queue behind it. waitForBlocked returns once n of them
-// are waiting; release lets them all go.
-func (h *harness) holdRow(refreshToken string) (waitForBlocked func(n int), release func()) {
-	h.t.Helper()
-	ctx := context.Background()
-	// Two connections outside the pool: queued requests may hold all of its
-	// connections, and pg_stat_activity is frozen inside a transaction.
-	connect := func() *pgx.Conn {
-		conn, err := pgx.ConnectConfig(ctx, h.Deps.DB.Config().ConnConfig)
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		h.t.Cleanup(func() { _ = conn.Close(ctx) })
-		return conn
-	}
-	watcher := connect()
-	tx, err := connect().Begin(ctx)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`, users.HashToken(refreshToken)); err != nil {
-		h.t.Fatal(err)
-	}
-	waitForBlocked = func(n int) {
-		h.t.Helper()
-		deadline := time.Now().Add(20 * time.Second)
-		for blocked := 0; blocked < n; time.Sleep(5 * time.Millisecond) {
-			if err := watcher.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-				WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&blocked); err != nil {
-				h.t.Fatal(err)
-			}
-			if time.Now().After(deadline) {
-				h.t.Fatalf("%d requests blocked on the row, want %d", blocked, n)
-			}
-		}
-	}
-	return waitForBlocked, func() {
-		h.t.Helper()
-		if err := tx.Rollback(ctx); err != nil {
-			h.t.Fatal(err)
-		}
-	}
-}
-
 // Concurrent refreshes with one token: exactly one succeeds, and the losers
 // leave nothing behind. The held row makes the overlap certain: every request
-// the pool can carry has looked the token up before any of them may revoke it.
+// the pool can carry is under way before any of them may revoke the token.
 func TestRefreshConcurrent(t *testing.T) {
 	h := newHarness(t)
 	a := h.register("racer", "racer@example.com")
 	const n = 10
-	waitForBlocked, release := h.holdRow(a.RefreshToken)
+	o := h.overlap()
+	release := o.holdToken(a.RefreshToken)
 	responses := make([]*testutil.Response, n)
-	var wg sync.WaitGroup
 	for i := range n {
-		wg.Go(func() {
+		o.wg.Go(func() {
 			responses[i] = h.Do("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": a.RefreshToken})
 		})
 	}
-	waitForBlocked(min(n, int(h.Deps.DB.Config().MaxConns)))
+	o.waitBlocked(min(n, int(h.Deps.DB.Config().MaxConns)), nil)
 	release()
-	wg.Wait()
+	o.wg.Wait()
 	ok := 0
 	var next AuthResponse
 	for _, r := range responses {

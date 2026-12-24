@@ -6,6 +6,19 @@
 INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at, family_id)
 VALUES ($1, $2, $3, $4, NULL, $5, $6);
 
+-- name: LockRefreshTokenUser :one
+-- Locks the row of the user a refresh token belongs to. Whatever rotates or
+-- revokes a user's refresh tokens takes that row first, in its transaction:
+-- password and email changes by updating it, account deletion by deleting it.
+-- So they take turns: none misses a token another one is still inserting, and
+-- they cannot deadlock over the tokens. The hourly cleanup does not take it: it
+-- only deletes tokens that are already dead. NO KEY, so inserts that only
+-- reference the user do not wait.
+SELECT u.id FROM users u
+JOIN refresh_tokens t ON t.user_id = u.id
+WHERE t.token_hash = $1
+FOR NO KEY UPDATE OF u;
+
 -- name: ConsumeRefreshToken :one
 -- Claims a live token for rotation. The check and the revocation are one
 -- statement, so concurrent refreshes with one token get one row between them.
@@ -13,18 +26,10 @@ UPDATE refresh_tokens SET revoked_at = sqlc.arg(now)::timestamptz
 WHERE token_hash = sqlc.arg(token_hash) AND revoked_at IS NULL AND expires_at > sqlc.arg(now)::timestamptz
 RETURNING *;
 
--- name: LockRefreshTokenFamily :exec
--- Locks every token of the presented token's sign-in, which waits for a
--- rotation in progress. Run it in a transaction before
--- RevokeRefreshTokenFamily: an UPDATE alone cannot see a token that was
--- committed while it waited. The order keeps two logouts from deadlocking.
-SELECT f.id FROM refresh_tokens f
-JOIN refresh_tokens p ON p.user_id = f.user_id AND COALESCE(p.family_id, p.id) = COALESCE(f.family_id, f.id)
-WHERE p.token_hash = $1
-ORDER BY f.id
-FOR UPDATE OF f;
-
 -- name: RevokeRefreshTokenFamily :execrows
+-- Ends the presented token's sign-in: that token and all rotated from the same
+-- first one. Writes live tokens only: locking the spent ones as well could
+-- deadlock with the cleanup that deletes them.
 UPDATE refresh_tokens f SET revoked_at = sqlc.arg(now)::timestamptz
 FROM refresh_tokens p
 WHERE p.token_hash = sqlc.arg(token_hash) AND p.user_id = f.user_id

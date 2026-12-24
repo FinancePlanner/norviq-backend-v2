@@ -419,21 +419,25 @@ func (q *Queries) LockPasswordResetToken(ctx context.Context, arg LockPasswordRe
 	return err
 }
 
-const lockRefreshTokenFamily = `-- name: LockRefreshTokenFamily :exec
-SELECT f.id FROM refresh_tokens f
-JOIN refresh_tokens p ON p.user_id = f.user_id AND COALESCE(p.family_id, p.id) = COALESCE(f.family_id, f.id)
-WHERE p.token_hash = $1
-ORDER BY f.id
-FOR UPDATE OF f
+const lockRefreshTokenUser = `-- name: LockRefreshTokenUser :one
+SELECT u.id FROM users u
+JOIN refresh_tokens t ON t.user_id = u.id
+WHERE t.token_hash = $1
+FOR NO KEY UPDATE OF u
 `
 
-// Locks every token of the presented token's sign-in, which waits for a
-// rotation in progress. Run it in a transaction before
-// RevokeRefreshTokenFamily: an UPDATE alone cannot see a token that was
-// committed while it waited. The order keeps two logouts from deadlocking.
-func (q *Queries) LockRefreshTokenFamily(ctx context.Context, tokenHash string) error {
-	_, err := q.db.Exec(ctx, lockRefreshTokenFamily, tokenHash)
-	return err
+// Locks the row of the user a refresh token belongs to. Whatever rotates or
+// revokes a user's refresh tokens takes that row first, in its transaction:
+// password and email changes by updating it, account deletion by deleting it.
+// So they take turns: none misses a token another one is still inserting, and
+// they cannot deadlock over the tokens. The hourly cleanup does not take it: it
+// only deletes tokens that are already dead. NO KEY, so inserts that only
+// reference the user do not wait.
+func (q *Queries) LockRefreshTokenUser(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockRefreshTokenUser, tokenHash)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const mFAChallengeByID = `-- name: MFAChallengeByID :one
@@ -619,6 +623,9 @@ type RevokeRefreshTokenFamilyParams struct {
 	TokenHash string
 }
 
+// Ends the presented token's sign-in: that token and all rotated from the same
+// first one. Writes live tokens only: locking the spent ones as well could
+// deadlock with the cleanup that deletes them.
 func (q *Queries) RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefreshTokenFamilyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, revokeRefreshTokenFamily, arg.Now, arg.TokenHash)
 	if err != nil {

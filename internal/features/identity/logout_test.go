@@ -3,7 +3,6 @@ package identity
 import (
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"norviq-api/internal/testutil"
@@ -103,7 +102,8 @@ func TestLogoutRacingRefresh(t *testing.T) {
 	h := newHarness(t)
 	for _, refreshFirst := range []bool{true, false} {
 		a := h.register("race", "race@example.com")
-		waitForBlocked, release := h.holdRow(a.RefreshToken)
+		o := h.overlap()
+		release := o.holdToken(a.RefreshToken)
 		var refreshed, loggedOut *testutil.Response
 		calls := []func(){
 			func() { refreshed = h.refresh(a.RefreshToken) },
@@ -114,13 +114,11 @@ func TestLogoutRacingRefresh(t *testing.T) {
 		if !refreshFirst {
 			slices.Reverse(calls)
 		}
-		var wg sync.WaitGroup
-		for i, call := range calls {
-			wg.Go(call)
-			waitForBlocked(i + 1)
+		for _, call := range calls {
+			o.start(call)
 		}
 		release()
-		wg.Wait()
+		o.wg.Wait()
 		expect(t, loggedOut, 204, "")
 		if refreshFirst {
 			expect(t, refreshed, 200, "")

@@ -46,15 +46,15 @@ type HistoricalFullPoint struct {
 	Vwap          *float64 `json:"vwap,omitempty"`
 }
 
-// PortfolioItemRequest is StockPlanShared.CryptoPortfolioItemRequest. Its
-// CodingKeys spell the last key "average_buy_price"; Vapor's backendAPI
-// decoder rewrites every snake_case body key to camelCase before that lookup,
-// so a JSON body can never supply it (see the package doc).
+// PortfolioItemRequest is StockPlanShared.CryptoPortfolioItemRequest. iOS sends
+// the last key as "average_buy_price" and web as "averageBuyPrice"; swiftjson
+// rewrites snake_case keys to camelCase before matching, so the camelCase tag
+// takes both.
 type PortfolioItemRequest struct {
 	Symbol          string  `json:"symbol"`
 	Name            string  `json:"name"`
 	Quantity        float64 `json:"quantity"`
-	AverageBuyPrice float64 `json:"average_buy_price"`
+	AverageBuyPrice float64 `json:"averageBuyPrice"`
 }
 
 // PortfolioItemResponse is StockPlanShared.CryptoPortfolioItemResponse.

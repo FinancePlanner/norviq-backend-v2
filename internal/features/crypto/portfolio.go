@@ -141,22 +141,13 @@ func (s PortfolioStore) Remove(ctx context.Context, id, userID uuid.UUID) error 
 	return s.Q.DeletePortfolioItem(ctx, item.ID)
 }
 
-// decodePortfolioRequest is `req.content.decode(CryptoPortfolioItemRequest)`.
-// JSON goes through swiftjson, where the "average_buy_price" CodingKey can
-// never match (the backendAPI key rewrite turns it into averageBuyPrice
-// first), so every JSON body is a 400 keyNotFound once symbol, name and
-// quantity check out. URL-encoded and multipart forms read the keys as
-// sent, so only they can create or update an item, as in Vapor.
+// decodePortfolioRequest is `req.content.decode(CryptoPortfolioItemRequest)`
+// for a JSON, URL-encoded or multipart body. Forms read the keys as sent, so
+// theirs is "average_buy_price" only.
 func decodePortfolioRequest(c *echo.Context) (PortfolioItemRequest, error) {
 	var p PortfolioItemRequest
-	raw := strings.TrimSpace(c.Request().Header.Get(echo.HeaderContentType))
-	mt, params, err := mime.ParseMediaType(raw)
-	if err != nil {
-		mt = strings.ToLower(raw)
-	}
-	switch mt {
-	case "application/x-www-form-urlencoded", "multipart/form-data":
-	default:
+	mt, params, isForm := formType(c)
+	if !isForm {
 		err := swiftjson.DecodeRequest(c, &p)
 		return p, err
 	}
@@ -220,6 +211,35 @@ func decodePortfolioRequest(c *echo.Context) (PortfolioItemRequest, error) {
 		return p, err
 	}
 	return p, nil
+}
+
+// decodePortfolioEdit reads forms only: a JSON body answers the 400 it always
+// did, because its price key can never match (swiftjson rewrites snake_case).
+// Kept on purpose. Released iOS builds fill the edit form with the stored
+// number, 0.125, and a Portuguese device reads that back as 125; refusing the
+// body leaves the holding as it was.
+func decodePortfolioEdit(c *echo.Context) (PortfolioItemRequest, error) {
+	if _, _, isForm := formType(c); isForm {
+		return decodePortfolioRequest(c)
+	}
+	var p struct {
+		Symbol          string  `json:"symbol"`
+		Name            string  `json:"name"`
+		Quantity        float64 `json:"quantity"`
+		AverageBuyPrice float64 `json:"average_buy_price"`
+	}
+	err := swiftjson.DecodeRequest(c, &p)
+	return PortfolioItemRequest(p), err
+}
+
+// formType returns the request's media type and whether it is a form.
+func formType(c *echo.Context) (mt string, params map[string]string, isForm bool) {
+	raw := strings.TrimSpace(c.Request().Header.Get(echo.HeaderContentType))
+	mt, params, err := mime.ParseMediaType(raw)
+	if err != nil {
+		mt = strings.ToLower(raw)
+	}
+	return mt, params, mt == "application/x-www-form-urlencoded" || mt == "multipart/form-data"
 }
 
 // multipartValues reads the text parts of a multipart body; the last part

@@ -270,9 +270,10 @@ paths:
     post:
       operationId: authLogout
       tags: [Auth]
-      summary: Revoke a refresh token
+      summary: End the sign-in a refresh token belongs to
       description: >-
-        Needs no bearer token. Answers 204 whether or not the refresh token
+        Revokes the token and every token rotated from the same sign-in; the
+        user's other sign-ins stay. Needs no bearer token. Answers 204 whether or not the refresh token
         existed. The access token stays valid until it expires, so the client
         must drop it. Shipped iOS builds call the same handler at /v2/logout.
       requestBody:

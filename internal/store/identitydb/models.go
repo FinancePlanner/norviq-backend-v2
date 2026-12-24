@@ -119,6 +119,7 @@ type RefreshToken struct {
 	ExpiresAt time.Time
 	RevokedAt *time.Time
 	CreatedAt time.Time
+	FamilyID  *uuid.UUID
 }
 
 type WebauthnCredential struct {

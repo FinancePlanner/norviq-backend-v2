@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"norviq-api/internal/testutil"
@@ -29,7 +31,7 @@ func (h *harness) expectLogout(path string, body any, headers map[string]string)
 	}
 }
 
-func TestLogoutRevokesOnlyThePresentedSession(t *testing.T) {
+func TestLogoutRevokesOnlyItsOwnSession(t *testing.T) {
 	h := newHarness(t)
 	h.register("leaver", "leaver@example.com")
 	other := h.register("bystander", "bystander@example.com")
@@ -76,4 +78,63 @@ func TestLogoutV2Alias(t *testing.T) {
 	h.expectLogout("/v2/logout", map[string]any{"refreshToken": a.RefreshToken}, map[string]string{"Authorization": "Bearer " + a.Token})
 	expect(t, h.refresh(a.RefreshToken), 401, "Invalid refresh token")
 	expect(t, h.Do("POST", "/auth/logout", "", map[string]any{"refreshToken": a.RefreshToken}), 404, "")
+}
+
+// Signing out ends the whole session: every token rotated from the login, not
+// just the one presented, and no other login.
+func TestLogoutRevokesTheRotatedFamily(t *testing.T) {
+	h := newHarness(t)
+	h.register("family", "family@example.com")
+	first, other := h.login("family@example.com"), h.login("family@example.com")
+	last := first
+	for range 2 {
+		r := h.refresh(last.RefreshToken)
+		expect(t, r, 200, "")
+		r.JSON(t, &last)
+	}
+	h.expectLogout("/v1/auth/logout", map[string]any{"refreshToken": first.RefreshToken}, nil)
+	expect(t, h.refresh(last.RefreshToken), 401, "Invalid refresh token")
+	expect(t, h.refresh(other.RefreshToken), 200, "")
+}
+
+// A refresh and a logout with the same token, in both orders: neither leaves a
+// live token behind. The held row fixes the order they reach it in.
+func TestLogoutRacingRefresh(t *testing.T) {
+	h := newHarness(t)
+	for _, refreshFirst := range []bool{true, false} {
+		a := h.register("race", "race@example.com")
+		waitForBlocked, release := h.holdRow(a.RefreshToken)
+		var refreshed, loggedOut *testutil.Response
+		calls := []func(){
+			func() { refreshed = h.refresh(a.RefreshToken) },
+			func() {
+				loggedOut = h.Do("POST", "/v1/auth/logout", "", map[string]any{"refreshToken": a.RefreshToken})
+			},
+		}
+		if !refreshFirst {
+			slices.Reverse(calls)
+		}
+		var wg sync.WaitGroup
+		for i, call := range calls {
+			wg.Go(call)
+			waitForBlocked(i + 1)
+		}
+		release()
+		wg.Wait()
+		expect(t, loggedOut, 204, "")
+		if refreshFirst {
+			expect(t, refreshed, 200, "")
+			var next AuthResponse
+			refreshed.JSON(t, &next)
+			expect(t, h.refresh(next.RefreshToken), 401, "Invalid refresh token")
+		} else {
+			expect(t, refreshed, 401, "Invalid refresh token")
+		}
+		if _, live := h.refreshTokenCounts(a); live != 0 {
+			t.Fatalf("refreshFirst=%v: %d live tokens after logout", refreshFirst, live)
+		}
+		if _, err := h.Deps.DB.Exec(t.Context(), `DELETE FROM users WHERE id = $1`, a.UserID.Std()); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

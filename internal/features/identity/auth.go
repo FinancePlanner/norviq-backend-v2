@@ -438,12 +438,12 @@ func randomURLSafeString(length int) string {
 }
 
 func (s *service) makeAuthResponse(ctx context.Context, u *users.User) (*AuthResponse, error) {
-	return s.issueSession(ctx, identitydb.New(s.d.DB), u)
+	return s.issueSession(ctx, identitydb.New(s.d.DB), u, nil)
 }
 
 // issueSession mints an access token and stores a new refresh token through q,
-// which may be a transaction's.
-func (s *service) issueSession(ctx context.Context, q *identitydb.Queries, u *users.User) (*AuthResponse, error) {
+// which may be a transaction's. family is nil for a new sign-in.
+func (s *service) issueSession(ctx context.Context, q *identitydb.Queries, u *users.User, family *uuid.UUID) (*AuthResponse, error) {
 	now := s.now()
 	token, err := s.signer.Mint(u.ID, now.Add(time.Duration(s.cfg.JWTExpiresIn)*time.Second), now)
 	if err != nil {
@@ -453,6 +453,7 @@ func (s *service) issueSession(ctx context.Context, q *identitydb.Queries, u *us
 	if err := q.InsertRefreshToken(ctx, identitydb.InsertRefreshTokenParams{
 		ID: uuid.New(), UserID: u.ID, TokenHash: users.HashToken(refresh),
 		ExpiresAt: now.Add(time.Duration(s.cfg.RefreshExpiresIn) * time.Second), CreatedAt: now,
+		FamilyID: family,
 	}); err != nil {
 		return nil, err
 	}
@@ -507,7 +508,11 @@ func (s *service) rotateRefreshToken(ctx context.Context, tokenHash string) (*Au
 		if u.SessionsValidAfter != nil && spent.CreatedAt.Before(*u.SessionsValidAfter) {
 			return unauthorized("Invalid refresh token")
 		}
-		resp, err = s.issueSession(ctx, q, u)
+		family := spent.FamilyID
+		if family == nil {
+			family = &spent.ID
+		}
+		resp, err = s.issueSession(ctx, q, u, family)
 		return err
 	})
 	if err != nil {
@@ -516,10 +521,12 @@ func (s *service) rotateRefreshToken(ctx context.Context, tokenHash string) (*Au
 	return resp, nil
 }
 
-// logout revokes the refresh token it is given. It takes no session, so a
-// client whose access token has expired can still sign out, and it answers 204
-// whether or not the token existed, so it reveals nothing. The access token
-// stays valid until it expires; the client drops it.
+// logout ends the sign-in the given refresh token belongs to: that token and
+// every token rotated from the same sign-in, so a refresh racing the logout
+// leaves nothing live. The user's other sign-ins stay. It takes no session, so
+// a client whose access token has expired can still sign out, and it answers
+// 204 whether or not the token existed, so it reveals nothing. The access
+// token stays valid until it expires; the client drops it.
 func (s *service) logout(c *echo.Context) error {
 	var p refreshRequest
 	if err := httpx.Decode(c, &p); err != nil {
@@ -528,13 +535,21 @@ func (s *service) logout(c *echo.Context) error {
 	if err := requireStrings("refreshToken", p.RefreshToken); err != nil {
 		return err
 	}
-	n, err := identitydb.New(s.d.DB).RevokeRefreshTokenByHash(c.Request().Context(), identitydb.RevokeRefreshTokenByHashParams{
-		TokenHash: users.HashToken(*p.RefreshToken), Now: s.now(),
-	})
-	if err != nil {
+	ctx := c.Request().Context()
+	hash := users.HashToken(*p.RefreshToken)
+	var revoked int64
+	if err := pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
+		q := identitydb.New(tx)
+		if err := q.LockRefreshTokenFamily(ctx, hash); err != nil {
+			return err
+		}
+		n, err := q.RevokeRefreshTokenFamily(ctx, identitydb.RevokeRefreshTokenFamilyParams{TokenHash: hash, Now: s.now()})
+		revoked = n
+		return err
+	}); err != nil {
 		return err
 	}
-	s.log.Info("auth.logout", "revoked", n)
+	s.log.Info("auth.logout", "revoked", revoked)
 	return c.NoContent(http.StatusNoContent)
 }
 

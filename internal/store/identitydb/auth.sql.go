@@ -125,7 +125,7 @@ func (q *Queries) ConsumePasswordResetToken(ctx context.Context, arg ConsumePass
 const consumeRefreshToken = `-- name: ConsumeRefreshToken :one
 UPDATE refresh_tokens SET revoked_at = $1::timestamptz
 WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > $1::timestamptz
-RETURNING id, user_id, token_hash, expires_at, revoked_at, created_at
+RETURNING id, user_id, token_hash, expires_at, revoked_at, created_at, family_id
 `
 
 type ConsumeRefreshTokenParams struct {
@@ -145,6 +145,7 @@ func (q *Queries) ConsumeRefreshToken(ctx context.Context, arg ConsumeRefreshTok
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.CreatedAt,
+		&i.FamilyID,
 	)
 	return i, err
 }
@@ -347,8 +348,8 @@ func (q *Queries) InsertPasswordResetToken(ctx context.Context, arg InsertPasswo
 
 const insertRefreshToken = `-- name: InsertRefreshToken :exec
 
-INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at)
-VALUES ($1, $2, $3, $4, NULL, $5)
+INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at, family_id)
+VALUES ($1, $2, $3, $4, NULL, $5, $6)
 `
 
 type InsertRefreshTokenParams struct {
@@ -357,10 +358,12 @@ type InsertRefreshTokenParams struct {
 	TokenHash string
 	ExpiresAt time.Time
 	CreatedAt time.Time
+	FamilyID  *uuid.UUID
 }
 
 // Sign-in state: refresh tokens, password reset codes, MFA challenges and
 // OAuth sign-in flows (AuthRepository in Vapor).
+// family_id is NULL for a new sign-in; a rotated token carries its family's.
 func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error {
 	_, err := q.db.Exec(ctx, insertRefreshToken,
 		arg.ID,
@@ -368,6 +371,7 @@ func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshToken
 		arg.TokenHash,
 		arg.ExpiresAt,
 		arg.CreatedAt,
+		arg.FamilyID,
 	)
 	return err
 }
@@ -412,6 +416,23 @@ type LockPasswordResetTokenParams struct {
 
 func (q *Queries) LockPasswordResetToken(ctx context.Context, arg LockPasswordResetTokenParams) error {
 	_, err := q.db.Exec(ctx, lockPasswordResetToken, arg.ID, arg.UsedAt, arg.LockedUntil)
+	return err
+}
+
+const lockRefreshTokenFamily = `-- name: LockRefreshTokenFamily :exec
+SELECT f.id FROM refresh_tokens f
+JOIN refresh_tokens p ON p.user_id = f.user_id AND COALESCE(p.family_id, p.id) = COALESCE(f.family_id, f.id)
+WHERE p.token_hash = $1
+ORDER BY f.id
+FOR UPDATE OF f
+`
+
+// Locks every token of the presented token's sign-in, which waits for a
+// rotation in progress. Run it in a transaction before
+// RevokeRefreshTokenFamily: an UPDATE alone cannot see a token that was
+// committed while it waited. The order keeps two logouts from deadlocking.
+func (q *Queries) LockRefreshTokenFamily(ctx context.Context, tokenHash string) error {
+	_, err := q.db.Exec(ctx, lockRefreshTokenFamily, tokenHash)
 	return err
 }
 
@@ -585,18 +606,21 @@ func (q *Queries) ResendMFAChallenge(ctx context.Context, arg ResendMFAChallenge
 	return i, err
 }
 
-const revokeRefreshTokenByHash = `-- name: RevokeRefreshTokenByHash :execrows
-UPDATE refresh_tokens SET revoked_at = $1::timestamptz
-WHERE token_hash = $2 AND revoked_at IS NULL
+const revokeRefreshTokenFamily = `-- name: RevokeRefreshTokenFamily :execrows
+UPDATE refresh_tokens f SET revoked_at = $1::timestamptz
+FROM refresh_tokens p
+WHERE p.token_hash = $2 AND p.user_id = f.user_id
+  AND COALESCE(p.family_id, p.id) = COALESCE(f.family_id, f.id)
+  AND f.revoked_at IS NULL
 `
 
-type RevokeRefreshTokenByHashParams struct {
+type RevokeRefreshTokenFamilyParams struct {
 	Now       time.Time
 	TokenHash string
 }
 
-func (q *Queries) RevokeRefreshTokenByHash(ctx context.Context, arg RevokeRefreshTokenByHashParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeRefreshTokenByHash, arg.Now, arg.TokenHash)
+func (q *Queries) RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefreshTokenFamilyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeRefreshTokenFamily, arg.Now, arg.TokenHash)
 	if err != nil {
 		return 0, err
 	}

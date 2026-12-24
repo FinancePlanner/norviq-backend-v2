@@ -54,6 +54,7 @@ type Querier interface {
 	InsertPersonalAccessToken(ctx context.Context, arg InsertPersonalAccessTokenParams) error
 	// Sign-in state: refresh tokens, password reset codes, MFA challenges and
 	// OAuth sign-in flows (AuthRepository in Vapor).
+	// family_id is NULL for a new sign-in; a rotated token carries its family's.
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
 	InsertWebAuthnCredential(ctx context.Context, arg InsertWebAuthnCredentialParams) error
 	// Passkeys (WebAuthnService in Vapor).
@@ -61,6 +62,11 @@ type Querier interface {
 	InsertWebAuthnRegisterChallenge(ctx context.Context, arg InsertWebAuthnRegisterChallengeParams) error
 	LatestActivePasswordResetToken(ctx context.Context, arg LatestActivePasswordResetTokenParams) (PasswordResetToken, error)
 	LockPasswordResetToken(ctx context.Context, arg LockPasswordResetTokenParams) error
+	// Locks every token of the presented token's sign-in, which waits for a
+	// rotation in progress. Run it in a transaction before
+	// RevokeRefreshTokenFamily: an UPDATE alone cannot see a token that was
+	// committed while it waited. The order keeps two logouts from deadlocking.
+	LockRefreshTokenFamily(ctx context.Context, tokenHash string) error
 	MFAChallengeByID(ctx context.Context, id uuid.UUID) (MfaChallenge, error)
 	MarkOAuthFlowUsed(ctx context.Context, arg MarkOAuthFlowUsedParams) error
 	OAuthAuthorizationFlowByCodeHash(ctx context.Context, codeHash *string) (OauthAuthorizationFlow, error)
@@ -79,7 +85,7 @@ type Querier interface {
 	ResendMFAChallenge(ctx context.Context, arg ResendMFAChallengeParams) (MfaChallenge, error)
 	RevokeOAuthTokenFamily(ctx context.Context, arg RevokeOAuthTokenFamilyParams) error
 	RevokePersonalAccessToken(ctx context.Context, arg RevokePersonalAccessTokenParams) error
-	RevokeRefreshTokenByHash(ctx context.Context, arg RevokeRefreshTokenByHashParams) (int64, error)
+	RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefreshTokenFamilyParams) (int64, error)
 	SetOAuthTokenRevoked(ctx context.Context, arg SetOAuthTokenRevokedParams) error
 	SetWebAuthnSignCount(ctx context.Context, arg SetWebAuthnSignCountParams) error
 	ValidOAuthFlow(ctx context.Context, arg ValidOAuthFlowParams) (OauthFlow, error)

@@ -152,6 +152,11 @@ func TestPasswordResetRacingRefresh(t *testing.T) {
 	o.wg.Wait()
 	expect(t, reset, 204, "")
 	h.expectSignedOut(a, refreshed)
+	// The access token of that refresh ends as well. It is newer than the
+	// start of the reset, so the cutoff must be taken after the wait.
+	var next AuthResponse
+	refreshed.JSON(t, &next)
+	expect(t, h.Do("GET", "/v1/auth/me", next.Token, nil), 401, "")
 }
 
 // Deleting the account cascades to the token a refresh is rotating, in either

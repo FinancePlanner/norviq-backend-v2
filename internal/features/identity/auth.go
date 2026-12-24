@@ -712,7 +712,9 @@ func (s *service) resetPassword(c *echo.Context) error {
 		if n == 0 {
 			return errResetCodeSpent // a concurrent request used or locked it
 		}
-		return users.RevokeAllTokens(ctx, tx, u.ID, nil, now)
+		// The time now, not the start of the request: the update above may have
+		// waited for a refresh, whose access token must fall before the cutoff.
+		return users.RevokeAllTokens(ctx, tx, u.ID, nil, s.now())
 	})
 	if errors.Is(err, errResetCodeSpent) {
 		return unauthorized(invalid)

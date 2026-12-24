@@ -101,6 +101,13 @@ Vapor bugs were ported faithfully unless they are listed here or in
   unlocked would duplicate sends: a Postgres error such as 53300 during a
   rollout, a lock statement failing on an established connection, a pool
   that pings, or a pool too busy for the ping to get a connection.
+- **Refresh rotation is atomic, and logout exists** (`features/identity/auth.go`):
+  Vapor checked a refresh token and revoked it in two statements, so
+  concurrent refreshes with one token each got a session. v2 lets exactly one
+  succeed; the rest get the usual 401. `POST /v1/auth/logout` and its alias
+  `POST /v2/logout`, which shipped iOS builds call, are v2-only: they revoke
+  every refresh token of the presented token's sign-in
+  (`refresh_tokens.family_id`, migration 00018).
 - **Idempotency fails closed on a Redis read error** (`middleware/ratelimit.go`):
   Vapor treated any `GET` failure as a cache miss and ran the handler, so a
   retry could commit the same write twice. v2 answers 503 in production

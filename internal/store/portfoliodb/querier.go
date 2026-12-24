@@ -34,6 +34,8 @@ type Querier interface {
 	DeletePortfolioList(ctx context.Context, id uuid.UUID) error
 	DeleteStock(ctx context.Context, id uuid.UUID) error
 	DuplicateStockInList(ctx context.Context, arg DuplicateStockInListParams) ([]Stock, error)
+	// The newest stored company profile of each symbol that names an industry.
+	IndustriesForSymbols(ctx context.Context, symbols []string) ([]IndustriesForSymbolsRow, error)
 	InsertShareLink(ctx context.Context, arg InsertShareLinkParams) (PortfolioShareLink, error)
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error
 	InstrumentSymbols(ctx context.Context, ids []uuid.UUID) ([]InstrumentSymbolsRow, error)

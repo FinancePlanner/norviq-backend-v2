@@ -17,6 +17,13 @@ SELECT * FROM stocks WHERE user_id = $1 AND portfolio_list_id = $2;
 SELECT * FROM research_notes
 WHERE user_id = $1 AND symbol = ANY(sqlc.arg(symbols)::text[]);
 
+-- name: IndustriesForSymbols :many
+-- The newest stored company profile of each symbol that names an industry.
+SELECT DISTINCT ON (symbol) symbol, finnhub_industry
+FROM profile_cache
+WHERE symbol = ANY(sqlc.arg(symbols)::text[]) AND finnhub_industry <> ''
+ORDER BY symbol, updated_at DESC NULLS LAST;
+
 -- MARK: performance
 
 -- name: SnapshotsForUserLists :many

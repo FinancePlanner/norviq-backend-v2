@@ -143,6 +143,21 @@ func TestImportAndDismissTransaction(t *testing.T) {
 	}
 }
 
+// A second run is refused: the transaction no longer awaits review.
+func TestImportReplaysAcrossATokenRefresh(t *testing.T) {
+	rdb := testutil.NewMemRedis()
+	tb := newTestBank(t, nil, testutil.WithRedis(rdb))
+	user := tb.app.CreateUser("bank-retry@example.com")
+	_, account := tb.makeConnection(t, user, KindEnableBanking, "session-1", "uid-1")
+	tb.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
+		Scope: "integrations:write",
+		New: func() (string, any) {
+			tx := tb.addTx(t, account, user, uuid.NewString(), -23.5, "2026-10-18", false)
+			return "/v1/banks/transactions/" + tx.String() + "/import", map[string]any{"pillar": "fun"}
+		},
+	})
+}
+
 func TestConnectionSyncAndDisconnect(t *testing.T) {
 	tb := newTestBank(t, nil)
 	tb.stub.on("GET /accounts/uid-1/transactions", ok(ebPage(nil, ebTx{ref: "r-1", amount: "5.00", creditor: "Bolt"}.json())))

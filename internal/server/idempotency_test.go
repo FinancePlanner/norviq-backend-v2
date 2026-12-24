@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,47 +8,15 @@ import (
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 
 	"norviq-api/internal/config"
 	"norviq-api/internal/middleware"
 	"norviq-api/internal/server"
+	"norviq-api/internal/testutil"
 
 	"github.com/labstack/echo/v5"
 	"github.com/redis/go-redis/v9"
 )
-
-// memRedis implements the two commands the idempotency middleware uses. Any
-// other command panics on the nil embedded client, so a test cannot pass by
-// reaching something it did not fake.
-type memRedis struct {
-	redis.UniversalClient
-	mu     sync.Mutex
-	values map[string]string
-}
-
-func newMemRedis() *memRedis { return &memRedis{values: map[string]string{}} }
-
-func (m *memRedis) Get(ctx context.Context, key string) *redis.StringCmd {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cmd := redis.NewStringCmd(ctx)
-	if v, ok := m.values[key]; ok {
-		cmd.SetVal(v)
-	} else {
-		cmd.SetErr(redis.Nil)
-	}
-	return cmd
-}
-
-func (m *memRedis) Set(ctx context.Context, key string, value any, _ time.Duration) *redis.StatusCmd {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.values[key] = value.(string)
-	cmd := redis.NewStatusCmd(ctx)
-	cmd.SetVal("OK")
-	return cmd
-}
 
 // counterFeature stands in for a feature that mounts no idempotency of its own,
 // as /v1/expenses does. Each write answers with its own count, so a replay is
@@ -137,7 +104,7 @@ func send(t *testing.T, ts *httptest.Server, method, path, authorization, key st
 // own still replayed a repeated key. Clients rely on that: MCP sends keys to
 // /v1/expenses, /v1/transactions and others, and web to /v1/terminal-positions.
 func TestGlobalIdempotencyReplaysOnRouteWithoutItsOwnMount(t *testing.T) {
-	ts, f := idempotencyServer(t, newMemRedis(), config.Testing)
+	ts, f := idempotencyServer(t, testutil.NewMemRedis(), config.Testing)
 
 	status, first := send(t, ts, http.MethodPost, "/v1/writes", "Bearer a", "k1")
 	if status != http.StatusCreated || first != "write 1" {
@@ -214,7 +181,7 @@ func TestGlobalIdempotencyOnlyAppliesToRepeatsOfASuccessfulKeyedWrite(t *testing
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ts, f := idempotencyServer(t, newMemRedis(), config.Testing)
+			ts, f := idempotencyServer(t, testutil.NewMemRedis(), config.Testing)
 			tt.first(t, ts)
 			tt.next(t, ts)
 			if got := f.count(); got != 2 {

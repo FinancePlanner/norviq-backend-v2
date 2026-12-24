@@ -118,10 +118,24 @@ Vapor bugs were ported faithfully unless they are listed here or in
   so a retry of a write from then is not replayed.
 - **Idempotency by user, where the user is known** (`middleware/ratelimit.go`):
   Vapor keyed a replay on the `Authorization` header, so a retry sent after a
-  token refresh ran the write again. The mounts behind an authenticator
-  (`/v1/brokers`, `/v1/pilot-follows`) now key a first-party session on its
-  user id. The global mount and the receipt, spreadsheet and bank mounts run
-  before the authenticator and still key on the header.
+  token refresh ran the write again. Every group mount
+  (`/v1/brokers`, `/v1/pilot-follows`, receipt commit, spreadsheet import,
+  `/v1/banks`) now runs after the authenticator and keys a first-party session
+  on its user id; personal access and OAuth tokens keep a key each. Vapor ran
+  the last three before the authenticator; here they run after the scope
+  checks too, so a replay never answers for a credential the handler would
+  have refused.
+- **The global idempotency mount is unchanged, on purpose**: it still runs
+  before any authenticator and keys on the `Authorization` header, as in
+  Vapor. Two limits follow. A route with no group mount (`/v1/expenses`,
+  `/v1/transactions`, `/v1/stocks`, ...) runs a retry again after a token
+  refresh. And on every route, the same token with the same key gets its own
+  stored response for 24 hours even if the token has since expired, been
+  revoked or lost the scope; it can never get another credential's. Moving
+  this mount behind authentication is deferred. Clients that already send keys
+  on routes only it covers: web (`/v1/terminal-positions`, `/v1/articles`) and
+  `norviq-mcp` (expenses, transactions, stocks and more). MCP's tokens are
+  scoped, so they would keep a key per token even after the move.
 - **Enable Banking pagination** fails a fetch whose provider sends a
   continuation key it already sent in that fetch (back to back or in a
   cycle), instead of looping until shutdown.

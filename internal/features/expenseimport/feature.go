@@ -32,7 +32,8 @@ type Feature struct {
 func (Feature) Name() string { return "expenseimport" }
 
 // Register implements server.Feature, mirroring routes.swift's throttled
-// group (rate limit, then idempotency) around ExpenseImportController.boot.
+// group around ExpenseImportController.boot. Idempotency runs after the
+// authenticator here, where Vapor ran it before.
 func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	p, err := aiplatform.Platform(d)
 	if err != nil {
@@ -69,9 +70,11 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 
 	mw := []echo.MiddlewareFunc{
 		d.Limiter.Limit(10, time.Minute, "ratelimit:expense-import"),
-		d.Limiter.Idempotency("idempotency:expense-import"),
 		d.Auth.Scoped(), auth.Guard(),
 		auth.RequireScope(auth.ScopeExpensesWrite), auth.FirstPartyOnly(),
+		// Last, so a replay is keyed on the user and nobody gets one the
+		// handler would have refused.
+		d.Limiter.Idempotency("idempotency:expense-import"),
 	}
 	const base = "/expenses/import/spreadsheet"
 	r.V1.POST(base, h.analyze, mw...)

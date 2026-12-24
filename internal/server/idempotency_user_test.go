@@ -14,6 +14,7 @@ import (
 	"norviq-api/internal/config"
 	"norviq-api/internal/middleware"
 	"norviq-api/internal/server"
+	"norviq-api/internal/testutil"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -54,7 +55,7 @@ func (f *authedFeature) Register(d *server.Deps, r *server.Routes) error {
 func authedServer(t *testing.T, store tokenStore) (*httptest.Server, *authedFeature, *auth.Signer) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	rdb := newMemRedis()
+	rdb := testutil.NewMemRedis()
 	signer := auth.NewSigner("test-secret")
 	f := &authedFeature{}
 	srv, err := server.New(&server.Deps{

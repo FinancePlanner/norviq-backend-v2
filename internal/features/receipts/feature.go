@@ -62,7 +62,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 
 	r.V1.POST("/expenses/import/receipts/commit", h.commit,
 		d.Limiter.Limit(10, time.Minute, "ratelimit:expense-import"),
-		d.Limiter.Idempotency("idempotency:receipt-import"),
-		d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeExpensesWrite))
+		d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeExpensesWrite),
+		// Last, so a replay is keyed on the user and nobody gets one the
+		// handler would have refused.
+		d.Limiter.Idempotency("idempotency:receipt-import"))
 	return nil
 }

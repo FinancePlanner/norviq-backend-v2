@@ -172,8 +172,8 @@ func (l *Limiter) Idempotency(keyPrefix string) echo.MiddlewareFunc {
 // idempotencyCaller names whose replay a request may get. Only a verified
 // first-party session counts as its user; reading the user from a token nobody
 // has checked would hand out replays for a forged one. Personal access and
-// OAuth tokens stay apart, because a replay is answered before RequireScope
-// runs. The two forms cannot collide: a hash is 32 hex digits.
+// OAuth tokens stay apart, because brokers and pilots answer a replay before
+// RequireScope runs. The two forms cannot collide: a hash is 32 hex digits.
 func idempotencyCaller(c *echo.Context, authorization string) string {
 	if s := auth.FromContext(c); s != nil && s.Scope == nil {
 		return "user:" + apijson.FormatUUID(s.UserID)

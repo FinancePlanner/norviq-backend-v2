@@ -382,7 +382,8 @@ func TestSectorExposureAndDividends(t *testing.T) {
 }
 
 // A stored company profile names the sector, whatever its provider or the
-// user's notes say; the newest one that has an industry wins.
+// user's notes say; the newest one that has an industry wins. A stored fund
+// type names what has no industry.
 func TestSectorExposureReadsCompanyIndustry(t *testing.T) {
 	h := newHarness(t)
 	user := h.CreateUser("industry@example.com")
@@ -390,6 +391,8 @@ func TestSectorExposureReadsCompanyIndustry(t *testing.T) {
 	h.stock(user, list, "AAPL", 1, 300)
 	h.stock(user, list, "AMGN", 1, 200)
 	h.stock(user, list, "VT", 1, 100)
+	h.stock(user, list, "ZZZ", 1, 50)
+	h.exec(`INSERT INTO cadence_instrument_types (symbol, instrument_type, checked_at) VALUES ('VT', 'ETF', now()), ('AAPL', 'EQUITY', now()), ('ZZZ', '', now())`)
 	h.exec(`INSERT INTO research_notes (id, user_id, symbol, title, thesis, created_at) VALUES ($1, $2, 'AAPL', 'A retail giant', 'x', now())`, uuid.New(), user)
 	for _, p := range []struct{ provider, symbol, industry, updated string }{
 		{"finnhub", "AAPL", "Technology", "2026-12-01"},
@@ -416,7 +419,7 @@ func TestSectorExposureReadsCompanyIndustry(t *testing.T) {
 			got[hd.Symbol] = sector.Sector
 		}
 	}
-	want := map[string]string{"AAPL": "Technology", "AMGN": "Healthcare", "VT": "Unknown"}
+	want := map[string]string{"AAPL": "Technology", "AMGN": "Healthcare", "VT": "Funds", "ZZZ": "Unknown"}
 	if !maps.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
 	}

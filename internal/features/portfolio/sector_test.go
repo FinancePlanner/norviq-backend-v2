@@ -36,22 +36,26 @@ func TestSectorFromIndustry(t *testing.T) {
 }
 
 func TestResolveSector(t *testing.T) {
-	ptr := func(s string) *string { return &s }
+	industry := func(s string) portfolio.Company { return portfolio.Company{Industry: &s} }
+	none, fund := portfolio.Company{}, portfolio.Company{Fund: true}
 	for _, c := range []struct {
 		name, symbol string
-		industry     *string
+		company      portfolio.Company
 		notes, want  string
 	}{
-		{"industry wins over notes", "AAPL", ptr("Technology"), "A retail giant", "Technology"},
-		{"unmapped industry falls back to notes", "ZZZ", ptr("N/A"), "Regional bank", "Financials"},
-		{"no industry falls back to notes", "ZZZ", nil, "Leader in AI accelerators", "Technology"},
+		{"industry wins over notes", "AAPL", industry("Technology"), "A retail giant", "Technology"},
+		{"unmapped industry falls back to notes", "ZZZ", industry("N/A"), "Regional bank", "Financials"},
+		{"no industry falls back to notes", "ZZZ", none, "Leader in AI accelerators", "Technology"},
 		// "ai" counts only as a whole word.
-		{"retail and maintains", "ZZZ", nil, "Retail chain that maintains margins", "Consumer"},
-		{"said", "ZZZ", nil, "Management said demand is steady", "Unknown"},
-		{"sector ETF", "XLE", nil, "", "Energy"},
-		{"nothing known", "ZZZ", nil, "", "Unknown"},
+		{"retail and maintains", "ZZZ", none, "Retail chain that maintains margins", "Consumer"},
+		{"said", "ZZZ", none, "Management said demand is steady", "Unknown"},
+		{"sector ETF", "XLE", none, "", "Energy"},
+		{"sector ETF known to be a fund", "XLE", fund, "", "Energy"},
+		{"fund with a sector in its notes", "SMH", fund, "Semiconductor basket", "Technology"},
+		{"fund", "VT", fund, "", "Funds"},
+		{"nothing known", "ZZZ", none, "", "Unknown"},
 	} {
-		if got := portfolio.ResolveSector(c.symbol, c.industry, c.notes); got != c.want {
+		if got := portfolio.ResolveSector(c.symbol, c.company, c.notes); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}

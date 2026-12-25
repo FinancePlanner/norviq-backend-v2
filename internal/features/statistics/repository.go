@@ -243,7 +243,7 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 	if err != nil {
 		return ViewModel{}, err
 	}
-	profiles, err := r.loadProfiles(ctx, concat(stockSymbols, watchlistSymbols))
+	companies, err := r.loadCompanies(ctx, concat(stockSymbols, watchlistSymbols))
 	if err != nil {
 		return ViewModel{}, err
 	}
@@ -269,8 +269,8 @@ func (r *Repository) overviewConverted(ctx context.Context, userID uuid.UUID, op
 	}
 	m := ViewModel{
 		GeneratedAt:    generatedAt,
-		ImportedStocks: buildImportedStocks(snapshots, profiles, notesBySymbol, history, asOf),
-		Watchlist:      buildWatchlist(watchlistSymbols, profiles, notesBySymbol, targetsBySymbol, opts.Top),
+		ImportedStocks: buildImportedStocks(snapshots, companies, notesBySymbol, history, asOf),
+		Watchlist:      buildWatchlist(watchlistSymbols, companies, notesBySymbol, targetsBySymbol, opts.Top),
 		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
@@ -319,7 +319,7 @@ func (r *Repository) overviewLegacy(ctx context.Context, userID uuid.UUID, opts 
 	if err != nil {
 		return ViewModel{}, err
 	}
-	profiles, err := r.loadProfiles(ctx, concat(stockSymbols, watchlistSymbols))
+	companies, err := r.loadCompanies(ctx, concat(stockSymbols, watchlistSymbols))
 	if err != nil {
 		return ViewModel{}, err
 	}
@@ -338,8 +338,8 @@ func (r *Repository) overviewLegacy(ctx context.Context, userID uuid.UUID, opts 
 	snapshots := buildStockSnapshots(stocks, quotes, history, asOf)
 	return ViewModel{
 		GeneratedAt:    generatedAt,
-		ImportedStocks: buildImportedStocks(snapshots, profiles, notesBySymbol, history, asOf),
-		Watchlist:      buildWatchlist(watchlistSymbols, profiles, notesBySymbol, targetsBySymbol, opts.Top),
+		ImportedStocks: buildImportedStocks(snapshots, companies, notesBySymbol, history, asOf),
+		Watchlist:      buildWatchlist(watchlistSymbols, companies, notesBySymbol, targetsBySymbol, opts.Top),
 		Looklist:       buildLooklist(stockSymbols, watchlistSymbols, notesBySymbol, targetsBySymbol, generatedAt),
 		Market: buildMarket(opts.BenchmarkSymbol, uniqueSymbols(concat(stockSymbols, watchlistSymbols)),
 			quotes, history, asOf, opts.Top),
@@ -393,7 +393,7 @@ func (r *Repository) sectorGainsConverted(ctx context.Context, userID uuid.UUID,
 	if err != nil {
 		return SectorGainsResponse{}, err
 	}
-	profiles, err := r.loadProfiles(ctx, heldSymbols(cv))
+	companies, err := r.loadCompanies(ctx, heldSymbols(cv))
 	if err != nil {
 		return SectorGainsResponse{}, err
 	}
@@ -406,7 +406,7 @@ func (r *Repository) sectorGainsConverted(ctx context.Context, userID uuid.UUID,
 	if err != nil {
 		return SectorGainsResponse{}, err
 	}
-	out := sectorGains(rows, profiles, notesBySymbol, cv.BaseCurrency)
+	out := sectorGains(rows, companies, notesBySymbol, cv.BaseCurrency)
 	out.TotalMarketValue = cv.Investments()
 	currency := cv.BaseCurrency
 	out.Currency, out.FxMissing, out.Unpriced = &currency, cv.FxMissing, cv.Unpriced
@@ -437,7 +437,7 @@ func (r *Repository) sectorGainsLegacy(ctx context.Context, userID uuid.UUID, op
 	if err != nil {
 		return SectorGainsResponse{}, err
 	}
-	profiles, err := r.loadProfiles(ctx, symbols)
+	companies, err := r.loadCompanies(ctx, symbols)
 	if err != nil {
 		return SectorGainsResponse{}, err
 	}
@@ -447,11 +447,11 @@ func (r *Repository) sectorGainsLegacy(ctx context.Context, userID uuid.UUID, op
 		k := normalizeSymbol(n.Symbol)
 		notesBySymbol[k] = append(notesBySymbol[k], n)
 	}
-	return sectorGains(snapshots, profiles, notesBySymbol, "USD"), nil
+	return sectorGains(snapshots, companies, notesBySymbol, "USD"), nil
 }
 
 // sectorGains groups rows by sector, with totals, labeled baseCurrency.
-func sectorGains(snapshots []snapshotRow, profiles map[string]*string, notesBySymbol map[string][]note, baseCurrency string) SectorGainsResponse {
+func sectorGains(snapshots []snapshotRow, companies map[string]portfolio.Company, notesBySymbol map[string][]note, baseCurrency string) SectorGainsResponse {
 	var totalMV, totalCB, totalPnl float64
 	type acc struct{ mv, cb, pnl float64 }
 	bySector := map[string]*acc{}
@@ -460,7 +460,7 @@ func sectorGains(snapshots []snapshotRow, profiles map[string]*string, notesBySy
 		totalMV += row.marketValue
 		totalCB += row.costBasis
 		totalPnl += row.unrealizedPnl
-		sector := resolveSector(row.symbol, profiles[row.symbol], notesBySymbol[row.symbol])
+		sector := resolveSector(row.symbol, companies[row.symbol], notesBySymbol[row.symbol])
 		a, ok := bySector[sector]
 		if !ok {
 			a = &acc{}
@@ -498,7 +498,7 @@ func sectorGains(snapshots []snapshotRow, profiles map[string]*string, notesBySy
 	}
 }
 
-func buildImportedStocks(rows []snapshotRow, profiles map[string]*string, notesBySymbol map[string][]note, history map[string][]bar, asOf time.Time) ImportedStocksView {
+func buildImportedStocks(rows []snapshotRow, companies map[string]portfolio.Company, notesBySymbol map[string][]note, history map[string][]bar, asOf time.Time) ImportedStocksView {
 	var totalMV, totalCB, totalPnl float64
 	for _, r := range rows {
 		totalMV += r.marketValue
@@ -532,7 +532,7 @@ func buildImportedStocks(rows []snapshotRow, profiles map[string]*string, notesB
 	bySector := map[string]float64{}
 	var order []string
 	for _, r := range rows {
-		s := resolveSector(r.symbol, profiles[r.symbol], notesBySymbol[r.symbol])
+		s := resolveSector(r.symbol, companies[r.symbol], notesBySymbol[r.symbol])
 		if _, ok := bySector[s]; !ok {
 			order = append(order, s)
 		}
@@ -617,7 +617,7 @@ func buildCalendar(rows []snapshotRow, history map[string][]bar, asOf time.Time)
 	return out
 }
 
-func buildWatchlist(symbols []string, profiles map[string]*string, notesBySymbol map[string][]note, targetsBySymbol map[string][]target, top int) WatchlistStatisticsDTO {
+func buildWatchlist(symbols []string, companies map[string]portfolio.Company, notesBySymbol map[string][]note, targetsBySymbol map[string][]target, top int) WatchlistStatisticsDTO {
 	withNotes := 0
 	for _, s := range symbols {
 		if len(notesBySymbol[s]) > 0 {
@@ -627,7 +627,7 @@ func buildWatchlist(symbols []string, profiles map[string]*string, notesBySymbol
 	counts := map[string]float64{}
 	var order []string
 	for _, s := range symbols {
-		sector := resolveSector(s, profiles[s], notesBySymbol[s])
+		sector := resolveSector(s, companies[s], notesBySymbol[s])
 		if _, ok := counts[sector]; !ok {
 			order = append(order, sector)
 		}
@@ -795,25 +795,10 @@ func (r *Repository) loadLatestQuotes(ctx context.Context, symbols []string) (ma
 	return out, nil
 }
 
-// loadProfiles maps each symbol to its most recently updated profile's
-// finnhub_industry (Postgres puts NULL updated_at first, as Fluent did).
-func (r *Repository) loadProfiles(ctx context.Context, symbols []string) (map[string]*string, error) {
-	symbols = uniqueSymbols(symbols)
-	out := map[string]*string{}
-	if len(symbols) == 0 {
-		return out, nil
-	}
-	rows, err := r.q.ProfilesBySymbols(ctx, symbols)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		k := normalizeSymbol(row.Symbol)
-		if _, ok := out[k]; !ok {
-			out[k] = row.FinnhubIndustry
-		}
-	}
-	return out, nil
+// loadCompanies is portfolio.Companies, so every page puts a holding in the
+// same sector.
+func (r *Repository) loadCompanies(ctx context.Context, symbols []string) (map[string]portfolio.Company, error) {
+	return portfolio.Companies(ctx, portfoliodb.New(r.db), uniqueSymbols(symbols))
 }
 
 func (r *Repository) loadPriceHistory(ctx context.Context, symbols []string, period Period, asOf time.Time) (map[string][]bar, error) {
@@ -905,13 +890,13 @@ func uniqueSymbols(values []string) []string {
 }
 
 // resolveSector is portfolio.ResolveSector over the user's notes on symbol.
-func resolveSector(symbol string, industry *string, notes []note) string {
+func resolveSector(symbol string, company portfolio.Company, notes []note) string {
 	var text strings.Builder
 	for _, n := range notes {
 		text.WriteString(portfolio.NoteText(n.Title, n.Thesis, n.Risks, n.Catalysts))
 		text.WriteByte(' ')
 	}
-	return portfolio.ResolveSector(symbol, industry, text.String())
+	return portfolio.ResolveSector(symbol, company, text.String())
 }
 
 func deref(s *string) string {

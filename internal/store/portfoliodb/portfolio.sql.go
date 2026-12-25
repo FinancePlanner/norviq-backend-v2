@@ -371,6 +371,32 @@ func (q *Queries) DuplicateStockInList(ctx context.Context, arg DuplicateStockIn
 	return items, nil
 }
 
+const fundsAmongSymbols = `-- name: FundsAmongSymbols :many
+SELECT symbol FROM cadence_instrument_types
+WHERE symbol = ANY($1::text[]) AND upper(instrument_type) IN ('ETF', 'MUTUALFUND')
+`
+
+// The symbols the cadence job has stored as a fund (Yahoo's instrumentType).
+func (q *Queries) FundsAmongSymbols(ctx context.Context, symbols []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, fundsAmongSymbols, symbols)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var symbol string
+		if err := rows.Scan(&symbol); err != nil {
+			return nil, err
+		}
+		items = append(items, symbol)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const industriesForSymbols = `-- name: IndustriesForSymbols :many
 SELECT DISTINCT ON (symbol) symbol, finnhub_industry
 FROM profile_cache

@@ -2,6 +2,7 @@ package statistics_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -329,6 +330,38 @@ func TestSectorGains(t *testing.T) {
 	}
 	if s := out.Sectors[0]; s.UnrealizedPnlPercent != 20 || s.WeightPercent != 57.28 {
 		t.Errorf("tech = %+v", s)
+	}
+}
+
+// A fund has its own group here and in the overview, and a newer profile
+// without an industry does not hide an older one that has it.
+func TestSectorsOfFundsAndBlankProfiles(t *testing.T) {
+	e := newEnv(t, true)
+	e.seed(t)
+	e.exec(t, `UPDATE stocks SET symbol = 'VT' WHERE user_id = $1 AND symbol = 'JPM '`, e.user)
+	e.exec(t, `INSERT INTO cadence_instrument_types (symbol, instrument_type, checked_at) VALUES ('VT', 'ETF', now())`)
+	e.exec(t, `INSERT INTO profile_cache (id, provider, symbol, finnhub_industry, created_at, updated_at)
+		VALUES ($1, 'p2', 'XOM', NULL, now(), now() + interval '1 day')`, uuid.New())
+	want := map[string]bool{"Technology": true, "Funds": true, "Energy": true}
+
+	var gains statistics.SectorGainsResponse
+	e.get(t, "/v1/statistics/stocks/sector-gains", &gains)
+	got := map[string]bool{}
+	for _, s := range gains.Sectors {
+		got[s.Sector] = true
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("sector gains = %v, want %v", got, want)
+	}
+
+	var overview statistics.StatisticsDTO
+	e.get(t, "/v1/statistics/overview", &overview)
+	got = map[string]bool{}
+	for _, s := range overview.ImportedStocks.SectorAllocations {
+		got[s.Sector] = true
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("overview = %v, want %v", got, want)
 	}
 }
 

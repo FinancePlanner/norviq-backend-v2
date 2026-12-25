@@ -30,7 +30,7 @@ type receiptEnv struct {
 	t   *testing.T
 }
 
-func newReceiptEnv(t *testing.T, provider OCRProvider, aiEnv map[string]string) *receiptEnv {
+func newReceiptEnv(t *testing.T, provider OCRProvider, aiEnv map[string]string, mutate ...func(*server.Deps)) *receiptEnv {
 	t.Helper()
 	if provider == nil {
 		provider = DisabledOCRProvider{}
@@ -42,13 +42,13 @@ func newReceiptEnv(t *testing.T, provider OCRProvider, aiEnv map[string]string) 
 	app := testutil.NewApp(t, []server.Feature{
 		expenses.Feature{Entitlements: &bypass},
 		Feature{Provider: provider, Entitlements: &entitlements.Config{}},
-	}, func(d *server.Deps) {
+	}, append(mutate, func(d *server.Deps) {
 		p, err := ai.New(ai.Options{Env: ai.MapEnv(aiEnv), Logger: slog.New(slog.DiscardHandler), DB: d.DB, HTTP: &http.Client{}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		aiplatform.SetPlatform(d, p)
-	})
+	})...)
 	return &receiptEnv{app: app, t: t}
 }
 
@@ -312,4 +312,21 @@ func TestReceiptImportCommit(t *testing.T) {
 	if r := e.app.Do(http.MethodPost, "/v1/expenses/import/receipts/commit", e.user(false), map[string]any{"items": items[:1]}); r.Status < 400 {
 		t.Fatalf("free user: %d %s", r.Status, r.Body)
 	}
+}
+
+// A second run answers with the line skipped instead of imported.
+func TestReceiptCommitReplaysAcrossATokenRefresh(t *testing.T) {
+	rdb := testutil.NewMemRedis()
+	e := newReceiptEnv(t, nil, nil, testutil.WithRedis(rdb))
+	user := e.app.CreateUser("rcpt_retry@example.com")
+	if _, err := e.app.Deps.DB.Exec(t.Context(),
+		`INSERT INTO entitlements (id, user_id, level, created_at, updated_at) VALUES ($1, $2, 'pro', now(), now())`, uuid.New(), user); err != nil {
+		t.Fatal(err)
+	}
+	e.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
+		Scopes: []string{"expenses:write"},
+		New: func() (string, any) {
+			return "/v1/expenses/import/receipts/commit", map[string]any{"items": []any{commitItem("Pão "+uuid.NewString(), 2.1, "2026-09-01", nil)}}
+		},
+	})
 }

@@ -107,7 +107,7 @@ type testBank struct {
 	stub *stub
 }
 
-func newTestBank(t *testing.T, mutate func(*Settings)) *testBank {
+func newTestBank(t *testing.T, mutate func(*Settings), deps ...func(*server.Deps)) *testBank {
 	t.Helper()
 	st := newStub(t)
 	pemText, _ := testPEM(t)
@@ -121,7 +121,7 @@ func newTestBank(t *testing.T, mutate func(*Settings)) *testBank {
 	}
 	app := testutil.NewApp(t, []server.Feature{Feature{
 		Settings: &s, HTTP: st.srv.Client(), Entitlements: &entitlements.Config{BypassBilling: true},
-	}})
+	}}, deps...)
 	bank, err := Shared(app.Deps)
 	if err != nil {
 		t.Fatal(err)

@@ -34,7 +34,7 @@ type importEnv struct {
 	t   *testing.T
 }
 
-func newImportEnv(t *testing.T, provider AnalysisProvider, ent entitlements.Config) *importEnv {
+func newImportEnv(t *testing.T, provider AnalysisProvider, ent entitlements.Config, mutate ...func(*server.Deps)) *importEnv {
 	t.Helper()
 	if provider == nil {
 		provider = DisabledProvider{}
@@ -43,13 +43,13 @@ func newImportEnv(t *testing.T, provider AnalysisProvider, ent entitlements.Conf
 	app := testutil.NewApp(t, []server.Feature{
 		expenses.Feature{Entitlements: &bypass},
 		Feature{Provider: provider, Entitlements: &ent},
-	}, func(d *server.Deps) {
+	}, append(mutate, func(d *server.Deps) {
 		p, err := ai.New(ai.Options{Env: ai.MapEnv(map[string]string{}), Logger: slog.New(slog.DiscardHandler), DB: d.DB, HTTP: &http.Client{}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		aiplatform.SetPlatform(d, p)
-	})
+	})...)
 	return &importEnv{app: app, t: t}
 }
 
@@ -368,6 +368,20 @@ func TestRefusesDoubleCommit(t *testing.T) {
 	a := e.upload(token)
 	e.commit(token, a, nil, http.StatusOK)
 	e.commit(token, a, nil, http.StatusConflict)
+}
+
+// A second run is refused: the session is already applied.
+func TestCommitReplaysAcrossATokenRefresh(t *testing.T) {
+	rdb := testutil.NewMemRedis()
+	e := newImportEnv(t, nil, entitlements.Config{BypassBilling: true}, testutil.WithRedis(rdb))
+	user := e.app.CreateUser("xlsx_retry@example.com")
+	e.app.CheckIdempotentWrite(rdb, user, testutil.IdempotentWrite{
+		Scopes: []string{"expenses:write"}, FirstPartyOnly: true,
+		New: func() (string, any) {
+			a := e.upload(e.app.Token(user))
+			return "/v1/expenses/import/spreadsheet/" + a.SessionID + "/commit", decision(a, nil)
+		},
+	})
 }
 
 func TestHonoursRowExclusions(t *testing.T) {

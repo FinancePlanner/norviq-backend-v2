@@ -122,8 +122,8 @@ func New(d *server.Deps, s Settings, client *http.Client, now func() time.Time) 
 }
 
 // Register implements server.Feature, mirroring routes.swift: the bank
-// group's rate limit and idempotency run before BankController's own
-// authenticator; the callbacks and the Plaid webhook sit at the root.
+// group's rate limit runs before BankController's own authenticator (Vapor ran
+// idempotency there too); the callbacks and the Plaid webhook sit at the root.
 func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	var bank *Bank
 	var err error
@@ -157,11 +157,18 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 
 	group := []echo.MiddlewareFunc{
 		d.Limiter.Limit(30, time.Minute, "ratelimit:banks"),
-		d.Limiter.Idempotency("idempotency:banks"),
 		d.Auth.Scoped(), auth.Guard(),
 	}
 	read := slices.Concat(group, []echo.MiddlewareFunc{auth.RequireScope(auth.ScopeIntegrationsRead, auth.ScopeBankRead)})
-	write := slices.Concat(group, []echo.MiddlewareFunc{auth.RequireScope(auth.ScopeIntegrationsWrite)})
+	write := slices.Concat(group, []echo.MiddlewareFunc{
+		auth.RequireScope(auth.ScopeIntegrationsWrite),
+		// Last, so a replay is keyed on the user and this mount never answers
+		// a credential the checks above refuse. The global mount runs before
+		// them, and two overlapping requests can both run: the key is stored
+		// after the handler, not claimed before it. See docs/MIGRATION.md.
+		// Reads never replay.
+		d.Limiter.Idempotency("idempotency:banks"),
+	})
 
 	g := r.V1.Group("/banks")
 	g.GET("/institutions", h.listInstitutions, read...)

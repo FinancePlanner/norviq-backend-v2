@@ -76,7 +76,8 @@ replica** until the bus is moved to Redis.
 ## Shared state with Vapor's formats
 
 Redis keys and values (rate-limit buckets, idempotency keys, caches, the AI
-daily cap), sealed secrets and env variable names are Vapor's, unchanged.
+daily cap), sealed secrets and env variable names are Vapor's, unchanged
+except for the per-user idempotency keys below.
 That is why the code reads `DATABASE_*`, `JWT_SECRET` and the feature flags
 under Vapor's names.
 The config loader ignores env variables it does not know, so leftovers in the
@@ -115,6 +116,30 @@ Vapor bugs were ported faithfully unless they are listed here or in
   mounts, so a repeated key on `/v1/expenses` and similar routes ran the write
   again from the 2026-10-30 cutover. Keys from that window were never stored,
   so a retry of a write from then is not replayed.
+- **Idempotency by user, where the user is known** (`middleware/ratelimit.go`):
+  Vapor keyed a replay on the `Authorization` header, so a retry sent after a
+  token refresh ran the write again. Every group mount
+  (`/v1/brokers`, `/v1/pilot-follows`, receipt commit, spreadsheet import,
+  `/v1/banks`) now runs after the authenticator and keys a first-party session
+  on its user id; personal access and OAuth tokens keep a key each. Vapor ran
+  the last three before the authenticator; here they run after the scope
+  checks too, so those three mounts never replay to a credential the route
+  would have refused. Brokers and pilots still check the scope after the
+  replay, as in Vapor: a scoped token can get its own stored response, and
+  only its own. No mount claims the key before the handler: a response is
+  stored once the handler has answered, so two overlapping requests with one
+  key can both run.
+- **The global idempotency mount is unchanged, on purpose**: it still runs
+  before any authenticator and keys on the `Authorization` header, as in
+  Vapor. Two limits follow. A route with no group mount (`/v1/expenses`,
+  `/v1/transactions`, `/v1/stocks`, ...) runs a retry again after a token
+  refresh. And on every route, the same token with the same key gets its own
+  stored response for 24 hours even if the token has since expired, been
+  revoked or lost the scope; it can never get another credential's. Moving
+  this mount behind authentication is deferred. Clients that already send keys
+  on routes only it covers: web (`/v1/terminal-positions`, `/v1/articles`) and
+  `norviq-mcp` (expenses, transactions, stocks and more). MCP's tokens are
+  scoped, so they would keep a key per token even after the move.
 - **Enable Banking pagination** fails a fetch whose provider sends a
   continuation key it already sent in that fetch (back to back or in a
   cycle), instead of looping until shutdown.

@@ -122,6 +122,34 @@ func (q *Queries) ConsumePasswordResetToken(ctx context.Context, arg ConsumePass
 	return result.RowsAffected(), nil
 }
 
+const consumeRefreshToken = `-- name: ConsumeRefreshToken :one
+UPDATE refresh_tokens SET revoked_at = $1::timestamptz
+WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > $1::timestamptz
+RETURNING id, user_id, token_hash, expires_at, revoked_at, created_at, family_id
+`
+
+type ConsumeRefreshTokenParams struct {
+	Now       time.Time
+	TokenHash string
+}
+
+// Claims a live token for rotation. The check and the revocation are one
+// statement, so concurrent refreshes with one token get one row between them.
+func (q *Queries) ConsumeRefreshToken(ctx context.Context, arg ConsumeRefreshTokenParams) (RefreshToken, error) {
+	row := q.db.QueryRow(ctx, consumeRefreshToken, arg.Now, arg.TokenHash)
+	var i RefreshToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+		&i.FamilyID,
+	)
+	return i, err
+}
+
 const countRecentPasswordResetTokens = `-- name: CountRecentPasswordResetTokens :one
 SELECT count(*) FROM password_reset_tokens WHERE user_id = $1 AND created_at >= $2
 `
@@ -151,11 +179,20 @@ func (q *Queries) DeletePasswordResetTokensExpiredBy(ctx context.Context, expire
 }
 
 const deleteRefreshTokensDeadBy = `-- name: DeleteRefreshTokensDeadBy :execrows
-DELETE FROM refresh_tokens WHERE expires_at <= $1 OR revoked_at IS NOT NULL
+DELETE FROM refresh_tokens
+WHERE (revoked_at IS NULL AND expires_at <= $1::timestamptz) OR revoked_at <= $2::timestamptz
 `
 
-func (q *Queries) DeleteRefreshTokensDeadBy(ctx context.Context, expiresAt time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteRefreshTokensDeadBy, expiresAt)
+type DeleteRefreshTokensDeadByParams struct {
+	Now           time.Time
+	RevokedBefore time.Time
+}
+
+// A revoked token stays until revoked_before, expired or not: a client that
+// lost the answer to a refresh still holds it, and logout finds the live token
+// through it.
+func (q *Queries) DeleteRefreshTokensDeadBy(ctx context.Context, arg DeleteRefreshTokensDeadByParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRefreshTokensDeadBy, arg.Now, arg.RevokedBefore)
 	if err != nil {
 		return 0, err
 	}
@@ -320,8 +357,8 @@ func (q *Queries) InsertPasswordResetToken(ctx context.Context, arg InsertPasswo
 
 const insertRefreshToken = `-- name: InsertRefreshToken :exec
 
-INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at)
-VALUES ($1, $2, $3, $4, NULL, $5)
+INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at, family_id)
+VALUES ($1, $2, $3, $4, NULL, $5, $6)
 `
 
 type InsertRefreshTokenParams struct {
@@ -330,10 +367,12 @@ type InsertRefreshTokenParams struct {
 	TokenHash string
 	ExpiresAt time.Time
 	CreatedAt time.Time
+	FamilyID  *uuid.UUID
 }
 
 // Sign-in state: refresh tokens, password reset codes, MFA challenges and
 // OAuth sign-in flows (AuthRepository in Vapor).
+// family_id is NULL for a new sign-in; a rotated token carries its family's.
 func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error {
 	_, err := q.db.Exec(ctx, insertRefreshToken,
 		arg.ID,
@@ -341,6 +380,7 @@ func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshToken
 		arg.TokenHash,
 		arg.ExpiresAt,
 		arg.CreatedAt,
+		arg.FamilyID,
 	)
 	return err
 }
@@ -386,6 +426,27 @@ type LockPasswordResetTokenParams struct {
 func (q *Queries) LockPasswordResetToken(ctx context.Context, arg LockPasswordResetTokenParams) error {
 	_, err := q.db.Exec(ctx, lockPasswordResetToken, arg.ID, arg.UsedAt, arg.LockedUntil)
 	return err
+}
+
+const lockRefreshTokenUser = `-- name: LockRefreshTokenUser :one
+SELECT u.id FROM users u
+JOIN refresh_tokens t ON t.user_id = u.id
+WHERE t.token_hash = $1
+FOR NO KEY UPDATE OF u
+`
+
+// Locks the row of the user a refresh token belongs to. Whatever rotates or
+// revokes a user's refresh tokens takes that row first, in its transaction:
+// password and email changes by updating it, account deletion by deleting it.
+// So they take turns: none misses a token another one is still inserting, and
+// they cannot deadlock over the tokens. The hourly cleanup does not take it: it
+// only deletes tokens that are already dead. NO KEY, so inserts that only
+// reference the user do not wait.
+func (q *Queries) LockRefreshTokenUser(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockRefreshTokenUser, tokenHash)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const mFAChallengeByID = `-- name: MFAChallengeByID :one
@@ -558,18 +619,28 @@ func (q *Queries) ResendMFAChallenge(ctx context.Context, arg ResendMFAChallenge
 	return i, err
 }
 
-const revokeRefreshToken = `-- name: RevokeRefreshToken :exec
-UPDATE refresh_tokens SET revoked_at = $2 WHERE id = $1
+const revokeRefreshTokenFamily = `-- name: RevokeRefreshTokenFamily :execrows
+UPDATE refresh_tokens f SET revoked_at = $1::timestamptz
+FROM refresh_tokens p
+WHERE p.token_hash = $2 AND p.user_id = f.user_id
+  AND COALESCE(p.family_id, p.id) = COALESCE(f.family_id, f.id)
+  AND f.revoked_at IS NULL
 `
 
-type RevokeRefreshTokenParams struct {
-	ID        uuid.UUID
-	RevokedAt *time.Time
+type RevokeRefreshTokenFamilyParams struct {
+	Now       time.Time
+	TokenHash string
 }
 
-func (q *Queries) RevokeRefreshToken(ctx context.Context, arg RevokeRefreshTokenParams) error {
-	_, err := q.db.Exec(ctx, revokeRefreshToken, arg.ID, arg.RevokedAt)
-	return err
+// Ends the presented token's sign-in: that token and all rotated from the same
+// first one. Writes live tokens only: locking the spent ones as well could
+// deadlock with the cleanup that deletes them.
+func (q *Queries) RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefreshTokenFamilyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeRefreshTokenFamily, arg.Now, arg.TokenHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const validOAuthFlow = `-- name: ValidOAuthFlow :one
@@ -599,31 +670,6 @@ func (q *Queries) ValidOAuthFlow(ctx context.Context, arg ValidOAuthFlowParams) 
 		&i.CreatedAt,
 		&i.Purpose,
 		&i.UserID,
-	)
-	return i, err
-}
-
-const validRefreshToken = `-- name: ValidRefreshToken :one
-SELECT id, user_id, token_hash, expires_at, revoked_at, created_at FROM refresh_tokens
-WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2
-LIMIT 1
-`
-
-type ValidRefreshTokenParams struct {
-	TokenHash string
-	ExpiresAt time.Time
-}
-
-func (q *Queries) ValidRefreshToken(ctx context.Context, arg ValidRefreshTokenParams) (RefreshToken, error) {
-	row := q.db.QueryRow(ctx, validRefreshToken, arg.TokenHash, arg.ExpiresAt)
-	var i RefreshToken
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.TokenHash,
-		&i.ExpiresAt,
-		&i.RevokedAt,
-		&i.CreatedAt,
 	)
 	return i, err
 }

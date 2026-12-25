@@ -438,15 +438,22 @@ func randomURLSafeString(length int) string {
 }
 
 func (s *service) makeAuthResponse(ctx context.Context, u *users.User) (*AuthResponse, error) {
+	return s.issueSession(ctx, identitydb.New(s.d.DB), u, nil)
+}
+
+// issueSession mints an access token and stores a new refresh token through q,
+// which may be a transaction's. family is nil for a new sign-in.
+func (s *service) issueSession(ctx context.Context, q *identitydb.Queries, u *users.User, family *uuid.UUID) (*AuthResponse, error) {
 	now := s.now()
 	token, err := s.signer.Mint(u.ID, now.Add(time.Duration(s.cfg.JWTExpiresIn)*time.Second), now)
 	if err != nil {
 		return nil, err
 	}
 	refresh := randomURLSafe(32)
-	if err := identitydb.New(s.d.DB).InsertRefreshToken(ctx, identitydb.InsertRefreshTokenParams{
+	if err := q.InsertRefreshToken(ctx, identitydb.InsertRefreshTokenParams{
 		ID: uuid.New(), UserID: u.ID, TokenHash: users.HashToken(refresh),
 		ExpiresAt: now.Add(time.Duration(s.cfg.RefreshExpiresIn) * time.Second), CreatedAt: now,
+		FamilyID: family,
 	}); err != nil {
 		return nil, err
 	}
@@ -469,31 +476,89 @@ func (s *service) refresh(c *echo.Context) error {
 	if err := requireStrings("refreshToken", p.RefreshToken); err != nil {
 		return err
 	}
-	ctx := c.Request().Context()
-	now := s.now()
-	q := identitydb.New(s.d.DB)
-	stored, err := q.ValidRefreshToken(ctx, identitydb.ValidRefreshTokenParams{TokenHash: users.HashToken(*p.RefreshToken), ExpiresAt: now})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return unauthorized("Invalid refresh token")
-	}
-	if err != nil {
-		return err
-	}
-	u, err := s.requireUser(ctx, stored.UserID, "User not found")
-	if err != nil {
-		return err
-	}
-	if u.SessionsValidAfter != nil && stored.CreatedAt.Before(*u.SessionsValidAfter) {
-		return unauthorized("Invalid refresh token")
-	}
-	if err := q.RevokeRefreshToken(ctx, identitydb.RevokeRefreshTokenParams{ID: stored.ID, RevokedAt: &now}); err != nil {
-		return err
-	}
-	resp, err := s.makeAuthResponse(ctx, u)
+	resp, err := s.rotateRefreshToken(c.Request().Context(), users.HashToken(*p.RefreshToken))
 	if err != nil {
 		return err
 	}
 	return httpx.OK(c, resp)
+}
+
+// rotateRefreshToken spends a refresh token and issues its replacement in one
+// transaction. Concurrent calls queue on the user's row and only the first
+// finds the token live. A failure rolls the spending back, so the client can
+// retry with the token it still holds.
+func (s *service) rotateRefreshToken(ctx context.Context, tokenHash string) (*AuthResponse, error) {
+	var resp *AuthResponse
+	err := pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
+		q := identitydb.New(tx)
+		// The user's row first; see the query.
+		if _, err := q.LockRefreshTokenUser(ctx, tokenHash); errors.Is(err, pgx.ErrNoRows) {
+			return unauthorized("Invalid refresh token")
+		} else if err != nil {
+			return err
+		}
+		spent, err := q.ConsumeRefreshToken(ctx, identitydb.ConsumeRefreshTokenParams{TokenHash: tokenHash, Now: s.now()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return unauthorized("Invalid refresh token")
+		}
+		if err != nil {
+			return err
+		}
+		u, err := s.users.ByID(ctx, tx, spent.UserID)
+		if err != nil {
+			return err
+		}
+		if u == nil {
+			return unauthorized("User not found")
+		}
+		if u.SessionsValidAfter != nil && spent.CreatedAt.Before(*u.SessionsValidAfter) {
+			return unauthorized("Invalid refresh token")
+		}
+		family := spent.FamilyID
+		if family == nil {
+			family = &spent.ID
+		}
+		resp, err = s.issueSession(ctx, q, u, family)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// logout ends the sign-in the given refresh token belongs to: that token and
+// every token rotated from the same sign-in, so a refresh racing the logout
+// leaves nothing live. The user's other sign-ins stay. It takes no session, so
+// a client whose access token has expired can still sign out, and it answers
+// 204 whether or not the token existed, so it reveals nothing. The access
+// token stays valid until it expires; the client drops it.
+func (s *service) logout(c *echo.Context) error {
+	var p refreshRequest
+	if err := httpx.Decode(c, &p); err != nil {
+		return err
+	}
+	if err := requireStrings("refreshToken", p.RefreshToken); err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	hash := users.HashToken(*p.RefreshToken)
+	var revoked int64
+	if err := pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
+		q := identitydb.New(tx)
+		if _, err := q.LockRefreshTokenUser(ctx, hash); errors.Is(err, pgx.ErrNoRows) {
+			return nil // no such token
+		} else if err != nil {
+			return err
+		}
+		n, err := q.RevokeRefreshTokenFamily(ctx, identitydb.RevokeRefreshTokenFamilyParams{TokenHash: hash, Now: s.now()})
+		revoked = n
+		return err
+	}); err != nil {
+		return err
+	}
+	s.log.Info("auth.logout", "revoked", revoked)
+	return c.NoContent(http.StatusNoContent)
 }
 
 // --- password reset ---------------------------------------------------------
@@ -647,7 +712,9 @@ func (s *service) resetPassword(c *echo.Context) error {
 		if n == 0 {
 			return errResetCodeSpent // a concurrent request used or locked it
 		}
-		return users.RevokeAllTokens(ctx, tx, u.ID, nil, now)
+		// The time now, not the start of the request: the update above may have
+		// waited for a refresh, whose access token must fall before the cutoff.
+		return users.RevokeAllTokens(ctx, tx, u.ID, nil, s.now())
 	})
 	if errors.Is(err, errResetCodeSpent) {
 		return unauthorized(invalid)

@@ -28,10 +28,16 @@ type Querier interface {
 	ConsumeActiveMFAChallenges(ctx context.Context, arg ConsumeActiveMFAChallengesParams) error
 	ConsumeMFAChallenge(ctx context.Context, arg ConsumeMFAChallengeParams) (int64, error)
 	ConsumePasswordResetToken(ctx context.Context, arg ConsumePasswordResetTokenParams) (int64, error)
+	// Claims a live token for rotation. The check and the revocation are one
+	// statement, so concurrent refreshes with one token get one row between them.
+	ConsumeRefreshToken(ctx context.Context, arg ConsumeRefreshTokenParams) (RefreshToken, error)
 	CountActivePersonalAccessTokens(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountRecentPasswordResetTokens(ctx context.Context, arg CountRecentPasswordResetTokensParams) (int64, error)
 	DeletePasswordResetTokensExpiredBy(ctx context.Context, expiresAt time.Time) (int64, error)
-	DeleteRefreshTokensDeadBy(ctx context.Context, expiresAt time.Time) (int64, error)
+	// A revoked token stays until revoked_before, expired or not: a client that
+	// lost the answer to a refresh still holds it, and logout finds the live token
+	// through it.
+	DeleteRefreshTokensDeadBy(ctx context.Context, arg DeleteRefreshTokensDeadByParams) (int64, error)
 	DeleteUserMessagingLinkCodes(ctx context.Context, userID uuid.UUID) error
 	DeleteUserMessagingLinks(ctx context.Context, userID uuid.UUID) error
 	DeleteUserPortfolioShareLinks(ctx context.Context, userID uuid.UUID) error
@@ -51,6 +57,7 @@ type Querier interface {
 	InsertPersonalAccessToken(ctx context.Context, arg InsertPersonalAccessTokenParams) error
 	// Sign-in state: refresh tokens, password reset codes, MFA challenges and
 	// OAuth sign-in flows (AuthRepository in Vapor).
+	// family_id is NULL for a new sign-in; a rotated token carries its family's.
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
 	InsertWebAuthnCredential(ctx context.Context, arg InsertWebAuthnCredentialParams) error
 	// Passkeys (WebAuthnService in Vapor).
@@ -58,6 +65,14 @@ type Querier interface {
 	InsertWebAuthnRegisterChallenge(ctx context.Context, arg InsertWebAuthnRegisterChallengeParams) error
 	LatestActivePasswordResetToken(ctx context.Context, arg LatestActivePasswordResetTokenParams) (PasswordResetToken, error)
 	LockPasswordResetToken(ctx context.Context, arg LockPasswordResetTokenParams) error
+	// Locks the row of the user a refresh token belongs to. Whatever rotates or
+	// revokes a user's refresh tokens takes that row first, in its transaction:
+	// password and email changes by updating it, account deletion by deleting it.
+	// So they take turns: none misses a token another one is still inserting, and
+	// they cannot deadlock over the tokens. The hourly cleanup does not take it: it
+	// only deletes tokens that are already dead. NO KEY, so inserts that only
+	// reference the user do not wait.
+	LockRefreshTokenUser(ctx context.Context, tokenHash string) (uuid.UUID, error)
 	MFAChallengeByID(ctx context.Context, id uuid.UUID) (MfaChallenge, error)
 	MarkOAuthFlowUsed(ctx context.Context, arg MarkOAuthFlowUsedParams) error
 	OAuthAuthorizationFlowByCodeHash(ctx context.Context, codeHash *string) (OauthAuthorizationFlow, error)
@@ -76,11 +91,13 @@ type Querier interface {
 	ResendMFAChallenge(ctx context.Context, arg ResendMFAChallengeParams) (MfaChallenge, error)
 	RevokeOAuthTokenFamily(ctx context.Context, arg RevokeOAuthTokenFamilyParams) error
 	RevokePersonalAccessToken(ctx context.Context, arg RevokePersonalAccessTokenParams) error
-	RevokeRefreshToken(ctx context.Context, arg RevokeRefreshTokenParams) error
+	// Ends the presented token's sign-in: that token and all rotated from the same
+	// first one. Writes live tokens only: locking the spent ones as well could
+	// deadlock with the cleanup that deletes them.
+	RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefreshTokenFamilyParams) (int64, error)
 	SetOAuthTokenRevoked(ctx context.Context, arg SetOAuthTokenRevokedParams) error
 	SetWebAuthnSignCount(ctx context.Context, arg SetWebAuthnSignCountParams) error
 	ValidOAuthFlow(ctx context.Context, arg ValidOAuthFlowParams) (OauthFlow, error)
-	ValidRefreshToken(ctx context.Context, arg ValidRefreshTokenParams) (RefreshToken, error)
 	WebAuthnCredentialByCredentialID(ctx context.Context, credentialID string) (WebauthnCredential, error)
 	WebAuthnLoginChallengeByBytes(ctx context.Context, challenge []byte) (WebauthnLoginChallenge, error)
 	WebAuthnRegisterChallengeByBytes(ctx context.Context, arg WebAuthnRegisterChallengeByBytesParams) (WebauthnRegisterChallenge, error)

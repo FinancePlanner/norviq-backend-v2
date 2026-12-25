@@ -174,7 +174,13 @@ func TestOAuthSecuresUnverifiedSquatterAccount(t *testing.T) {
 	}
 	flow, state := h.startFlow("google", "")
 	h.stub.set("google", map[string]any{"sub": "victim", "email": "victim@example.com", "email_verified": true})
-	expect(t, h.exchange("google", flow, state, "", nil), 200, "")
+	expect(t, h.Do("GET", "/v1/auth/me", squatter.Token, nil), 200, "")
+	r := h.exchange("google", flow, state, "", nil)
+	expect(t, r, 200, "")
+	// The takeover ends every session but the one it opens.
+	var owner AuthResponse
+	r.JSON(t, &owner)
+	expect(t, h.Do("GET", "/v1/auth/me", owner.Token, nil), 200, "")
 	expect(t, h.Do("POST", "/v1/auth/login", "", map[string]any{"email": "victim@example.com", "password": goodPassword}), 401, "Invalid email or password")
 	expect(t, h.Do("GET", "/v1/auth/me", squatter.Token, nil), 401, "")
 	expect(t, h.Do("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": squatter.RefreshToken}), 401, "Invalid refresh token")

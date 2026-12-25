@@ -30,12 +30,6 @@ FROM quote_cache
 WHERE symbol = ANY(@symbols::text[])
 ORDER BY symbol, as_of DESC;
 
--- name: ProfilesBySymbols :many
-SELECT symbol, finnhub_industry
-FROM profile_cache
-WHERE symbol = ANY(@symbols::text[])
-ORDER BY updated_at DESC;
-
 -- name: PriceHistoryBySymbols :many
 -- from_date is NULL for no lower bound. Both bounds compare a date column
 -- with a timestamptz, as Fluent's bound Date did.

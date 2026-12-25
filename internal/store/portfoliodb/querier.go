@@ -34,6 +34,8 @@ type Querier interface {
 	DeletePortfolioList(ctx context.Context, id uuid.UUID) error
 	DeleteStock(ctx context.Context, id uuid.UUID) error
 	DuplicateStockInList(ctx context.Context, arg DuplicateStockInListParams) ([]Stock, error)
+	// The symbols the cadence job has stored as a fund (Yahoo's instrumentType).
+	FundsAmongSymbols(ctx context.Context, symbols []string) ([]string, error)
 	// The newest stored company profile of each symbol that names an industry.
 	IndustriesForSymbols(ctx context.Context, symbols []string) ([]IndustriesForSymbolsRow, error)
 	InsertShareLink(ctx context.Context, arg InsertShareLinkParams) (PortfolioShareLink, error)

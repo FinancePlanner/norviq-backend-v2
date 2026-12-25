@@ -24,6 +24,11 @@ FROM profile_cache
 WHERE symbol = ANY(sqlc.arg(symbols)::text[]) AND finnhub_industry <> ''
 ORDER BY symbol, updated_at DESC NULLS LAST;
 
+-- name: FundsAmongSymbols :many
+-- The symbols the cadence job has stored as a fund (Yahoo's instrumentType).
+SELECT symbol FROM cadence_instrument_types
+WHERE symbol = ANY(sqlc.arg(symbols)::text[]) AND upper(instrument_type) IN ('ETF', 'MUTUALFUND');
+
 -- MARK: performance
 
 -- name: SnapshotsForUserLists :many

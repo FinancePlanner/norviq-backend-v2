@@ -20,7 +20,6 @@ type Querier interface {
 	// from_date is NULL for no lower bound. Both bounds compare a date column
 	// with a timestamptz, as Fluent's bound Date did.
 	PriceHistoryBySymbols(ctx context.Context, arg PriceHistoryBySymbolsParams) ([]PriceHistoryBySymbolsRow, error)
-	ProfilesBySymbols(ctx context.Context, symbols []string) ([]ProfilesBySymbolsRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

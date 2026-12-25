@@ -11,16 +11,57 @@ import (
 // UnknownSector is the sector of a holding nothing is known about.
 const UnknownSector = "Unknown"
 
+// FundsSector groups the funds that belong to no single sector.
+const FundsSector = "Funds"
+
+// Company is what is stored about a symbol that says which sector it is in.
+type Company struct {
+	Industry *string
+	Fund     bool
+}
+
 // ResolveSector is the sector of a holding: its company's industry when that
 // maps to one, else a guess from the user's research notes, else the sector
-// ETF prefixes. notes is all the text of the user's notes on the symbol.
-func ResolveSector(symbol string, industry *string, notes string) string {
-	if industry != nil {
-		if s, ok := SectorFromIndustry(*industry); ok {
+// ETF prefixes, else FundsSector for a fund. notes is all the text of the
+// user's notes on the symbol.
+func ResolveSector(symbol string, company Company, notes string) string {
+	if company.Industry != nil {
+		if s, ok := SectorFromIndustry(*company.Industry); ok {
 			return s
 		}
 	}
-	return sectorFromNotes(symbol, notes)
+	s := sectorFromNotes(symbol, notes)
+	if s == UnknownSector && company.Fund {
+		return FundsSector
+	}
+	return s
+}
+
+// Companies reads the stored industry and fund type of each normalized
+// symbol. It never asks a provider: a symbol nobody has looked up yet has no
+// entry.
+func Companies(ctx context.Context, q *portfoliodb.Queries, symbols []string) (map[string]Company, error) {
+	out := make(map[string]Company, len(symbols))
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	profiles, err := q.IndustriesForSymbols(ctx, symbols)
+	if err != nil {
+		return nil, err
+	}
+	for i := range profiles {
+		out[NormalizeSymbol(profiles[i].Symbol)] = Company{Industry: profiles[i].FinnhubIndustry}
+	}
+	funds, err := q.FundsAmongSymbols(ctx, symbols)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range funds {
+		c := out[s]
+		c.Fund = true
+		out[s] = c
+	}
+	return out, nil
 }
 
 // industrySectors maps a word in a Finnhub industry to its sector. The first
@@ -112,9 +153,8 @@ func NoteText(title *string, thesis string, risks, catalysts *string) string {
 	return strings.Join(parts, " ")
 }
 
-// holdingSectors is the sector of each symbol, from the stored company
-// profiles and userID's research notes. It never asks the market provider: a
-// company nobody has looked up yet falls back to the notes.
+// holdingSectors is the sector of each symbol, from what is stored about it
+// and the user's research notes.
 func holdingSectors(ctx context.Context, q *portfoliodb.Queries, params portfoliodb.ResearchNotesForSymbolsParams) (map[string]string, error) {
 	out := make(map[string]string, len(params.Symbols))
 	if len(params.Symbols) == 0 {
@@ -129,16 +169,12 @@ func holdingSectors(ctx context.Context, q *portfoliodb.Queries, params portfoli
 		n := &rows[i]
 		notes[NormalizeSymbol(n.Symbol)] += " " + NoteText(n.Title, n.Thesis, n.Risks, n.Catalysts)
 	}
-	profiles, err := q.IndustriesForSymbols(ctx, params.Symbols)
+	companies, err := Companies(ctx, q, params.Symbols)
 	if err != nil {
 		return nil, err
 	}
-	industries := make(map[string]*string, len(profiles))
-	for i := range profiles {
-		industries[NormalizeSymbol(profiles[i].Symbol)] = profiles[i].FinnhubIndustry
-	}
 	for _, s := range params.Symbols {
-		out[s] = ResolveSector(s, industries[s], notes[s])
+		out[s] = ResolveSector(s, companies[s], notes[s])
 	}
 	return out, nil
 }

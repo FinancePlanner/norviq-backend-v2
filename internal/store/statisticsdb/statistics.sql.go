@@ -233,35 +233,3 @@ func (q *Queries) PriceHistoryBySymbols(ctx context.Context, arg PriceHistoryByS
 	}
 	return items, nil
 }
-
-const profilesBySymbols = `-- name: ProfilesBySymbols :many
-SELECT symbol, finnhub_industry
-FROM profile_cache
-WHERE symbol = ANY($1::text[])
-ORDER BY updated_at DESC
-`
-
-type ProfilesBySymbolsRow struct {
-	Symbol          string
-	FinnhubIndustry *string
-}
-
-func (q *Queries) ProfilesBySymbols(ctx context.Context, symbols []string) ([]ProfilesBySymbolsRow, error) {
-	rows, err := q.db.Query(ctx, profilesBySymbols, symbols)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ProfilesBySymbolsRow{}
-	for rows.Next() {
-		var i ProfilesBySymbolsRow
-		if err := rows.Scan(&i.Symbol, &i.FinnhubIndustry); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}

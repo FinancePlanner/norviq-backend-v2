@@ -246,6 +246,18 @@ func sessionOn(market, day string) (s MarketSession, ok, known bool) {
 	return s, true, true
 }
 
+// NYSETradingDay reports whether the New York Stock Exchange opens on day
+// (yyyy-MM-dd). Early closes count as open. Past the calendar's last covered
+// day every weekday counts, so a holiday there reads as a trading day.
+func NYSETradingDay(day string) bool {
+	d, err := time.Parse(time.DateOnly, day)
+	if err != nil || d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+		return false
+	}
+	s, ok, _ := sessionOn("nyse", day)
+	return !ok || s.Status != SessionClosed
+}
+
 // marketOf is instrumentMetas[symbol].market ("" when unmapped).
 func marketOf(symbol string) string { return instrumentMetas[symbol].market }
 

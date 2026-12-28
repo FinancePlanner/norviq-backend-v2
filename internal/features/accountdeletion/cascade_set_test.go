@@ -86,6 +86,7 @@ group_messages.deleted_by n
 groups.owner_id n
 holding_risk_profiles.user_id c
 market_brief_notification_preferences.user_id c
+market_mood_notification_preferences.user_id c
 messaging_link_codes.user_id c
 messaging_links.user_id c
 messaging_preferences.user_id c

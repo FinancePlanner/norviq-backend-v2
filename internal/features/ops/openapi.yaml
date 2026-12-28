@@ -2414,6 +2414,82 @@ paths:
           description: Unauthorized
         '403':
           description: Token lacks the notifications:write scope
+  /v1/market/mood:
+    get:
+      operationId: getMarketMood
+      tags: [MarketData]
+      summary: Fear and greed reading for US stocks
+      description: >-
+        One score per New York session, 0 (extreme fear) to 100 (extreme
+        greed), computed about 45 minutes after the close. It is the average
+        of five inputs, each ranked against its own last 756 sessions. It
+        describes the market and predicts nothing. 404 when the feature is
+        off; `status: pending` until the first reading exists.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketMood'
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '404':
+          description: The feature is off
+  /v1/market/mood/notifications:
+    get:
+      operationId: getMarketMoodNotificationPreferences
+      tags: [Notifications]
+      summary: Market mood alert opt-in
+      description: Off (`enabled false`, `en`) until the user opts in.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketMoodNotificationPreferences'
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the notifications:read scope
+        '404':
+          description: The feature is off
+    put:
+      operationId: updateMarketMoodNotificationPreferences
+      tags: [Notifications]
+      summary: Turn market mood alerts on or off
+      description: >-
+        One push when two closes in a row share a band other than neutral, and
+        that band is on the other side from the last alert or deeper than it.
+        About 12 a year.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarketMoodNotificationPreferences'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketMoodNotificationPreferences'
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the notifications:write scope
+        '404':
+          description: The feature is off
   /v1/news/ticker:
     get:
       operationId: getNewsTicker
@@ -16550,6 +16626,85 @@ components:
         unsubscribed: { type: boolean }
       required: [unsubscribed]
     MarketBriefNotificationPreferences:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        language:
+          type: string
+          enum: [en, pt-PT]
+          description: Language of the push. Anything starting with `pt` is stored as `pt-PT`; anything else as `en`.
+      required: [enabled, language]
+    MarketMoodBand:
+      type: string
+      enum: [extreme_fear, fear, neutral, greed, extreme_greed]
+      description: Under 25, under 45, 45 to 55, up to 75, above 75.
+    MarketMoodInput:
+      type: object
+      properties:
+        key:
+          type: string
+          enum: [trend, volatility, breadth, treasuries, junk]
+        score:
+          type: integer
+          description: Rank from 0 (fear) to 100 (greed) in the input's own last 756 sessions.
+        value:
+          type: number
+          description: >-
+            Raw value as a fraction. `trend`: S&P 500 against its 125-day
+            average. `volatility`: VIX against its 50-day average, sign
+            flipped. `breadth`: share of 150 large caps above their 50-day
+            average. `treasuries` and `junk`: 20-day return of the S&P 500 and
+            of high-yield bonds, less that of 7 to 10 year Treasuries.
+      required: [key, score, value]
+    MarketMoodComparison:
+      type: object
+      properties:
+        period:
+          type: string
+          enum: [previous_close, week, month, year]
+        score: { type: integer }
+        band:
+          $ref: '#/components/schemas/MarketMoodBand'
+        asOf: { type: string, format: date }
+      required: [period, score, band, asOf]
+    MarketMood:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [pending, ready]
+          description: Only `status` is present while pending.
+        score: { type: integer, minimum: 0, maximum: 100 }
+        band:
+          $ref: '#/components/schemas/MarketMoodBand'
+        source:
+          type: string
+          description: Who computed the score. `norviq` is our own.
+        asOf:
+          type: string
+          format: date
+          description: The New York session the reading is for.
+        comparisons:
+          type: array
+          description: Earlier readings of the same source. One without a reading is left out.
+          items:
+            $ref: '#/components/schemas/MarketMoodComparison'
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/MarketMoodInput'
+        history:
+          type: array
+          description: Up to a year of readings, oldest first, the newest included.
+          items:
+            type: object
+            properties:
+              date: { type: string, format: date }
+              score: { type: integer }
+            required: [date, score]
+      required: [status]
+    MarketMoodNotificationPreferences:
       type: object
       properties:
         enabled:

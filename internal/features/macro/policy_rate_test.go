@@ -92,7 +92,7 @@ func TestEuroAreaPolicyRateIsDepositRate(t *testing.T) {
 		if got.Value != 3.15 || got.AsOf != "2026-03-11" || got.Source != "ecb" {
 			t.Errorf("%s: %+v", c, got)
 		}
-		// The change is against the previous decision, not the day before.
+		// The change is against the previous rate, not the day before.
 		if got.PreviousValue == nil || *got.PreviousValue != 4.5 {
 			t.Errorf("%s: previous %v, want 4.5", c, got.PreviousValue)
 		}

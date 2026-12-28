@@ -295,11 +295,13 @@ func (s *LiveDailySources) Bars(ctx context.Context, symbol string) *DailyBarSer
 }
 
 // Macro implements DailySources: the latest period and the one before it,
-// within the last half year.
+// within the last half year. The ECB rate has no such limit: its series has a
+// point only when the rate changes, and the last one stays in force until then.
 func (s *LiveDailySources) Macro(ctx context.Context, country, key string) *DailyMacroReading {
 	since, ok := DailyAddDays(-190, lisbonDate(s.now()))
 	var from *string
-	if ok {
+	ecbRate := country == string(macro.EA) && key == macro.KeyPolicyRate
+	if ok && !ecbRate {
 		from = &since
 	}
 	points, err := s.MacroRepo.Series(ctx, country, key, from, nil, 2)

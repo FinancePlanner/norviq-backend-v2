@@ -347,10 +347,9 @@ type ECB struct {
 }
 
 // NewECB returns the enrichment with its defaults. The "B" series has one
-// observation per rate decision, on the same dates as the refinancing rate
-// stored before it, so every old value is replaced and the change from the
-// previous point is the last decision. The daily "D" series would always show
-// no change.
+// observation per rate change, on the same dates as the refinancing rate stored
+// before it, so those values are replaced and the change from the previous point
+// is the last move. The daily "D" series would always show no change.
 func NewECB(client *http.Client, logger *slog.Logger) *ECB {
 	return &ECB{BaseURL: ECBBaseURL, SeriesPath: "/FM/B.U2.EUR.4F.KR.DFR.LEV", YearsBack: 8, Client: client, Logger: logger}
 }

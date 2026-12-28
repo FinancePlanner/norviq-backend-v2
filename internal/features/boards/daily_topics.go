@@ -598,7 +598,7 @@ func DailyMacro(angle string, in DailyMacroInputs) *DailyCandidate {
 			return nil
 		}
 		sheet.rate("Fed funds target, upper bound", &fed.Value)
-		sheet.rate("ECB main refinancing rate", &ecb.Value)
+		sheet.rate("ECB deposit facility rate", &ecb.Value)
 		sheet.points("Fed rate minus ECB rate", f64(fed.Value-ecb.Value))
 		if cpi := in.USCPI; cpi != nil {
 			sheet.rate("US CPI inflation ("+month(cpi)+")", &cpi.Value)
@@ -639,7 +639,7 @@ func DailyMacro(angle string, in DailyMacroInputs) *DailyCandidate {
 		}
 		if fed, ecb := in.FedRate, in.ECBRate; fed != nil && ecb != nil {
 			sheet.rate("Fed funds target, upper bound", &fed.Value)
-			sheet.rate("ECB main refinancing rate", &ecb.Value)
+			sheet.rate("ECB deposit facility rate", &ecb.Value)
 		}
 	default:
 		return nil
@@ -781,7 +781,7 @@ func DailyWeekAhead(events []macro.WorldEvent, earnings []DailyEarnings, in Dail
 		sheet.rate("Fed funds target, upper bound", &in.FedRate.Value)
 	}
 	if in.ECBRate != nil {
-		sheet.rate("ECB main refinancing rate", &in.ECBRate.Value)
+		sheet.rate("ECB deposit facility rate", &in.ECBRate.Value)
 	}
 	if sheet.figures < 3 {
 		return nil

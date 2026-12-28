@@ -2465,6 +2465,53 @@ paths:
           description: Token lacks the market:read scope
         '404':
           description: The feature is off
+  /v1/market/share/{card}:
+    get:
+      operationId: getMarketShareImage
+      tags: [MarketData]
+      summary: A Markets card as an image to post
+      description: >-
+        A 1080×1350 PNG of the market mood, the heat map or the day's top
+        movers, dated with the session it describes. The heat map and the
+        movers cover the 150 largest US companies, so the movers differ from
+        the whole-market lists in `/v1/market/overview`. The image is the same
+        for every caller; send `If-None-Match` to avoid downloading it again.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: card
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [mood, heatmap, movers]
+        - name: lang
+          in: query
+          description: Language of the texts. Anything unknown is English.
+          schema:
+            type: string
+            enum: [en, pt-PT]
+            default: en
+      responses:
+        '200':
+          description: OK
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: The image has not changed
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '404':
+          description: No such card, or no market mood reading
+        '502':
+          description: Market prices are temporarily unavailable
+        '503':
+          description: Too many images are being drawn; try again shortly
   /v1/market/mood/notifications:
     get:
       operationId: getMarketMoodNotificationPreferences

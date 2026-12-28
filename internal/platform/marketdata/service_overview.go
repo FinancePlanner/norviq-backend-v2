@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Overview cache keys, shared with Vapor.
@@ -12,9 +13,11 @@ const (
 	OverviewStaleKey   = "market:overview:v1:stale"
 	overviewStaleTTL   = 86400
 	overviewMoverLimit = 15
-	// overviewHeatmapKey/TTL cache the heatmap apart from the overview.
-	overviewHeatmapKey = "market:overview:heatmap:v2"
-	overviewHeatmapTTL = 300
+	// largeCapsKey/TTL cache the heatmap's prices apart from the overview.
+	largeCapsKey = "market:largecaps:v1"
+	largeCapsTTL = 300
+	// largeCapsTimeout bounds one fill, sixteen calls in a row.
+	largeCapsTimeout = 30 * time.Second
 )
 
 var overviewIndices = []struct{ index, proxy, label string }{
@@ -140,35 +143,65 @@ func (s *Service) overviewMovers(ctx context.Context, gainers bool) []MarketMove
 	return out
 }
 
-// overviewHeatmap is the cap-weighted heatmap of the fixed US large-cap
-// universe (USLargeCaps), priced from Yahoo spark (LargeCapSession). It is
-// cached on its own for overviewHeatmapTTL, longer than the overview's 60 s,
-// so overview traffic never turns into more than sixteen Yahoo calls per
-// five minutes. It used FMP's screener and multi-symbol quote until our
-// plan started answering 402 on both.
+// LargeCapSnapshot is the US large-cap universe priced for one session.
+type LargeCapSnapshot struct {
+	Rows []LargeCapMover `json:"rows"`
+	// FetchedAt is when the prices were read, in unix seconds.
+	FetchedAt int64 `json:"fetchedAt"`
+}
+
+// LargeCaps prices the fixed US large-cap universe (USLargeCaps) from Yahoo
+// spark (LargeCapSession). It is cached on its own for largeCapsTTL, longer
+// than the overview's 60 s, and concurrent misses share one fill, so the heat
+// map and the share images together never turn into more than sixteen Yahoo
+// calls per five minutes. An empty result is an error and is never cached.
+func (s *Service) LargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
+	var snap LargeCapSnapshot
+	if s.Cache.Get(ctx, largeCapsKey, &snap) && len(snap.Rows) > 0 {
+		return snap, nil
+	}
+	// The fill is shared, so one caller hanging up must not fail the others.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), largeCapsTimeout)
+	defer cancel()
+	v, err, _ := s.largeCapsFlight.Do("", func() (any, error) {
+		// A fill may have finished between the read above and this one.
+		var snap LargeCapSnapshot
+		if s.Cache.Get(ctx, largeCapsKey, &snap) && len(snap.Rows) > 0 {
+			return snap, nil
+		}
+		universe, err := USLargeCaps()
+		if err != nil {
+			return LargeCapSnapshot{}, err
+		}
+		rows, err := LargeCapSession(ctx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
+		if err != nil {
+			return LargeCapSnapshot{}, err
+		}
+		snap = LargeCapSnapshot{Rows: rows, FetchedAt: s.now().Unix()}
+		s.Cache.Set(ctx, largeCapsKey, snap, largeCapsTTL)
+		return snap, nil
+	})
+	if err != nil {
+		return LargeCapSnapshot{}, err
+	}
+	return v.(LargeCapSnapshot), nil
+}
+
+// overviewHeatmap is the cap-weighted heatmap of LargeCaps. It used FMP's
+// screener and multi-symbol quote until our plan started answering 402 on both.
 func (s *Service) overviewHeatmap(ctx context.Context) []MarketHeatmapTile {
-	var tiles []MarketHeatmapTile
-	if s.Cache.Get(ctx, overviewHeatmapKey, &tiles) {
-		return tiles
-	}
-	universe, err := USLargeCaps()
+	snap, err := s.LargeCaps(ctx)
 	if err != nil {
-		s.logger().Warn("market.overview heatmap universe failed", "error", err)
+		s.logger().Warn("market.overview heatmap failed", "error", err)
 		return []MarketHeatmapTile{}
 	}
-	rows, err := LargeCapSession(ctx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
-	if err != nil {
-		s.logger().Warn("market.overview heatmap quotes failed", "error", err)
-		return []MarketHeatmapTile{}
-	}
-	tiles = make([]MarketHeatmapTile, 0, len(rows))
-	for _, r := range rows {
+	tiles := make([]MarketHeatmapTile, 0, len(snap.Rows))
+	for _, r := range snap.Rows {
 		sector := strings.TrimSpace(r.Sector)
 		if sector == "" {
 			sector = "Other"
 		}
 		tiles = append(tiles, MarketHeatmapTile{Symbol: r.Symbol, Name: r.Name, Sector: sector, MarketCap: r.MarketCap, ChangePct: r.ChangePct})
 	}
-	s.Cache.Set(ctx, overviewHeatmapKey, tiles, overviewHeatmapTTL)
 	return tiles
 }

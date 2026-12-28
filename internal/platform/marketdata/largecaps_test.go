@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -223,8 +224,35 @@ func TestOverviewHeatmapDegrades(t *testing.T) {
 	if tiles := s.overviewHeatmap(context.Background()); tiles == nil || len(tiles) != 0 {
 		t.Fatalf("no quotes: %+v", tiles)
 	}
-	var cached []MarketHeatmapTile
-	if c.Get(context.Background(), overviewHeatmapKey, &cached) {
+	var cached LargeCapSnapshot
+	if c.Get(context.Background(), largeCapsKey, &cached) {
 		t.Fatal("an empty heatmap must not be cached")
+	}
+}
+
+// Callers arriving together, and the heat map after them, share one fetch,
+// and what the cache gives back still knows its session.
+func TestLargeCapsSharesOneFetch(t *testing.T) {
+	f := &fakeSpark{names: map[string]sparkName{"AAPL": {prev: 100, price: 101}}}
+	at := time.Date(2026, 12, 28, 19, 5, 0, 0, time.UTC)
+	s := &Service{Spark: f, Cache: cache.NewMemory(), Now: func() time.Time { return at }}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, err := s.LargeCaps(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	snap, err := s.LargeCaps(context.Background())
+	if err != nil || len(snap.Rows) != 1 || snap.Rows[0].Timestamp != sparkToday || snap.FetchedAt != at.Unix() {
+		t.Errorf("cached: %+v %v", snap, err)
+	}
+	if tiles := s.overviewHeatmap(context.Background()); len(tiles) != 1 {
+		t.Errorf("tiles %+v", tiles)
+	}
+	if len(f.calls) != 16 {
+		t.Errorf("%d Yahoo calls, want 16", len(f.calls))
 	}
 }

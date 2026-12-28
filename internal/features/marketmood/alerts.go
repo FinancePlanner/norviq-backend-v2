@@ -177,7 +177,7 @@ func alertText(rs []Reading, language string) (title, body string) {
 	name := bandNames[newest.Band]
 	var weekAgo *Reading
 	for _, c := range Comparisons(rs) {
-		if c.Period == periodWeek {
+		if c.Period == PeriodWeek {
 			weekAgo = &c.Reading
 		}
 	}

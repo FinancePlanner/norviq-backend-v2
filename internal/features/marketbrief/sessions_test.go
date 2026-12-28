@@ -157,3 +157,18 @@ func TestCalendarExpiring(t *testing.T) {
 		t.Errorf("bad day: %v", got)
 	}
 }
+
+func TestNYSEClose(t *testing.T) {
+	for day, want := range map[string]string{
+		"2026-12-28": "2026-12-28T16:00:00-05:00",
+		"2026-12-24": "2026-12-24T13:00:00-05:00", // early close
+		"2026-07-15": "2026-07-15T16:00:00-04:00",
+	} {
+		if got := NYSEClose(day).Format(time.RFC3339); got != want {
+			t.Errorf("%s: %s, want %s", day, got, want)
+		}
+	}
+	if got := NYSEClose("tomorrow"); !got.IsZero() {
+		t.Errorf("malformed day: %s", got)
+	}
+}

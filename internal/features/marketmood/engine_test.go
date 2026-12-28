@@ -208,7 +208,7 @@ func TestComparisons(t *testing.T) {
 func TestComparisonsAtMonthEnd(t *testing.T) {
 	rs := []Reading{reading("2027-02-26", 1), reading("2027-03-03", 2), reading("2027-03-30", 3), reading("2027-03-31", 4)}
 	got := Comparisons(rs)
-	if len(got) != 2 || got[1].Period != periodMonth || got[1].Date != "2027-02-26" {
+	if len(got) != 2 || got[1].Period != PeriodMonth || got[1].Date != "2027-02-26" {
 		t.Errorf("a month before 31 March: %+v", got)
 	}
 	if d := monthsBefore(time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC), 12).Format(time.DateOnly); d != "2027-02-28" {

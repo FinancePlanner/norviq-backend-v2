@@ -225,10 +225,10 @@ func round(x float64) int { return int(math.Round(x)) }
 
 // Comparison periods.
 const (
-	periodPreviousClose = "previous_close"
-	periodWeek          = "week"
-	periodMonth         = "month"
-	periodYear          = "year"
+	PeriodPreviousClose = "previous_close"
+	PeriodWeek          = "week"
+	PeriodMonth         = "month"
+	PeriodYear          = "year"
 )
 
 // Comparison is an earlier reading shown beside the newest one.
@@ -249,7 +249,7 @@ func Comparisons(rs []Reading) []Comparison {
 	if len(rs) < 2 {
 		return out
 	}
-	out = append(out, Comparison{periodPreviousClose, rs[len(rs)-2]})
+	out = append(out, Comparison{PeriodPreviousClose, rs[len(rs)-2]})
 	newest, err := time.Parse(time.DateOnly, rs[len(rs)-1].Date)
 	if err != nil {
 		return out
@@ -258,9 +258,9 @@ func Comparisons(rs []Reading) []Comparison {
 		period string
 		at     time.Time
 	}{
-		{periodWeek, newest.AddDate(0, 0, -7)},
-		{periodMonth, monthsBefore(newest, 1)},
-		{periodYear, monthsBefore(newest, 12)},
+		{PeriodWeek, newest.AddDate(0, 0, -7)},
+		{PeriodMonth, monthsBefore(newest, 1)},
+		{PeriodYear, monthsBefore(newest, 12)},
 	} {
 		on, oldest := p.at.Format(time.DateOnly), p.at.AddDate(0, 0, -comparisonSlack).Format(time.DateOnly)
 		for i := len(rs) - 1; i >= 0 && rs[i].Date >= oldest; i-- {

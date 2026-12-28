@@ -258,6 +258,26 @@ func NYSETradingDay(day string) bool {
 	return !ok || s.Status != SessionClosed
 }
 
+// NYSEClose is when the New York Stock Exchange closes on day (yyyy-MM-dd):
+// 16:00 New York, or the calendar's time on an early close. The zero time for
+// a malformed day.
+func NYSEClose(day string) time.Time {
+	loc, err := time.LoadLocation(sessionCalendars["nyse"].zone)
+	if err != nil {
+		return time.Time{}
+	}
+	at, err := time.ParseInLocation("2006-01-02 15:04", day+" 16:00", loc)
+	if err != nil {
+		return time.Time{}
+	}
+	if s, ok, _ := sessionOn("nyse", day); ok && s.CloseAt != nil {
+		if early, err := time.Parse(time.RFC3339, *s.CloseAt); err == nil {
+			return early.In(loc)
+		}
+	}
+	return at
+}
+
 // marketOf is instrumentMetas[symbol].market ("" when unmapped).
 func marketOf(symbol string) string { return instrumentMetas[symbol].market }
 

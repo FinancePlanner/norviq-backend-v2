@@ -77,8 +77,7 @@ type closeTolerance struct{ prev, last float64 }
 const agreeCents = 0.015
 
 var (
-	// sessionTolerance is for data that is published once, after the close,
-	// when the readings match.
+	// sessionTolerance is for a closed market, when the readings match.
 	sessionTolerance = closeTolerance{prev: 1e-4, last: 1e-4}
 	// liveTolerance is for prices shown while the market is open. Then the
 	// official previous close and the previous daily bar differ by up to 0.15%
@@ -105,25 +104,50 @@ var (
 // are never read. Chunks that fail are skipped; it errors when no name at
 // all came back.
 func LargeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, logger *slog.Logger, logKey string) ([]LargeCapMover, error) {
-	rows, _, err := largeCapSession(ctx, spark, universe, sessionTolerance, logger, logKey)
-	return rows, err
+	p, err := priceLargeCaps(ctx, spark, universe, logger, logKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.agreed) == 0 {
+		return nil, fmt.Errorf("large caps: no usable quotes (%d disagreed)", len(p.live))
+	}
+	return p.agreed, nil
 }
 
-// largeCapSession is LargeCapSession that also says how many chunks failed,
-// for a caller that must not pass a part of the universe off as all of it.
-func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, tol closeTolerance, logger *slog.Logger, logKey string) (rows []LargeCapMover, failed int, err error) {
+// pricedLargeCaps is one reading of the universe.
+type pricedLargeCaps struct {
+	// agreed holds the names within sessionTolerance, live those within
+	// liveTolerance: agreed and more.
+	agreed, live []LargeCapMover
+	// failed is how many chunks Yahoo did not answer for.
+	failed int
+}
+
+// best is agreed, unless that lost over a tenth of the names, as it does while
+// the market is open. After the close the wider limit would only let in names
+// that went ex-dividend, whose change it can turn from a loss into a gain.
+func (p pricedLargeCaps) best() []LargeCapMover {
+	if 10*len(p.agreed) >= 9*len(p.live) {
+		return p.agreed
+	}
+	return p.live
+}
+
+// priceLargeCaps reads universe as LargeCapSession describes. It errors when no
+// name at all is within liveTolerance.
+func priceLargeCaps(ctx context.Context, spark SparkSource, universe []LargeCap, logger *slog.Logger, logKey string) (out pricedLargeCaps, err error) {
 	if spark == nil {
-		return nil, 0, errors.New("large caps: no spark source")
+		return out, errors.New("large caps: no spark source")
 	}
 	if len(universe) == 0 {
-		return nil, 0, errors.New("large caps: empty universe")
+		return out, errors.New("large caps: empty universe")
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
-		return nil, 0, err
+		return out, err
 	}
 	day := func(ts int64) string { return time.Unix(ts, 0).In(ny).Format("2006-01-02") }
 
@@ -138,13 +162,13 @@ func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap
 		chunks++
 		oneDay, err := spark.Spark(ctx, symbols, "1d")
 		if err != nil {
-			failed++
+			out.failed++
 			lastErr = err
 			continue
 		}
 		fiveDay, err := spark.Spark(ctx, symbols, "5d")
 		if err != nil {
-			failed++
+			out.failed++
 			lastErr = err
 			continue
 		}
@@ -159,22 +183,32 @@ func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap
 			lastB := len(b.Closes) - 1
 			prev := a.ChartPreviousClose
 			if prev <= 0 || day(b.Timestamps[lastB]) != day(ts) ||
-				!closesAgree(b.Closes[lastB], price, tol.last) || !closesAgree(b.Closes[lastB-1], prev, tol.prev) {
+				!liveTolerance.agree(b.Closes[lastB], price, b.Closes[lastB-1], prev) {
 				disagreed++
 				continue
 			}
-			rows = append(rows, LargeCapMover{
+			row := LargeCapMover{
 				Symbol: c.Symbol, Name: c.Name, Sector: c.Sector, Price: price,
 				ChangePct: (price/prev - 1) * 100, MarketCap: c.MarketCap, Timestamp: ts,
-			})
+			}
+			out.live = append(out.live, row)
+			if sessionTolerance.agree(b.Closes[lastB], price, b.Closes[lastB-1], prev) {
+				out.agreed = append(out.agreed, row)
+			}
 		}
 	}
 	logger.Info(logKey, "requested", len(universe), "received", received,
-		"kept", len(rows), "disagreed", disagreed, "failed_chunks", failed)
-	if len(rows) == 0 {
-		return nil, failed, errors.Join(fmt.Errorf("large caps: no usable quotes (%d of %d chunks failed, %d disagreed)", failed, chunks, disagreed), lastErr)
+		"agreed", len(out.agreed), "live", len(out.live), "disagreed", disagreed, "failed_chunks", out.failed)
+	if len(out.live) == 0 {
+		return out, errors.Join(fmt.Errorf("large caps: no usable quotes (%d of %d chunks failed, %d disagreed)", out.failed, chunks, disagreed), lastErr)
 	}
-	return rows, failed, nil
+	return out, nil
+}
+
+// agree is whether both pairs of readings, last price and previous close, are
+// within the tolerance.
+func (tol closeTolerance) agree(lastA, lastB, prevA, prevB float64) bool {
+	return closesAgree(lastA, lastB, tol.last) && closesAgree(prevA, prevB, tol.prev)
 }
 
 // closesAgree is whether a and b are within the fraction tol of each other, or

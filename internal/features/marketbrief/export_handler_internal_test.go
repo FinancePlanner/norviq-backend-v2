@@ -75,20 +75,29 @@ func TestRenderConcurrencyIsBounded(t *testing.T) {
 	}
 }
 
-// With every slot taken for longer than the limit, the answer is "busy", not
-// a server error.
+// When no slot comes free, or a render takes longer than the limit, the answer
+// is "busy", not a server error.
 func TestBusyRendererAnswers503(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		prev := renderSlots
-		renderSlots = make(chan struct{}, 1)
-		renderSlots <- struct{}{}
-		defer func() { renderSlots = prev }()
-		_, err := NewRenderCache(1, nil).PNG(context.Background(), "k", func() ([]byte, error) { return nil, nil })
-		var status interface{ StatusCode() int }
-		if !errors.As(err, &status) || status.StatusCode() != http.StatusServiceUnavailable {
-			t.Errorf("%T %v", err, err)
-		}
-		time.Sleep(exportFillTimeout)
-		synctest.Wait() // the fill has read renderSlots before it is put back
-	})
+	for name, taken := range map[string]bool{"no slot": true, "slow render": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prev := renderSlots
+				renderSlots = make(chan struct{}, 1)
+				if taken {
+					renderSlots <- struct{}{}
+				}
+				defer func() { renderSlots = prev }()
+				_, err := NewRenderCache(1, nil).PNG(context.Background(), "k", func() ([]byte, error) {
+					time.Sleep(2 * exportFillTimeout)
+					return nil, nil
+				})
+				var status interface{ StatusCode() int }
+				if !errors.As(err, &status) || status.StatusCode() != http.StatusServiceUnavailable {
+					t.Errorf("%T %v", err, err)
+				}
+				time.Sleep(3 * exportFillTimeout)
+				synctest.Wait() // the fill has read renderSlots before it is put back
+			})
+		})
+	}
 }

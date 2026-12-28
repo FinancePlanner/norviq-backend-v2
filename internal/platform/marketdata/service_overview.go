@@ -2,6 +2,9 @@ package marketdata
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +21,10 @@ const (
 	largeCapsTTL = 300
 	// largeCapsPartialTTL is for a snapshot with a failed chunk.
 	largeCapsPartialTTL = 60
+	// largeCapsFailedKey/TTL remember that nothing came back at all, so callers
+	// do not each send Yahoo sixteen more calls while it refuses them.
+	largeCapsFailedKey = "market:largecaps:failed:v1"
+	largeCapsFailedTTL = 30
 	// largeCapsTimeout bounds one fill: sixteen calls in a row, each with the
 	// client's own limit of a few seconds.
 	largeCapsTimeout = 2 * time.Minute
@@ -157,11 +164,12 @@ type LargeCapSnapshot struct {
 }
 
 // LargeCaps prices the fixed US large-cap universe (USLargeCaps) from Yahoo
-// spark (LargeCapSession, with room for prices that move). It is cached on its own, longer than the
-// overview's 60 s, and concurrent misses share one fill, so the heat map and
-// the share images together never turn into more than sixteen Yahoo calls per
-// five minutes. A snapshot with a chunk missing is kept for a minute only. An
-// empty result is an error and is never cached.
+// spark (priceLargeCaps, with room for prices that move while the market is
+// open). It is cached on its own, longer than the overview's 60 s, and
+// concurrent misses share one fill of sixteen Yahoo calls, so the heat map and
+// the share images together ask once per five minutes. A snapshot with a chunk
+// missing is kept for a minute only. An empty result is an error, and for half
+// a minute every caller gets one without asking Yahoo again.
 func (s *Service) LargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
 	if snap, ok := s.cachedLargeCaps(ctx); ok {
 		return snap, nil
@@ -184,10 +192,23 @@ func (s *Service) cachedLargeCaps(ctx context.Context) (snap LargeCapSnapshot, o
 	return snap, ok
 }
 
-func (s *Service) fillLargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
+var errLargeCapsFailed = errors.New("large caps: the last try moments ago got nothing")
+
+func (s *Service) fillLargeCaps(ctx context.Context) (snap LargeCapSnapshot, err error) {
+	// DoChan re-raises a panic where nothing can recover it.
+	defer func() {
+		if p := recover(); p != nil {
+			s.logger().Error("large caps fill panicked", "panic", p, "stack", string(debug.Stack()))
+			snap, err = LargeCapSnapshot{}, fmt.Errorf("large caps: fill panicked: %v", p)
+		}
+	}()
 	// A fill may have finished between the caller's read and this one.
 	if snap, ok := s.cachedLargeCaps(ctx); ok {
 		return snap, nil
+	}
+	var failedLately bool
+	if s.Cache.Get(ctx, largeCapsFailedKey, &failedLately) && failedLately {
+		return LargeCapSnapshot{}, errLargeCapsFailed
 	}
 	universe, err := USLargeCaps()
 	if err != nil {
@@ -195,13 +216,14 @@ func (s *Service) fillLargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, largeCapsTimeout)
 	defer cancel()
-	rows, failed, err := largeCapSession(fetchCtx, s.Spark, universe, liveTolerance, s.logger(), "market_overview_heatmap_quotes")
+	prices, err := priceLargeCaps(fetchCtx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
 	if err != nil {
+		s.Cache.Set(ctx, largeCapsFailedKey, true, largeCapsFailedTTL)
 		return LargeCapSnapshot{}, err
 	}
-	snap := LargeCapSnapshot{Rows: rows, FetchedAt: s.now().Unix(), FailedChunks: failed}
+	snap = LargeCapSnapshot{Rows: prices.best(), FetchedAt: s.now().Unix(), FailedChunks: prices.failed}
 	ttl := largeCapsTTL
-	if failed > 0 {
+	if prices.failed > 0 {
 		ttl = largeCapsPartialTTL
 	}
 	// Not on fetchCtx: prices that took all of its time must still be kept.

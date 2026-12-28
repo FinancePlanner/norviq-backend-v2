@@ -141,6 +141,49 @@ func TestLargeCapsKeepsNamesWhileTheMarketIsOpen(t *testing.T) {
 	}
 }
 
+// After the close the readings match, so a name that is off by a small
+// dividend is left out rather than shown with the wrong sign.
+func TestLargeCapsIsStrictAfterTheClose(t *testing.T) {
+	names := map[string]sparkName{"TXN": {prev: 344.74, price: 344.90, prev5: 345}} // +0.05%, truly -0.03%
+	universe, err := USLargeCaps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range universe[:20] {
+		if c.Symbol != "TXN" {
+			names[c.Symbol] = sparkName{prev: 100, price: 101}
+		}
+	}
+	s := &Service{Spark: &fakeSpark{names: names}, Cache: cache.NewMemory()}
+	snap, err := s.LargeCaps(context.Background())
+	if err != nil || len(snap.Rows) != len(names)-1 || slices.Contains(rowSymbols(snap.Rows), "TXN") {
+		t.Errorf("%v %v", rowSymbols(snap.Rows), err)
+	}
+}
+
+type panicSpark struct{}
+
+func (panicSpark) Spark(context.Context, []string, string) (map[string]yahoochart.SparkSeries, error) {
+	panic("bad answer")
+}
+
+func TestLargeCapsFailure(t *testing.T) {
+	f := &fakeSpark{}
+	c := cache.NewMemory()
+	s := &Service{Spark: f, Cache: c}
+	for range 3 {
+		if _, err := s.LargeCaps(context.Background()); err == nil {
+			t.Fatal("no prices, no error")
+		}
+	}
+	if len(f.calls) != 16 {
+		t.Errorf("%d Yahoo calls for three requests, want 16", len(f.calls))
+	}
+	if _, err := (&Service{Spark: panicSpark{}, Cache: cache.NewMemory()}).LargeCaps(context.Background()); err == nil {
+		t.Error("a panic must be an error")
+	}
+}
+
 func TestLargeCapSessionChunksAndTolerates(t *testing.T) {
 	names := map[string]sparkName{}
 	var syms []string

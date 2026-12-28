@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -405,4 +406,55 @@ func TestSuggestionLookupErrorNeverFailsTheScan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// scanPhoto reads a photo with a stub vision model that answers content.
+func scanPhoto(t *testing.T, content string, history ...past) (DraftResponse, string) {
+	t.Helper()
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": content}}}})
+	}))
+	t.Cleanup(stub.Close)
+	e := newReceiptEnv(t, &VisionOCRProvider{APIKey: "stub-key", BaseURL: stub.URL, Model: "vision-stub", Client: stub.Client()}, nil)
+	token := e.user(true)
+	e.spend(token, history...)
+	r := e.raw("/v1/receipts/ocr", token, "image/jpeg", jpeg)
+	var resp DraftResponse
+	r.JSON(t, &resp)
+	if r.Status != http.StatusOK {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	return resp, string(r.Body)
+}
+
+func TestModelPillarUsedWithoutHistory(t *testing.T) {
+	_, body := scanPhoto(t, `{"merchant":"New shop","pillar":"fun"}`)
+	if !strings.Contains(body, `"suggestion":{"pillar":"fun","basis":"model"}`) || strings.Contains(body, "modelPillar") {
+		t.Fatal(body)
+	}
+}
+
+func TestHistoryBeatsModel(t *testing.T) {
+	resp, body := scanPhoto(t, `{"merchant":"Pingo Doce","pillar":"fun"}`,
+		past{pillar: "fundamentals", day: "2026-09-01", merchant: "Pingo Doce"})
+	if s := resp.Suggestion; s == nil || s.Pillar != "fundamentals" || s.Basis != BasisHistory {
+		t.Fatal(body)
+	}
+}
+
+// A pillar the model got wrong is no pillar; the rest of the receipt stands.
+func TestUnknownModelPillarIgnored(t *testing.T) {
+	for _, pillar := range []string{`"groceries"`, `"Fun"`, `" fun"`, `7`, `{}`, `null`} {
+		t.Run(pillar, func(t *testing.T) {
+			resp, body := scanPhoto(t, `{"merchant":"New shop","pillar":`+pillar+`}`)
+			if !resp.Recognized || *resp.Draft.Merchant != "New shop" || resp.Suggestion != nil {
+				t.Fatal(body)
+			}
+		})
+	}
+}
+
+func TestPillarAloneIsNotAReceipt(t *testing.T) {
+	_, body := scanPhoto(t, `{"merchant":null,"total":null,"taxId":null,"taxTotal":null,"pillar":"fun","lineItems":[]}`)
+	expectBody(t, body, `{"recognized":false}`)
 }

@@ -36,12 +36,16 @@ func (h *handlers) suggestion(c *echo.Context) error {
 }
 
 // draftResponse wraps what a scan read, with a suggestion when it read
-// something.
+// something: from the user's history, else the photo model's pillar.
 func (h *handlers) draftResponse(ctx context.Context, userID uuid.UUID, d *Draft) DraftResponse {
 	if d == nil {
 		return DraftResponse{}
 	}
-	return DraftResponse{Recognized: true, Draft: d, Suggestion: h.suggestFromHistory(ctx, userID, d.TaxID, d.Merchant)}
+	s := h.suggestFromHistory(ctx, userID, d.TaxID, d.Merchant)
+	if s == nil && d.modelPillar != nil {
+		s = &Suggestion{Pillar: *d.modelPillar, Basis: BasisModel}
+	}
+	return DraftResponse{Recognized: true, Draft: d, Suggestion: s}
 }
 
 // suggestFromHistory looks at the user's last receipts with the same tax ID,

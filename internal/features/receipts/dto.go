@@ -39,10 +39,16 @@ type Draft struct {
 	Confidence float64    `json:"confidence"`
 	Source     string     `json:"source"`
 	RawPayload *string    `json:"rawPayload,omitempty"`
+	// modelPillar is the photo model's guess. It only feeds the suggestion.
+	modelPillar *string
 }
 
-// BasisHistory marks a suggestion taken from the user's own past expenses.
-const BasisHistory = "history"
+// BasisHistory marks a suggestion taken from the user's own past expenses,
+// BasisModel one that the photo model guessed.
+const (
+	BasisHistory = "history"
+	BasisModel   = "model"
+)
 
 // Suggestion is the pillar, and the category when there is one, that a
 // scanned receipt probably belongs to. The user can always change it.

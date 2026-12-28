@@ -14013,7 +14013,11 @@ components:
           additionalProperties:
             type: number
             format: double
-        currencyCode: { type: string, minLength: 3, maxLength: 3 }
+        currencyCode:
+          type: string
+          minLength: 3
+          maxLength: 3
+          description: "Absent: an existing month keeps its currency; a new one takes the latest budget's, else USD"
         categoryDriftThreshold: { type: number, format: double, minimum: 0 }
         totalDriftThreshold: { type: number, format: double, minimum: 0 }
         alertsEnabled: { type: boolean }

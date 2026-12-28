@@ -1,6 +1,7 @@
 package marketmood
 
 import (
+	"context"
 	"time"
 
 	"norviq-api/internal/auth"
@@ -68,6 +69,20 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.GET("/notifications", h.preferences, auth.RequireScope(auth.ScopeNotificationsRead))
 	g.PUT("/notifications", h.updatePreferences, auth.RequireScope(auth.ScopeNotificationsWrite))
 	return nil
+}
+
+// Latest is the newest reading and the ones it is compared with. ok is false
+// while the feature is off or has no reading yet.
+func (f Feature) Latest(ctx context.Context, db marketmooddb.DBTX) (r Reading, past []Comparison, ok bool, err error) {
+	s, err := f.settings()
+	if err != nil || !s.enabled() {
+		return Reading{}, nil, false, err
+	}
+	rs, err := loadReadings(ctx, marketmooddb.New(db), f.now().AddDate(0, 0, -readingsDays))
+	if err != nil || len(rs) == 0 {
+		return Reading{}, nil, false, err
+	}
+	return rs[len(rs)-1], Comparisons(rs), true, nil
 }
 
 type handlers struct {

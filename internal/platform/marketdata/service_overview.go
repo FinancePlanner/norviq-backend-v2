@@ -2,8 +2,12 @@ package marketdata
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Overview cache keys, shared with Vapor.
@@ -12,9 +16,18 @@ const (
 	OverviewStaleKey   = "market:overview:v1:stale"
 	overviewStaleTTL   = 86400
 	overviewMoverLimit = 15
-	// overviewHeatmapKey/TTL cache the heatmap apart from the overview.
-	overviewHeatmapKey = "market:overview:heatmap:v2"
-	overviewHeatmapTTL = 300
+	// largeCapsKey/TTL cache the heatmap's prices apart from the overview.
+	largeCapsKey = "market:largecaps:v1"
+	largeCapsTTL = 300
+	// largeCapsPartialTTL is for a snapshot with a failed chunk.
+	largeCapsPartialTTL = 60
+	// largeCapsFailedKey/TTL remember that nothing came back at all, so callers
+	// do not each send Yahoo sixteen more calls while it refuses them.
+	largeCapsFailedKey = "market:largecaps:failed:v1"
+	largeCapsFailedTTL = 30
+	// largeCapsTimeout bounds one fill: sixteen calls in a row, each with the
+	// client's own limit of a few seconds.
+	largeCapsTimeout = 2 * time.Minute
 )
 
 var overviewIndices = []struct{ index, proxy, label string }{
@@ -140,35 +153,99 @@ func (s *Service) overviewMovers(ctx context.Context, gainers bool) []MarketMove
 	return out
 }
 
-// overviewHeatmap is the cap-weighted heatmap of the fixed US large-cap
-// universe (USLargeCaps), priced from Yahoo spark (LargeCapSession). It is
-// cached on its own for overviewHeatmapTTL, longer than the overview's 60 s,
-// so overview traffic never turns into more than sixteen Yahoo calls per
-// five minutes. It used FMP's screener and multi-symbol quote until our
-// plan started answering 402 on both.
-func (s *Service) overviewHeatmap(ctx context.Context) []MarketHeatmapTile {
-	var tiles []MarketHeatmapTile
-	if s.Cache.Get(ctx, overviewHeatmapKey, &tiles) {
-		return tiles
+// LargeCapSnapshot is the US large-cap universe priced for one session.
+type LargeCapSnapshot struct {
+	Rows []LargeCapMover `json:"rows"`
+	// FetchedAt is when the prices were read, in unix seconds.
+	FetchedAt int64 `json:"fetchedAt"`
+	// FailedChunks is how many groups of names Yahoo did not answer for: over
+	// zero, Rows is a part of the universe, maybe without its largest names.
+	FailedChunks int `json:"failedChunks"`
+}
+
+// LargeCaps prices the fixed US large-cap universe (USLargeCaps) from Yahoo
+// spark (priceLargeCaps, with room for prices that move while the market is
+// open). It is cached on its own, longer than the overview's 60 s, and
+// concurrent misses share one fill of sixteen Yahoo calls, so the heat map and
+// the share images together ask once per five minutes. A snapshot with a chunk
+// missing is kept for a minute only. An empty result is an error, and for half
+// a minute every caller gets one without asking Yahoo again.
+func (s *Service) LargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
+	if snap, ok := s.cachedLargeCaps(ctx); ok {
+		return snap, nil
+	}
+	// The fill is shared, so one caller hanging up must not fail the others.
+	ch := s.largeCapsFlight.DoChan("", func() (any, error) { return s.fillLargeCaps(context.WithoutCancel(ctx)) })
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return LargeCapSnapshot{}, res.Err
+		}
+		return res.Val.(LargeCapSnapshot), nil
+	case <-ctx.Done():
+		return LargeCapSnapshot{}, ctx.Err()
+	}
+}
+
+func (s *Service) cachedLargeCaps(ctx context.Context) (snap LargeCapSnapshot, ok bool) {
+	ok = s.Cache.Get(ctx, largeCapsKey, &snap) && len(snap.Rows) > 0
+	return snap, ok
+}
+
+var errLargeCapsFailed = errors.New("large caps: the last try moments ago got nothing")
+
+func (s *Service) fillLargeCaps(ctx context.Context) (snap LargeCapSnapshot, err error) {
+	// DoChan re-raises a panic where nothing can recover it.
+	defer func() {
+		if p := recover(); p != nil {
+			s.logger().Error("large caps fill panicked", "panic", p, "stack", string(debug.Stack()))
+			snap, err = LargeCapSnapshot{}, fmt.Errorf("large caps: fill panicked: %v", p)
+		}
+	}()
+	// A fill may have finished between the caller's read and this one.
+	if snap, ok := s.cachedLargeCaps(ctx); ok {
+		return snap, nil
+	}
+	var failedLately bool
+	if s.Cache.Get(ctx, largeCapsFailedKey, &failedLately) && failedLately {
+		return LargeCapSnapshot{}, errLargeCapsFailed
 	}
 	universe, err := USLargeCaps()
 	if err != nil {
-		s.logger().Warn("market.overview heatmap universe failed", "error", err)
-		return []MarketHeatmapTile{}
+		return LargeCapSnapshot{}, err
 	}
-	rows, err := LargeCapSession(ctx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
+	fetchCtx, cancel := context.WithTimeout(ctx, largeCapsTimeout)
+	defer cancel()
+	prices, err := priceLargeCaps(fetchCtx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
 	if err != nil {
-		s.logger().Warn("market.overview heatmap quotes failed", "error", err)
+		s.Cache.Set(ctx, largeCapsFailedKey, true, largeCapsFailedTTL)
+		return LargeCapSnapshot{}, err
+	}
+	snap = LargeCapSnapshot{Rows: prices.best(), FetchedAt: s.now().Unix(), FailedChunks: prices.failed}
+	ttl := largeCapsTTL
+	if prices.failed > 0 {
+		ttl = largeCapsPartialTTL
+	}
+	// Not on fetchCtx: prices that took all of its time must still be kept.
+	s.Cache.Set(ctx, largeCapsKey, snap, ttl)
+	return snap, nil
+}
+
+// overviewHeatmap is the cap-weighted heatmap of LargeCaps. It used FMP's
+// screener and multi-symbol quote until our plan started answering 402 on both.
+func (s *Service) overviewHeatmap(ctx context.Context) []MarketHeatmapTile {
+	snap, err := s.LargeCaps(ctx)
+	if err != nil {
+		s.logger().Warn("market.overview heatmap failed", "error", err)
 		return []MarketHeatmapTile{}
 	}
-	tiles = make([]MarketHeatmapTile, 0, len(rows))
-	for _, r := range rows {
+	tiles := make([]MarketHeatmapTile, 0, len(snap.Rows))
+	for _, r := range snap.Rows {
 		sector := strings.TrimSpace(r.Sector)
 		if sector == "" {
 			sector = "Other"
 		}
 		tiles = append(tiles, MarketHeatmapTile{Symbol: r.Symbol, Name: r.Name, Sector: sector, MarketCap: r.MarketCap, ChangePct: r.ChangePct})
 	}
-	s.Cache.Set(ctx, overviewHeatmapKey, tiles, overviewHeatmapTTL)
 	return tiles
 }

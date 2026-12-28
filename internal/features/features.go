@@ -53,6 +53,7 @@ import (
 	"norviq-api/internal/features/market"
 	"norviq-api/internal/features/marketbrief"
 	"norviq-api/internal/features/marketmood"
+	"norviq-api/internal/features/marketshare"
 	"norviq-api/internal/features/networth"
 	"norviq-api/internal/features/news"
 	"norviq-api/internal/features/notifications"
@@ -123,6 +124,7 @@ func All(ctx context.Context) []server.Feature {
 		marketbrief.Feature{},
 		// Market mood (/v1/market/mood, behind MARKET_MOOD_ENABLED).
 		marketmood.Feature{},
+		marketshare.Feature{},
 		earnings.Feature{},
 		// MacroController (/v1/macro/*).
 		macro.Feature{},

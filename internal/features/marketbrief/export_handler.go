@@ -122,7 +122,7 @@ func (c *exportCache) fill(ctx context.Context, key string, render func() (expor
 		select {
 		case renderSlots <- struct{}{}:
 		case <-wait.C:
-			return nil, httpx.Abort(http.StatusServiceUnavailable, "Export renderer busy; try again shortly.")
+			return nil, errRendererBusy()
 		}
 		// Released even when render panics: recovered returns normally.
 		defer func() { <-renderSlots }()
@@ -140,8 +140,13 @@ func (c *exportCache) fill(ctx context.Context, key string, render func() (expor
 		}
 		return res.Val.(exportFile), nil
 	case <-ctx.Done():
-		return exportFile{}, ctx.Err()
+		// ctx is detached from the request, so this is only ever the time limit.
+		return exportFile{}, errRendererBusy()
 	}
+}
+
+func errRendererBusy() error {
+	return httpx.Abort(http.StatusServiceUnavailable, "Export renderer busy; try again shortly.")
 }
 
 // recovered runs render and turns a panic into an error, logging its stack.
@@ -157,6 +162,28 @@ func (c *exportCache) recovered(key string, render func() (exportFile, error)) (
 	}()
 	return render()
 }
+
+// RenderCache is the export cache for other features' images. Every one of
+// them, and the brief, renders in the same exportRenderSlots.
+type RenderCache struct{ c *exportCache }
+
+// NewRenderCache keeps at most size rendered images.
+func NewRenderCache(size int, logger *slog.Logger) *RenderCache {
+	return &RenderCache{c: newExportCache(size, logger)}
+}
+
+// PNG returns the cached image for key, or renders it once however many
+// callers ask at the same time.
+func (r *RenderCache) PNG(ctx context.Context, key string, render func() ([]byte, error)) ([]byte, error) {
+	f, err := r.c.fill(ctx, key, func() (exportFile, error) {
+		data, err := render()
+		return exportFile{data: data, mime: "image/png"}, err
+	})
+	return f.data, err
+}
+
+// ETagMatches reports whether an If-None-Match header names etag.
+func ETagMatches(header, etag string) bool { return etagMatches(header, etag) }
 
 // exportHandlers serves the brief's shareable renders. It holds no user,
 // session or preference dependency on purpose: an export is the same bytes

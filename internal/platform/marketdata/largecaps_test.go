@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"norviq-api/internal/platform/cache"
@@ -110,6 +112,75 @@ func TestLargeCapSessionDropsDisagreeingReadings(t *testing.T) {
 	}
 	if r := rows[0]; r.ChangePct < 1.9999 || r.ChangePct > 2.0001 || r.Sector != "Tech" || r.Timestamp != sparkToday {
 		t.Fatalf("row %+v", r)
+	}
+}
+
+// With the market open the two readings are further apart (measured on
+// 2026-12-28): the live snapshot keeps those names, the brief's movers do not.
+func TestLargeCapsKeepsNamesWhileTheMarketIsOpen(t *testing.T) {
+	names := map[string]sparkName{
+		"JPM":  {prev: 311.72, price: 311.405, prev5: 311.5},    // official close and daily bar
+		"LLY":  {prev: 1350.55, price: 1341.09, prev5: 1349.81}, // 0.05% apart
+		"CRWD": {prev: 500, price: 510.6, last5: 510},           // moved between the calls
+		"MO":   {prev: 76.3382, price: 77, prev5: 77.42},        // ex-dividend: 1.4%
+		"AAPL": {prev: 345.67, price: 345.515, prev5: 342.43},   // two sessions back: 0.9%
+	}
+	s := &Service{Spark: &fakeSpark{names: names}, Cache: cache.NewMemory()}
+	snap, err := s.LargeCaps(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rowSymbols(snap.Rows)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"CRWD", "JPM", "LLY"}) {
+		t.Errorf("live snapshot kept %v", got)
+	}
+	rows, err := LargeCapSession(context.Background(), &fakeSpark{names: names}, universeOf("JPM", "LLY", "CRWD", "MO", "AAPL"), nil, "t")
+	if err == nil {
+		t.Errorf("the brief's movers kept %v", rowSymbols(rows))
+	}
+}
+
+// After the close the readings match, so a name that is off by a small
+// dividend is left out rather than shown with the wrong sign.
+func TestLargeCapsIsStrictAfterTheClose(t *testing.T) {
+	names := map[string]sparkName{"TXN": {prev: 344.74, price: 344.90, prev5: 345}} // +0.05%, truly -0.03%
+	universe, err := USLargeCaps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range universe[:20] {
+		if c.Symbol != "TXN" {
+			names[c.Symbol] = sparkName{prev: 100, price: 101}
+		}
+	}
+	s := &Service{Spark: &fakeSpark{names: names}, Cache: cache.NewMemory()}
+	snap, err := s.LargeCaps(context.Background())
+	if err != nil || len(snap.Rows) != len(names)-1 || slices.Contains(rowSymbols(snap.Rows), "TXN") {
+		t.Errorf("%v %v", rowSymbols(snap.Rows), err)
+	}
+}
+
+type panicSpark struct{}
+
+func (panicSpark) Spark(context.Context, []string, string) (map[string]yahoochart.SparkSeries, error) {
+	panic("bad answer")
+}
+
+func TestLargeCapsFailure(t *testing.T) {
+	f := &fakeSpark{}
+	c := cache.NewMemory()
+	s := &Service{Spark: f, Cache: c}
+	for range 3 {
+		if _, err := s.LargeCaps(context.Background()); err == nil {
+			t.Fatal("no prices, no error")
+		}
+	}
+	if len(f.calls) != 16 {
+		t.Errorf("%d Yahoo calls for three requests, want 16", len(f.calls))
+	}
+	if _, err := (&Service{Spark: panicSpark{}, Cache: cache.NewMemory()}).LargeCaps(context.Background()); err == nil {
+		t.Error("a panic must be an error")
 	}
 }
 
@@ -223,8 +294,110 @@ func TestOverviewHeatmapDegrades(t *testing.T) {
 	if tiles := s.overviewHeatmap(context.Background()); tiles == nil || len(tiles) != 0 {
 		t.Fatalf("no quotes: %+v", tiles)
 	}
-	var cached []MarketHeatmapTile
-	if c.Get(context.Background(), overviewHeatmapKey, &cached) {
+	var cached LargeCapSnapshot
+	if c.Get(context.Background(), largeCapsKey, &cached) {
 		t.Fatal("an empty heatmap must not be cached")
 	}
+}
+
+// Callers arriving together, and the heat map after them, share one fetch,
+// and what the cache gives back still knows its session.
+func TestLargeCapsSharesOneFetch(t *testing.T) {
+	f := &fakeSpark{names: map[string]sparkName{"AAPL": {prev: 100, price: 101}}}
+	at := time.Date(2026, 12, 28, 19, 5, 0, 0, time.UTC)
+	s := &Service{Spark: f, Cache: cache.NewMemory(), Now: func() time.Time { return at }}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, err := s.LargeCaps(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	snap, err := s.LargeCaps(context.Background())
+	if err != nil || len(snap.Rows) != 1 || snap.Rows[0].Timestamp != sparkToday || snap.FetchedAt != at.Unix() {
+		t.Errorf("cached: %+v %v", snap, err)
+	}
+	if tiles := s.overviewHeatmap(context.Background()); len(tiles) != 1 {
+		t.Errorf("tiles %+v", tiles)
+	}
+	if len(f.calls) != 16 {
+		t.Errorf("%d Yahoo calls, want 16", len(f.calls))
+	}
+}
+
+// ttlCache records how long each value was kept, and like Redis stores
+// nothing on a context that has ended.
+type ttlCache struct {
+	cache.Cache
+	ttl []int
+}
+
+func (c *ttlCache) Set(ctx context.Context, key string, v any, ttl int) {
+	if ctx.Err() != nil {
+		return
+	}
+	c.ttl = append(c.ttl, ttl)
+	c.Cache.Set(ctx, key, v, ttl)
+}
+
+// slowSpark takes a while for every call and gives up when its context ends.
+type slowSpark struct {
+	fakeSpark
+	each time.Duration
+}
+
+func (f *slowSpark) Spark(ctx context.Context, symbols []string, rng string) (map[string]yahoochart.SparkSeries, error) {
+	select {
+	case <-time.After(f.each):
+		return f.fakeSpark.Spark(ctx, symbols, rng)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestLargeCapsPartialAndSlow(t *testing.T) {
+	names := map[string]sparkName{"AAPL": {prev: 100, price: 101}, "JPM": {prev: 200, price: 196}}
+	t.Run("a failed chunk is said and kept a minute", func(t *testing.T) {
+		c := &ttlCache{Cache: cache.NewMemory()}
+		s := &Service{Spark: &fakeSpark{names: map[string]sparkName{"AAPL": {prev: 100, price: 101}, "GD": {prev: 200, price: 196}}, failOn: map[string]bool{"AAPL": true}}, Cache: c}
+		snap, err := s.LargeCaps(context.Background())
+		if err != nil || snap.FailedChunks != 1 || len(snap.Rows) != 1 || !slices.Equal(c.ttl, []int{60}) {
+			t.Errorf("%+v %v, kept %v", snap, err, c.ttl)
+		}
+	})
+	t.Run("slow answers are whole and kept", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &ttlCache{Cache: cache.NewMemory()}
+			s := &Service{Spark: &slowSpark{fakeSpark{names: names}, 5 * time.Second}, Cache: c}
+			snap, err := s.LargeCaps(context.Background())
+			if err != nil || snap.FailedChunks != 0 || len(snap.Rows) != 2 || !slices.Equal(c.ttl, []int{300}) {
+				t.Errorf("%+v %v, kept %v", snap, err, c.ttl)
+			}
+		})
+	})
+	t.Run("a fill cut short is kept and says so", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &ttlCache{Cache: cache.NewMemory()}
+			s := &Service{Spark: &slowSpark{fakeSpark{names: names}, 11 * time.Second}, Cache: c}
+			if snap, err := s.LargeCaps(context.Background()); err != nil || snap.FailedChunks == 0 || !slices.Equal(c.ttl, []int{60}) {
+				t.Errorf("%+v %v, kept %v", snap, err, c.ttl)
+			}
+		})
+	})
+	t.Run("a caller that leaves does not stop the fill", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := &Service{Spark: &slowSpark{fakeSpark{names: names}, time.Second}, Cache: cache.NewMemory()}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if _, err := s.LargeCaps(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("left early: %v", err)
+			}
+			time.Sleep(20 * time.Second)
+			if _, ok := s.cachedLargeCaps(context.Background()); !ok {
+				t.Error("nothing kept for the next caller")
+			}
+		})
+	})
 }

@@ -46,6 +46,7 @@ type Service struct {
 	Now func() time.Time
 
 	basicFinancialsFlight singleflight.Group
+	largeCapsFlight       singleflight.Group
 }
 
 // ProviderYahoo is the provider name stored with Yahoo's daily bars.

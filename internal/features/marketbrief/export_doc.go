@@ -441,6 +441,9 @@ func shortDate(iso, lang string) string {
 	return weekdaysEN[t.Weekday()] + " " + day + " " + monthsEN[t.Month()-1][:3]
 }
 
+// LongDate is formatLongDate for other features' images.
+func LongDate(iso, lang string) string { return formatLongDate(iso, lang) }
+
 // formatLongDate is "20 November 2026" / "20 de novembro de 2026", from
 // tables: the exports must not depend on locale data. An unreadable date is
 // returned as it came.

@@ -55,6 +55,15 @@ type Querier interface {
 	// Stock.query(on:).filter(\.$userId == userId).all(): no ORDER BY, as Fluent.
 	OverviewStocks(ctx context.Context, userID uuid.UUID) ([]OverviewStocksRow, error)
 	PortfolioListOwned(ctx context.Context, arg PortfolioListOwnedParams) (bool, error)
+	// As ReceiptHistoryByTaxID, for one merchant name, ignoring case and outer
+	// spaces.
+	ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHistoryByMerchantParams) ([]ReceiptHistoryByMerchantRow, error)
+	// The user's expenses from one seller, newest first. An itemized receipt is
+	// one expense per line, so the caller groups the rows into receipts by day and
+	// total, and lets the last 10 vote. Very long receipts can fill the 200 rows,
+	// and then fewer than 10 vote. tax_id is already normalised by
+	// receipts.normalizeTaxID; the stored value gets the same treatment here.
+	ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryByTaxIDParams) ([]ReceiptHistoryByTaxIDRow, error)
 	SearchExpenses(ctx context.Context, arg SearchExpensesParams) ([]Expense, error)
 	SetHouseholdDefaultShare(ctx context.Context, arg SetHouseholdDefaultShareParams) error
 	SetSnapshotRevision(ctx context.Context, arg SetSnapshotRevisionParams) error

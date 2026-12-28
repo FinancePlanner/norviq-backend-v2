@@ -54,6 +54,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeExpensesWrite),
 	}
 	r.V1.POST("/receipts/parse-qr", h.parseQR, write...)
+	// Free, like parse-qr: a client that reads the QR code itself asks here. The
+	// answer comes from past spending, so it also needs the read scope.
+	r.V1.POST("/receipts/suggestion", h.suggestion, append(write, auth.RequireScope(auth.ScopeExpensesRead))...)
 	r.V1.POST("/receipts/ocr", h.ocr, write...)
 	// Batch scan spends one vision call per image: first-party only. Three
 	// photos at 8 MB each outrun the app-wide 10 MB body cap.

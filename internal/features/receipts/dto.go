@@ -39,15 +39,43 @@ type Draft struct {
 	Confidence float64    `json:"confidence"`
 	Source     string     `json:"source"`
 	RawPayload *string    `json:"rawPayload,omitempty"`
+	// modelPillar is the photo model's guess. It only feeds the suggestion.
+	modelPillar *string
 }
 
-// DraftResponse is ReceiptDraftResponse.
+// BasisHistory marks a suggestion taken from the user's own past expenses,
+// BasisModel one that the photo model guessed.
+const (
+	BasisHistory = "history"
+	BasisModel   = "model"
+)
+
+// Suggestion is the pillar, and the category when there is one, that a
+// scanned receipt probably belongs to. The user can always change it.
+type Suggestion struct {
+	Pillar       string  `json:"pillar"`
+	CategoryID   *string `json:"categoryId,omitempty"`
+	CategoryName *string `json:"categoryName,omitempty"`
+	Basis        string  `json:"basis"` // "history" | "model"
+}
+
+// DraftResponse is ReceiptDraftResponse, plus v2's suggestion.
 type DraftResponse struct {
-	Recognized bool   `json:"recognized"`
-	Draft      *Draft `json:"draft,omitempty"`
+	Recognized bool        `json:"recognized"`
+	Draft      *Draft      `json:"draft,omitempty"`
+	Suggestion *Suggestion `json:"suggestion,omitempty"`
 }
 
-func draftResponse(d *Draft) DraftResponse { return DraftResponse{Recognized: d != nil, Draft: d} }
+// suggestionRequest is what a client that read the receipt itself sends:
+// never the QR text, which can hold the buyer's tax number.
+type suggestionRequest struct {
+	TaxID    *string `json:"taxId"`
+	Merchant *string `json:"merchant"`
+}
+
+type suggestionResponse struct {
+	Suggestion *Suggestion `json:"suggestion,omitempty"`
+}
 
 // BatchScanResponse is ReceiptBatchScanResponse.
 type BatchScanResponse struct {

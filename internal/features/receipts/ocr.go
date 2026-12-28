@@ -96,16 +96,21 @@ func (p *VisionOCRProvider) Extract(ctx context.Context, image []byte, contentTy
 	return extracted.ToDraft(), nil
 }
 
-// OCRSystemPrompt is OpenAIVisionReceiptOCRProvider.systemPrompt.
+// OCRSystemPrompt is OpenAIVisionReceiptOCRProvider.systemPrompt, plus v2's
+// pillar key.
 const OCRSystemPrompt = `You extract structured data from a photographed shop receipt. Respond with a ` +
 	`single JSON object and nothing else, using exactly these keys (use null when a ` +
 	`value is not clearly legible — never guess):
 {"merchant": string|null, "total": number|null, "currency": string|null (ISO 4217, e.g. "EUR"), ` +
 	`"date": string|null (YYYY-MM-DD), "taxId": string|null (merchant tax/VAT id), ` +
 	`"taxTotal": number|null (total VAT/tax amount), ` +
+	`"pillar": "fundamentals"|"futureYou"|"fun"|null (fundamentals: groceries, housing, transport, health, bills; ` +
+	`futureYou: education, savings, investing; fun: restaurants, leisure, travel, gifts), ` +
 	`"lineItems": [{"description": string, "amount": number, "quantity": number|null}]}
 Amounts are numbers without currency symbols. If the image is not a receipt, ` +
 	`return all null values and an empty lineItems array.
+"pillar" is the exception to never guessing: choose the best fit from the merchant and the articles, ` +
+	`and use null only when neither is legible or the image is not a receipt.
 
 lineItems rules:
 - One entry per purchased article, in the order printed.
@@ -121,6 +126,7 @@ lineItems rules:
 type ExtractedReceipt struct {
 	Merchant, Currency, Date, TaxID *string
 	Total, TaxTotal                 *float64
+	Pillar                          *string
 	LineItems                       []ExtractedLineItem
 }
 
@@ -132,7 +138,7 @@ type ExtractedLineItem struct {
 
 // DecodeExtracted is `try? JSONDecoder().decode(ExtractedReceipt.self)`:
 // exact keys, every present value of its declared type or null, else the
-// whole object is rejected.
+// whole object is rejected. v2's pillar is the exception: see optPillar.
 func DecodeExtracted(data []byte) (ExtractedReceipt, bool) {
 	var out ExtractedReceipt
 	obj, ok := object(data)
@@ -144,6 +150,7 @@ func DecodeExtracted(data []byte) (ExtractedReceipt, bool) {
 		!optString(obj, "taxId", &out.TaxID) || !optDouble(obj, "taxTotal", &out.TaxTotal) {
 		return out, false
 	}
+	out.Pillar = optPillar(obj)
 	if raw, ok := obj["lineItems"]; ok && !isNull(raw) {
 		var items []json.RawMessage
 		if json.Unmarshal(raw, &items) != nil || items == nil {
@@ -201,8 +208,22 @@ func optDouble(obj map[string]json.RawMessage, key string, dst **float64) bool {
 	return true
 }
 
-// HasContent is ExtractedReceipt.hasContent (currency and date alone don't
-// count).
+// optPillar reads the model's pillar. It is only a guess, so anything but one
+// of the three values is nil and never rejects the object.
+func optPillar(obj map[string]json.RawMessage) *string {
+	var s string
+	if json.Unmarshal(obj["pillar"], &s) != nil {
+		return nil
+	}
+	switch s {
+	case "fundamentals", "futureYou", "fun":
+		return &s
+	}
+	return nil
+}
+
+// HasContent is ExtractedReceipt.hasContent (currency, date and pillar alone
+// don't count).
 func (e ExtractedReceipt) HasContent() bool {
 	return e.Merchant != nil || e.Total != nil || e.TaxID != nil || e.TaxTotal != nil || len(e.LineItems) > 0
 }
@@ -219,7 +240,7 @@ func (e ExtractedReceipt) ToDraft() *Draft {
 		Merchant: trimmedPtr(e.Merchant), Total: e.Total, Currency: currency,
 		Date: trimmedPtr(e.Date), TaxID: trimmedPtr(e.TaxID), TaxTotal: e.TaxTotal,
 		VATLines: []VATLine{}, LineItems: e.NormalizedLineItems(),
-		Confidence: 0.6, Source: SourceOCR,
+		Confidence: 0.6, Source: SourceOCR, modelPillar: e.Pillar,
 	}
 }
 

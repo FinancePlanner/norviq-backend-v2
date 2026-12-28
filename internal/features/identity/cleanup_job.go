@@ -18,8 +18,9 @@ import (
 const CleanupJobName = "auth-token-cleanup"
 
 // CleanupJob is AuthTokenCleanup: every AUTH_TOKEN_CLEANUP_INTERVAL_MINUTES
-// (default 60, first run after 10s) it deletes expired password reset codes
-// and refresh tokens that are expired or revoked.
+// (default 60, first run after 10s) it deletes expired password reset codes,
+// refresh tokens that expired unused, and revoked ones once revokedTokenGrace
+// has passed.
 type CleanupJob struct {
 	Interval     time.Duration // zero reads the environment
 	InitialDelay time.Duration // zero means 10s
@@ -60,6 +61,10 @@ func (j CleanupJob) Run(ctx context.Context, d *server.Deps) {
 	}
 }
 
+// revokedTokenGrace is how long a revoked refresh token is kept, and so how
+// long a client can still sign out with the one its last refresh replaced.
+const revokedTokenGrace = 24 * time.Hour
+
 // CleanupOnce runs one AuthTokenCleanup pass and returns the rows deleted.
 func CleanupOnce(ctx context.Context, d *server.Deps, now time.Time) (resets, refresh int64) {
 	q := identitydb.New(d.DB)
@@ -67,7 +72,7 @@ func CleanupOnce(ctx context.Context, d *server.Deps, now time.Time) (resets, re
 	if err != nil {
 		d.Logger.Warn("Password reset token cleanup failed", "error", err)
 	}
-	refresh, err = q.DeleteRefreshTokensDeadBy(ctx, now)
+	refresh, err = q.DeleteRefreshTokensDeadBy(ctx, identitydb.DeleteRefreshTokensDeadByParams{Now: now, RevokedBefore: now.Add(-revokedTokenGrace)})
 	if err != nil {
 		d.Logger.Warn("refresh_token cleanup failed", "error", err)
 	}

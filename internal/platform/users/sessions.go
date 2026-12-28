@@ -28,7 +28,9 @@ type SparedSession struct {
 // With spared, the caller's refresh token survives and the cutoff becomes
 // its access token's iat instead of now (no cutoff at all when that iat is
 // unknown). Run it inside the caller's transaction: db must be a pgx.Tx when
-// it has to commit together with another write.
+// it has to commit together with another write. That transaction must have
+// written the user's row first, or a refresh it overlaps can leave a live
+// token behind (see LockRefreshTokenUser).
 func RevokeAllTokens(ctx context.Context, db usersdb.DBTX, userID uuid.UUID, spared *SparedSession, now time.Time) error {
 	q := usersdb.New(db)
 	cutoff := &now

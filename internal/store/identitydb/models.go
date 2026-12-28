@@ -62,6 +62,7 @@ type OauthFlow struct {
 	CreatedAt    time.Time
 	Purpose      string
 	UserID       *uuid.UUID
+	AppClient    *string
 }
 
 type OauthIdentity struct {
@@ -119,6 +120,7 @@ type RefreshToken struct {
 	ExpiresAt time.Time
 	RevokedAt *time.Time
 	CreatedAt time.Time
+	FamilyID  *uuid.UUID
 }
 
 type WebauthnCredential struct {

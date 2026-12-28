@@ -59,7 +59,7 @@ type service struct {
 func (f Feature) build(d *server.Deps) (*service, error) {
 	cfg := f.Settings
 	if cfg == nil {
-		loaded := LoadSettings(d.Config.IsProduction(), d.Config.Environment == config.Testing)
+		loaded := LoadSettings(d.Config.IsProduction(), d.Config.Environment == config.Testing, d.Logger)
 		cfg = &loaded
 	}
 	pii, err := crypto.PIIFromEnv(d.Config.IsProduction(), d.Logger)
@@ -131,6 +131,10 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	a.POST("/resend-reset", s.resendReset, lim(5, 5*time.Minute, "ratelimit:resend-reset"))
 	a.POST("/reset-password", s.resetPassword, lim(5, 5*time.Minute, "ratelimit:reset-password"))
 	a.POST("/refresh", s.refresh, lim(30, time.Minute, "ratelimit:refresh"))
+	// v2-only. Shipped iOS builds sign out at /v2/logout; Vapor never had it.
+	logoutLimit := lim(30, time.Minute, "ratelimit:logout")
+	a.POST("/logout", s.logout, logoutLimit)
+	r.Root.POST("/v2/logout", s.logout, logoutLimit)
 	a.POST("/mfa/verify", s.mfaVerify, lim(20, time.Minute, "ratelimit:mfa-verify"))
 	a.POST("/mfa/resend", s.mfaResend, lim(10, time.Minute, "ratelimit:mfa-resend"))
 

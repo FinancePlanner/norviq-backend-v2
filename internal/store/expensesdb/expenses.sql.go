@@ -1030,13 +1030,14 @@ func (q *Queries) PortfolioListOwned(ctx context.Context, arg PortfolioListOwned
 }
 
 const receiptHistoryByMerchant = `-- name: ReceiptHistoryByMerchant :many
-SELECT e.pillar, e.category_id, c.name AS category_name
+SELECT e.pillar, e.category_id, c.name AS category_name,
+       e.occurred_on, COALESCE(e.receipt_metadata->>'total', '')::text AS total
 FROM expenses e
 LEFT JOIN expense_categories c ON c.id = e.category_id
 WHERE e.user_id = $1
   AND lower(trim(e.receipt_metadata->>'merchant')) = lower(trim($2::text))
 ORDER BY e.occurred_on DESC, e.created_at DESC
-LIMIT 10
+LIMIT 200
 `
 
 type ReceiptHistoryByMerchantParams struct {
@@ -1048,9 +1049,11 @@ type ReceiptHistoryByMerchantRow struct {
 	Pillar       string
 	CategoryID   *uuid.UUID
 	CategoryName *string
+	OccurredOn   time.Time
+	Total        string
 }
 
-// The user's last receipts with one merchant name, ignoring case and outer
+// As ReceiptHistoryByTaxID, for one merchant name, ignoring case and outer
 // spaces.
 func (q *Queries) ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHistoryByMerchantParams) ([]ReceiptHistoryByMerchantRow, error) {
 	rows, err := q.db.Query(ctx, receiptHistoryByMerchant, arg.UserID, arg.Merchant)
@@ -1061,7 +1064,13 @@ func (q *Queries) ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHisto
 	items := []ReceiptHistoryByMerchantRow{}
 	for rows.Next() {
 		var i ReceiptHistoryByMerchantRow
-		if err := rows.Scan(&i.Pillar, &i.CategoryID, &i.CategoryName); err != nil {
+		if err := rows.Scan(
+			&i.Pillar,
+			&i.CategoryID,
+			&i.CategoryName,
+			&i.OccurredOn,
+			&i.Total,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1073,13 +1082,14 @@ func (q *Queries) ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHisto
 }
 
 const receiptHistoryByTaxID = `-- name: ReceiptHistoryByTaxID :many
-SELECT e.pillar, e.category_id, c.name AS category_name
+SELECT e.pillar, e.category_id, c.name AS category_name,
+       e.occurred_on, COALESCE(e.receipt_metadata->>'total', '')::text AS total
 FROM expenses e
 LEFT JOIN expense_categories c ON c.id = e.category_id
 WHERE e.user_id = $1
   AND regexp_replace(regexp_replace(upper(e.receipt_metadata->>'taxIdentifier'), '[^A-Z0-9]', '', 'g'), '^PT', '') = $2::text
 ORDER BY e.occurred_on DESC, e.created_at DESC
-LIMIT 10
+LIMIT 200
 `
 
 type ReceiptHistoryByTaxIDParams struct {
@@ -1091,10 +1101,14 @@ type ReceiptHistoryByTaxIDRow struct {
 	Pillar       string
 	CategoryID   *uuid.UUID
 	CategoryName *string
+	OccurredOn   time.Time
+	Total        string
 }
 
-// The user's last receipts from one seller. tax_id is already normalised by
-// receipts.normalizeTaxID; the stored value gets the same treatment here.
+// The user's expenses from one seller, newest first. An itemized receipt is
+// one expense per line, so the caller groups the rows into receipts by day and
+// total; 200 rows leave room for the 10 it needs. tax_id is already normalised
+// by receipts.normalizeTaxID; the stored value gets the same treatment here.
 func (q *Queries) ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryByTaxIDParams) ([]ReceiptHistoryByTaxIDRow, error) {
 	rows, err := q.db.Query(ctx, receiptHistoryByTaxID, arg.UserID, arg.TaxID)
 	if err != nil {
@@ -1104,7 +1118,13 @@ func (q *Queries) ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryB
 	items := []ReceiptHistoryByTaxIDRow{}
 	for rows.Next() {
 		var i ReceiptHistoryByTaxIDRow
-		if err := rows.Scan(&i.Pillar, &i.CategoryID, &i.CategoryName); err != nil {
+		if err := rows.Scan(
+			&i.Pillar,
+			&i.CategoryID,
+			&i.CategoryName,
+			&i.OccurredOn,
+			&i.Total,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

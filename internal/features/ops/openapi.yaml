@@ -5998,11 +5998,12 @@ paths:
       summary: Suggest a pillar and category for a receipt
       description: >-
         For a client that read the receipt itself, such as a fiscal QR code.
-        Looks at the caller's last 10 expenses with the same tax ID, or with
+        Looks at the caller's last 10 receipts with the same tax ID, or with
         the same merchant name when the tax ID is absent or matches nothing,
         and returns the most common pillar and category; a tie goes to the
-        newest expense. Free: needs no Pro entitlement and no AI consent. Send
-        only the seller's tax ID and name, never the QR text.
+        newest receipt. Expenses with the same day and receipt total are one
+        receipt, counted once. Free: needs no Pro entitlement and no AI
+        consent. Send only the seller's tax ID and name, never the QR text.
       security:
         - bearerAuth: []
       requestBody:

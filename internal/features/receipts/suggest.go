@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
@@ -15,6 +16,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 )
+
+// historyReceipts is how many past receipts have a vote.
+const historyReceipts = 10
 
 // suggestion answers clients that read the receipt themselves. It calls no
 // model, so it needs neither Pro nor AI consent.
@@ -40,7 +44,7 @@ func (h *handlers) draftResponse(ctx context.Context, userID uuid.UUID, d *Draft
 	return DraftResponse{Recognized: true, Draft: d, Suggestion: h.suggestFromHistory(ctx, userID, d.TaxID, d.Merchant)}
 }
 
-// suggestFromHistory looks at the user's last expenses with the same tax ID,
+// suggestFromHistory looks at the user's last receipts with the same tax ID,
 // then with the same merchant name. A suggestion is a convenience: a failed
 // lookup is logged and gives none, so it never fails a scan.
 func (h *handlers) suggestFromHistory(ctx context.Context, userID uuid.UUID, taxID, merchant *string) *Suggestion {
@@ -53,7 +57,7 @@ func (h *handlers) suggestFromHistory(ctx context.Context, userID uuid.UUID, tax
 				return nil
 			}
 			if len(rows) > 0 {
-				return mostCommon(rows)
+				return suggestFromRows(rows)
 			}
 		}
 	}
@@ -68,26 +72,63 @@ func (h *handlers) suggestFromHistory(ctx context.Context, userID uuid.UUID, tax
 			for i, r := range rows {
 				history[i] = expensesdb.ReceiptHistoryByTaxIDRow(r)
 			}
-			return mostCommon(history)
+			return suggestFromRows(history)
 		}
 	}
 	return nil
 }
 
-// mostCommon picks the pillar and category seen most often. Rows come newest
-// first, so on a tie the pair with the newest expense was met first and stays.
-func mostCommon(rows []expensesdb.ReceiptHistoryByTaxIDRow) *Suggestion {
+// suggestFromRows gives each receipt one vote, so a long itemized receipt does
+// not outweigh the visits before it. Rows come newest first.
+func suggestFromRows(rows []expensesdb.ReceiptHistoryByTaxIDRow) *Suggestion {
+	receipts := groupByReceipt(rows)
+	if len(receipts) == 0 {
+		return nil
+	}
+	votes := make([]expensesdb.ReceiptHistoryByTaxIDRow, 0, historyReceipts)
+	for _, lines := range receipts[:min(len(receipts), historyReceipts)] {
+		votes = append(votes, mostCommon(lines))
+	}
+	winner := mostCommon(votes)
+	out := &Suggestion{Pillar: canonicalPillar(winner.Pillar), CategoryName: winner.CategoryName, Basis: BasisHistory}
+	if winner.CategoryID != nil {
+		id := apijson.FormatUUID(*winner.CategoryID)
+		out.CategoryID = &id
+	}
+	return out
+}
+
+// groupByReceipt puts the expenses of one receipt together, keeping the order.
+// Clients save each line with the receipt's own day and total; an expense
+// without a total is a receipt of its own.
+func groupByReceipt(rows []expensesdb.ReceiptHistoryByTaxIDRow) [][]expensesdb.ReceiptHistoryByTaxIDRow {
+	type receipt struct {
+		day   time.Time
+		total string
+	}
+	var out [][]expensesdb.ReceiptHistoryByTaxIDRow
+	index := map[receipt]int{}
+	for _, r := range rows {
+		key := receipt{day: r.OccurredOn, total: r.Total}
+		if i, seen := index[key]; seen && r.Total != "" {
+			out[i] = append(out[i], r)
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, []expensesdb.ReceiptHistoryByTaxIDRow{r})
+	}
+	return out
+}
+
+// mostCommon returns a row with the pillar and category seen most often. Rows
+// come newest first, so on a tie the pair met first, the newest, stays.
+func mostCommon(rows []expensesdb.ReceiptHistoryByTaxIDRow) expensesdb.ReceiptHistoryByTaxIDRow {
 	type pair struct {
 		pillar   string
 		category uuid.UUID // zero without a category
 	}
 	key := func(r expensesdb.ReceiptHistoryByTaxIDRow) pair {
-		p := pair{pillar: r.Pillar}
-		// An old row may hold a legacy spelling; the API always shows the
-		// canonical one.
-		if canonical, ok := expenseimport.CanonicalPillar(r.Pillar); ok {
-			p.pillar = canonical
-		}
+		p := pair{pillar: canonicalPillar(r.Pillar)}
 		if r.CategoryID != nil {
 			p.category = *r.CategoryID
 		}
@@ -97,21 +138,22 @@ func mostCommon(rows []expensesdb.ReceiptHistoryByTaxIDRow) *Suggestion {
 	for _, r := range rows {
 		counts[key(r)]++
 	}
-	var best *Suggestion
+	var best expensesdb.ReceiptHistoryByTaxIDRow
 	most := 0
 	for _, r := range rows {
-		k := key(r)
-		if counts[k] <= most {
-			continue
-		}
-		most = counts[k]
-		best = &Suggestion{Pillar: k.pillar, CategoryName: r.CategoryName, Basis: BasisHistory}
-		if r.CategoryID != nil {
-			id := apijson.FormatUUID(*r.CategoryID)
-			best.CategoryID = &id
+		if n := counts[key(r)]; n > most {
+			best, most = r, n
 		}
 	}
 	return best
+}
+
+// canonicalPillar is the spelling the API shows; an old row may hold another.
+func canonicalPillar(stored string) string {
+	if p, ok := expenseimport.CanonicalPillar(stored); ok {
+		return p
+	}
+	return stored
 }
 
 // normalizeTaxID makes "PT 500 100 144" and "500100144" the same: upper case,

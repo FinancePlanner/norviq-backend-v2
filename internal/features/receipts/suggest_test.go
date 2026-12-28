@@ -18,6 +18,17 @@ import (
 // past is one stored expense the suggestion can learn from.
 type past struct {
 	pillar, day, taxID, merchant, categoryID string
+	total                                    float64 // the receipt's total; 0 stores none
+}
+
+// lines repeats one line, as the clients save an itemized receipt: an expense
+// for each line, all with the receipt's own metadata.
+func lines(n int, p past) []past {
+	out := make([]past, n)
+	for i := range out {
+		out[i] = p
+	}
+	return out
 }
 
 // spend saves past expenses through POST /v1/expenses, as the clients do.
@@ -30,6 +41,9 @@ func (e *receiptEnv) spend(token string, rows ...past) {
 		}
 		if p.merchant != "" {
 			meta["merchant"] = p.merchant
+		}
+		if p.total != 0 {
+			meta["total"] = p.total
 		}
 		body := map[string]any{
 			"title": fmt.Sprintf("Receipt %d", i), "amount": 10, "pillar": p.pillar, "occurredOn": p.day,
@@ -135,8 +149,8 @@ func TestSuggestionCountsPillarAndCategoryTogether(t *testing.T) {
 
 // Two spellings of one stored pillar are one pillar, shown the way the rest of
 // the API shows it.
-func TestMostCommonUsesCanonicalPillar(t *testing.T) {
-	got := mostCommon([]expensesdb.ReceiptHistoryByTaxIDRow{{Pillar: "fun"}, {Pillar: "future-you"}, {Pillar: "futureYou"}})
+func TestSuggestionUsesCanonicalPillar(t *testing.T) {
+	got := suggestFromRows([]expensesdb.ReceiptHistoryByTaxIDRow{{Pillar: "fun"}, {Pillar: "future-you"}, {Pillar: "futureYou"}})
 	if got == nil || got.Pillar != "futureYou" {
 		t.Fatalf("%+v", got)
 	}
@@ -155,6 +169,75 @@ func TestSuggestionUsesLastTenExpenses(t *testing.T) {
 		e.spend(token, past{pillar: pillar, day: fmt.Sprintf("2026-09-%02d", day), taxID: "500100144"})
 	}
 	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"fundamentals","basis":"history"}}`)
+}
+
+// The older receipts share a day or a total, never both, so they stay three.
+func TestSuggestionCountsReceiptsNotLines(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	shop := past{taxID: "500100144", merchant: "Pingo Doce"}
+	line := func(pillar, day string, total float64) past {
+		p := shop
+		p.pillar, p.day, p.total = pillar, day, total
+		return p
+	}
+	e.spend(token, line("fun", "2026-09-01", 10), line("fun", "2026-09-01", 20), line("fun", "2026-09-02", 10))
+	e.spend(token, lines(12, line("fundamentals", "2026-09-03", 50))...)
+	want := `{"suggestion":{"pillar":"fun","basis":"history"}}`
+	expectBody(t, e.suggest(token, shop.taxID, nil), want)
+	expectBody(t, e.suggest(token, nil, shop.merchant), want)
+}
+
+// The fundamentals line is the newest one, and an older receipt agrees with
+// it; the newer receipt still votes fun, and wins the tie.
+func TestSuggestionReceiptVotesForMostOfItsLines(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	e.spend(
+		token,
+		past{pillar: "fundamentals", day: "2026-09-01", taxID: "500100144", total: 5},
+		past{pillar: "fun", day: "2026-09-02", taxID: "500100144", total: 30},
+		past{pillar: "fun", day: "2026-09-02", taxID: "500100144", total: 30},
+		past{pillar: "fundamentals", day: "2026-09-02", taxID: "500100144", total: 30},
+	)
+	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"fun","basis":"history"}}`)
+}
+
+func TestSuggestionReceiptTieGoesToItsNewestLine(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	e.spend(
+		token,
+		past{pillar: "fun", day: "2026-09-01", taxID: "500100144", total: 30},
+		past{pillar: "futureYou", day: "2026-09-01", taxID: "500100144", total: 30},
+	)
+	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"futureYou","basis":"history"}}`)
+}
+
+// Ten receipts split 5 to 5 and the newest is fundamentals. The eleventh, the
+// oldest, would make it 6 to 5 for fun.
+func TestSuggestionUsesLastTenReceipts(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	oldestFirst := []string{
+		"fun",
+		"fun", "fun", "fundamentals", "fundamentals", "fundamentals",
+		"fundamentals", "fun", "fun", "fun", "fundamentals",
+	}
+	for i, pillar := range oldestFirst {
+		e.spend(token, lines(2, past{pillar: pillar, day: fmt.Sprintf("2026-09-%02d", i+1), taxID: "500100144", total: 10})...)
+	}
+	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"fundamentals","basis":"history"}}`)
+}
+
+// Two expenses without a total on one day are two votes; the four lines of the
+// newer receipt are one.
+func TestSuggestionWithoutTotalCountsSeparately(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	e.spend(token, lines(2, past{pillar: "fun", day: "2026-09-01", taxID: "500100144"})...)
+	e.spend(token, lines(4, past{pillar: "fundamentals", day: "2026-09-02", taxID: "500100144", total: 50})...)
+	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"fun","basis":"history"}}`)
 }
 
 func TestSuggestionFallsBackToMerchant(t *testing.T) {
@@ -304,17 +387,22 @@ func TestSuggestionLookupErrorNeverFailsTheScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
-	h := &handlers{d: &server.Deps{Logger: slog.New(slog.NewJSONHandler(&logs, nil))}, expenses: svc}
 	taxID, merchant := "500100144", "Pingo Doce"
-	if s := h.suggestFromHistory(context.Background(), userID, &taxID, &merchant); s != nil {
-		t.Fatalf("%+v", s)
-	}
-	var line map[string]any
-	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
-		t.Fatalf("want one log line, got %s", logs.String())
-	}
-	if line["msg"] != "receipt_suggestion_lookup_failed" || strings.Contains(logs.String(), taxID) || strings.Contains(logs.String(), merchant) {
-		t.Fatalf("log: %s", logs.String())
+	for by, taxIDArg := range map[string]*string{"tax_id": &taxID, "merchant": nil} {
+		t.Run(by, func(t *testing.T) {
+			var logs bytes.Buffer
+			h := &handlers{d: &server.Deps{Logger: slog.New(slog.NewJSONHandler(&logs, nil))}, expenses: svc}
+			if s := h.suggestFromHistory(context.Background(), userID, taxIDArg, &merchant); s != nil {
+				t.Fatalf("%+v", s)
+			}
+			var line map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+				t.Fatalf("want one log line, got %s", logs.String())
+			}
+			if line["msg"] != "receipt_suggestion_lookup_failed" || line["by"] != by ||
+				strings.Contains(logs.String(), taxID) || strings.Contains(logs.String(), merchant) {
+				t.Fatalf("log: %s", logs.String())
+			}
+		})
 	}
 }

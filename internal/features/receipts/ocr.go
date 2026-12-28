@@ -109,6 +109,8 @@ const OCRSystemPrompt = `You extract structured data from a photographed shop re
 	`"lineItems": [{"description": string, "amount": number, "quantity": number|null}]}
 Amounts are numbers without currency symbols. If the image is not a receipt, ` +
 	`return all null values and an empty lineItems array.
+"pillar" is the exception to never guessing: choose the best fit from the merchant and the articles, ` +
+	`and use null only when neither is legible or the image is not a receipt.
 
 lineItems rules:
 - One entry per purchased article, in the order printed.

@@ -458,3 +458,39 @@ func TestPillarAloneIsNotAReceipt(t *testing.T) {
 	_, body := scanPhoto(t, `{"merchant":null,"total":null,"taxId":null,"taxTotal":null,"pillar":"fun","lineItems":[]}`)
 	expectBody(t, body, `{"recognized":false}`)
 }
+
+// The model is asked for a pillar, and told that it may judge one although it
+// must not guess the printed values.
+func TestVisionRequestAsksForAPillar(t *testing.T) {
+	var sent struct {
+		Messages []struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": `{}`}}}})
+	}))
+	defer stub.Close()
+	p := &VisionOCRProvider{APIKey: "stub-key", BaseURL: stub.URL, Model: "vision-stub", Client: stub.Client(), Logger: slog.New(slog.DiscardHandler)}
+	if _, err := p.Extract(context.Background(), jpeg, "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Messages) == 0 || len(sent.Messages[0].Content) == 0 {
+		t.Fatalf("no system prompt: %+v", sent)
+	}
+	system := sent.Messages[0].Content[0].Text
+	for _, want := range []string{
+		`"pillar": "fundamentals"|"futureYou"|"fun"|null`,
+		`"pillar" is the exception to never guessing: choose the best fit from the merchant and the articles, ` +
+			`and use null only when neither is legible or the image is not a receipt.`,
+	} {
+		if !strings.Contains(system, want) {
+			t.Errorf("prompt lacks %s", want)
+		}
+	}
+}

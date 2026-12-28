@@ -2,9 +2,11 @@ package receipts
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/auth"
@@ -17,8 +19,14 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-// historyReceipts is how many past receipts have a vote.
-const historyReceipts = 10
+const (
+	// historyReceipts is how many past receipts have a vote.
+	historyReceipts = 10
+	// historyTimeout bounds both history queries together.
+	historyTimeout = 2 * time.Second
+	// maxLookupLength is the longest tax ID or merchant looked up, in characters.
+	maxLookupLength = 200
+)
 
 // suggestion answers clients that read the receipt themselves. It calls no
 // model, so it needs neither Pro nor AI consent.
@@ -31,17 +39,36 @@ func (h *handlers) suggestion(c *echo.Context) error {
 	if err := swiftjson.DecodeRequest(c, &req); err != nil {
 		return err
 	}
-	found := h.suggestFromHistory(c.Request().Context(), s.UserID, req.TaxID, req.Merchant)
+	found := h.suggestFromHistory(c.Request().Context(), s.UserID, dropOverlong(req.TaxID), dropOverlong(req.Merchant))
 	return httpx.JSON(c, http.StatusOK, suggestionResponse{Suggestion: found})
 }
 
+// dropOverlong treats a value that no receipt would carry as not given.
+func dropOverlong(s *string) *string {
+	if s != nil && utf8.RuneCountInString(*s) > maxLookupLength {
+		return nil
+	}
+	return s
+}
+
+// mayReadHistory reports whether the caller may learn about past spending: a
+// scoped token needs the read scope, a first-party session does not.
+func mayReadHistory(c *echo.Context) bool {
+	return auth.CheckScope(c, auth.ScopeExpensesRead) == nil
+}
+
 // draftResponse wraps what a scan read, with a suggestion when it read
-// something: from the user's history, else the photo model's pillar.
-func (h *handlers) draftResponse(ctx context.Context, userID uuid.UUID, d *Draft) DraftResponse {
+// something: from the user's history, else the photo model's pillar. The
+// model's pillar is also used when the lookup failed, and when the caller may
+// not read history.
+func (h *handlers) draftResponse(ctx context.Context, userID uuid.UUID, readHistory bool, d *Draft) DraftResponse {
 	if d == nil {
 		return DraftResponse{}
 	}
-	s := h.suggestFromHistory(ctx, userID, d.TaxID, d.Merchant)
+	var s *Suggestion
+	if readHistory {
+		s = h.suggestFromHistory(ctx, userID, d.TaxID, d.Merchant)
+	}
 	if s == nil && d.modelPillar != nil {
 		s = &Suggestion{Pillar: *d.modelPillar, Basis: BasisModel}
 	}
@@ -52,12 +79,14 @@ func (h *handlers) draftResponse(ctx context.Context, userID uuid.UUID, d *Draft
 // then with the same merchant name. A suggestion is a convenience: a failed
 // lookup is logged and gives none, so it never fails a scan.
 func (h *handlers) suggestFromHistory(ctx context.Context, userID uuid.UUID, taxID, merchant *string) *Suggestion {
+	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
+	defer cancel()
 	q := expensesdb.New(h.expenses.Pool())
 	if taxID != nil {
 		if id := normalizeTaxID(*taxID); id != "" {
 			rows, err := q.ReceiptHistoryByTaxID(ctx, expensesdb.ReceiptHistoryByTaxIDParams{UserID: userID, TaxID: id})
 			if err != nil {
-				h.d.Logger.Warn("receipt_suggestion_lookup_failed", "by", "tax_id", "error", err)
+				h.logLookupError("tax_id", err)
 				return nil
 			}
 			if len(rows) > 0 {
@@ -69,7 +98,7 @@ func (h *handlers) suggestFromHistory(ctx context.Context, userID uuid.UUID, tax
 		if name := strings.TrimSpace(*merchant); name != "" {
 			rows, err := q.ReceiptHistoryByMerchant(ctx, expensesdb.ReceiptHistoryByMerchantParams{UserID: userID, Merchant: name})
 			if err != nil {
-				h.d.Logger.Warn("receipt_suggestion_lookup_failed", "by", "merchant", "error", err)
+				h.logLookupError("merchant", err)
 				return nil
 			}
 			history := make([]expensesdb.ReceiptHistoryByTaxIDRow, len(rows))
@@ -80,6 +109,15 @@ func (h *handlers) suggestFromHistory(ctx context.Context, userID uuid.UUID, tax
 		}
 	}
 	return nil
+}
+
+// logLookupError stays silent when the client disconnected; a timeout is
+// logged.
+func (h *handlers) logLookupError(by string, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	h.d.Logger.Warn("receipt_suggestion_lookup_failed", "by", by, "error", err)
 }
 
 // suggestFromRows gives each receipt one vote, so a long itemized receipt does

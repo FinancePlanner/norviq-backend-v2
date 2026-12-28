@@ -136,15 +136,16 @@ WHERE user_id = @user_id AND external_id = ANY(@external_ids::text[]);
 -- name: ReceiptHistoryByTaxID :many
 -- The user's expenses from one seller, newest first. An itemized receipt is
 -- one expense per line, so the caller groups the rows into receipts by day and
--- total; 200 rows leave room for the 10 it needs. tax_id is already normalised
--- by receipts.normalizeTaxID; the stored value gets the same treatment here.
+-- total, and lets the last 10 vote. Very long receipts can fill the 200 rows,
+-- and then fewer than 10 vote. tax_id is already normalised by
+-- receipts.normalizeTaxID; the stored value gets the same treatment here.
 SELECT e.pillar, e.category_id, c.name AS category_name,
        e.occurred_on, COALESCE(e.receipt_metadata->>'total', '')::text AS total
 FROM expenses e
 LEFT JOIN expense_categories c ON c.id = e.category_id
 WHERE e.user_id = @user_id
   AND regexp_replace(regexp_replace(upper(e.receipt_metadata->>'taxIdentifier'), '[^A-Z0-9]', '', 'g'), '^PT', '') = @tax_id::text
-ORDER BY e.occurred_on DESC, e.created_at DESC
+ORDER BY e.occurred_on DESC, e.created_at DESC NULLS LAST, e.id DESC
 LIMIT 200;
 
 -- name: ReceiptHistoryByMerchant :many
@@ -156,7 +157,7 @@ FROM expenses e
 LEFT JOIN expense_categories c ON c.id = e.category_id
 WHERE e.user_id = @user_id
   AND lower(trim(e.receipt_metadata->>'merchant')) = lower(trim(@merchant::text))
-ORDER BY e.occurred_on DESC, e.created_at DESC
+ORDER BY e.occurred_on DESC, e.created_at DESC NULLS LAST, e.id DESC
 LIMIT 200;
 
 -- name: UpdateExpense :exec

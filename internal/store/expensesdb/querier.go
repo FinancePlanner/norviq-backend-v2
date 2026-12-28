@@ -60,8 +60,9 @@ type Querier interface {
 	ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHistoryByMerchantParams) ([]ReceiptHistoryByMerchantRow, error)
 	// The user's expenses from one seller, newest first. An itemized receipt is
 	// one expense per line, so the caller groups the rows into receipts by day and
-	// total; 200 rows leave room for the 10 it needs. tax_id is already normalised
-	// by receipts.normalizeTaxID; the stored value gets the same treatment here.
+	// total, and lets the last 10 vote. Very long receipts can fill the 200 rows,
+	// and then fewer than 10 vote. tax_id is already normalised by
+	// receipts.normalizeTaxID; the stored value gets the same treatment here.
 	ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryByTaxIDParams) ([]ReceiptHistoryByTaxIDRow, error)
 	SearchExpenses(ctx context.Context, arg SearchExpensesParams) ([]Expense, error)
 	SetHouseholdDefaultShare(ctx context.Context, arg SetHouseholdDefaultShareParams) error

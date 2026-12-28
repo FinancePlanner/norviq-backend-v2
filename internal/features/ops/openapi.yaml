@@ -6004,6 +6004,9 @@ paths:
         newest receipt. Expenses with the same day and receipt total are one
         receipt, counted once. Free: needs no Pro entitlement and no AI
         consent. Send only the seller's tax ID and name, never the QR text.
+        A tax ID or name over 200 characters is treated as not given. A
+        personal access or OAuth token needs both `expenses:write` and
+        `expenses:read`.
       security:
         - bearerAuth: []
       requestBody:
@@ -6024,7 +6027,7 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: The token lacks the expenses write scope
+          description: The token lacks the `expenses:write` or the `expenses:read` scope
         '429':
           description: Too many requests
 
@@ -14985,7 +14988,11 @@ components:
 
     ReceiptSuggestion:
       type: object
-      description: Omitted from its parent when there is nothing to suggest.
+      description: >-
+        Omitted from its parent when there is nothing to suggest. The results
+        of `/v1/receipts/parse-qr`, `/v1/receipts/ocr` and `/v1/receipts/scan`
+        also carry it, as `suggestion`. There, a token without `expenses:read`
+        gets no `history` suggestion.
       properties:
         pillar:
           type: string

@@ -48,7 +48,7 @@ func (h *handlers) parseQR(c *echo.Context) error {
 	if err := swiftjson.DecodeRequest(c, &req); err != nil {
 		return err
 	}
-	return httpx.JSON(c, http.StatusOK, h.draftResponse(c.Request().Context(), s.UserID, ParseQR(req.Payload)))
+	return httpx.JSON(c, http.StatusOK, h.draftResponse(c.Request().Context(), s.UserID, mayReadHistory(c), ParseQR(req.Payload)))
 }
 
 func (h *handlers) ocr(c *echo.Context) error {
@@ -82,7 +82,7 @@ func (h *handlers) ocr(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(c, http.StatusOK, h.draftResponse(ctx, s.UserID, draft))
+	return httpx.JSON(c, http.StatusOK, h.draftResponse(ctx, s.UserID, mayReadHistory(c), draft))
 }
 
 // scan returns one result per image, in upload order; an image that fails
@@ -114,6 +114,7 @@ func (h *handlers) scan(c *echo.Context) error {
 		return err
 	}
 
+	readHistory := mayReadHistory(c)
 	results := make([]DraftResponse, len(images))
 	sem := make(chan struct{}, maxConcurrentScans)
 	var wg sync.WaitGroup
@@ -127,7 +128,7 @@ func (h *handlers) scan(c *echo.Context) error {
 				h.d.Logger.Warn(fmt.Sprintf("receipt_scan_image_failed index=%d error=%v", i, err))
 				return
 			}
-			results[i] = h.draftResponse(ctx, s.UserID, draft)
+			results[i] = h.draftResponse(ctx, s.UserID, readHistory, draft)
 		}()
 	}
 	wg.Wait()

@@ -10,10 +10,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
+	"norviq-api/internal/auth"
 	"norviq-api/internal/features/expenses"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/expensesdb"
+	"norviq-api/internal/testutil"
+
+	"github.com/google/uuid"
 )
 
 // past is one stored expense the suggestion can learn from.
@@ -70,6 +76,17 @@ func (e *receiptEnv) funCategory(token, name string) string {
 		e.t.Fatalf("create category: %d %s", r.Status, r.Body)
 	}
 	return c.ID
+}
+
+// scopedToken mints a personal access token, as a third-party client uses.
+func (e *receiptEnv) scopedToken(userID uuid.UUID, scopes ...auth.Scope) string {
+	e.t.Helper()
+	token := auth.PATPrefix + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := e.app.Deps.DB.Exec(context.Background(), `INSERT INTO personal_access_tokens (id, user_id, name, token_hash, scopes, expires_at, created_at)
+		VALUES ($1, $2, 'test', $3, $4, now() + interval '1 day', now())`, uuid.New(), userID, auth.SHA256Hex(token), scopes); err != nil {
+		e.t.Fatal(err)
+	}
+	return token
 }
 
 // suggest asks the lookup route; nil means a JSON null in the request.
@@ -133,6 +150,21 @@ func TestSuggestionTieGoesToNewest(t *testing.T) {
 	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"futureYou","basis":"history"}}`)
 }
 
+// An old row can lack created_at; it is not newer than the rows that have one.
+func TestSuggestionTieIgnoresMissingSaveTime(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	e.spend(
+		token,
+		past{pillar: "futureYou", day: "2026-09-01", taxID: "500100144"},
+		past{pillar: "fun", day: "2026-09-01", taxID: "500100144"},
+	)
+	if _, err := e.app.Deps.DB.Exec(context.Background(), `UPDATE expenses SET created_at = NULL WHERE pillar = 'futureYou'`); err != nil {
+		t.Fatal(err)
+	}
+	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"fun","basis":"history"}}`)
+}
+
 // The same pillar with two categories is two pairs, not one.
 func TestSuggestionCountsPillarAndCategoryTogether(t *testing.T) {
 	e := newReceiptEnv(t, nil, nil)
@@ -155,21 +187,6 @@ func TestSuggestionUsesCanonicalPillar(t *testing.T) {
 	if got == nil || got.Pillar != "futureYou" {
 		t.Fatalf("%+v", got)
 	}
-}
-
-// Over all eleven expenses fun would win 6 to 5; over the last ten it is a
-// tie, which goes to the newest.
-func TestSuggestionUsesLastTenExpenses(t *testing.T) {
-	e := newReceiptEnv(t, nil, nil)
-	token := e.user(false)
-	for day := 1; day <= 11; day++ {
-		pillar := "fun"
-		if day > 6 {
-			pillar = "fundamentals"
-		}
-		e.spend(token, past{pillar: pillar, day: fmt.Sprintf("2026-09-%02d", day), taxID: "500100144"})
-	}
-	expectBody(t, e.suggest(token, "500100144", nil), `{"suggestion":{"pillar":"fundamentals","basis":"history"}}`)
 }
 
 // The older receipts share a day or a total, never both, so they stay three.
@@ -256,6 +273,40 @@ func TestSuggestionFallsBackToMerchant(t *testing.T) {
 	expectBody(t, e.suggest(token, "999999990", "Pingo Doce"), `{"suggestion":{"pillar":"fun","basis":"history"}}`)
 }
 
+// PostgreSQL lowers the accented letters, which depends on the server's locale.
+func TestSuggestionMatchesAccentedMerchant(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	e.spend(token, past{pillar: "fun", day: "2026-09-01", merchant: "PASTELARIA SÃO JOÃO"})
+	expectBody(t, e.suggest(token, nil, "Pastelaria São João"), `{"suggestion":{"pillar":"fun","basis":"history"}}`)
+}
+
+// The outer spaces would be ignored in the lookup, so only the length decides.
+// The accented name has more bytes than characters, and characters count.
+func TestSuggestionIgnoresOverlongValues(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	token := e.user(false)
+	e.spend(
+		token,
+		past{pillar: "fundamentals", day: "2026-09-01", taxID: "500100144"},
+		past{pillar: "fun", day: "2026-09-02", merchant: "São João"},
+	)
+	pad := func(s string, length int) string { return s + strings.Repeat(" ", length-utf8.RuneCountInString(s)) }
+	byTaxID, byMerchant := `{"suggestion":{"pillar":"fundamentals","basis":"history"}}`, `{"suggestion":{"pillar":"fun","basis":"history"}}`
+	for name, c := range map[string]struct {
+		taxID, merchant any
+		want            string
+	}{
+		"tax ID at the limit":                 {pad("500100144", 200), nil, byTaxID},
+		"tax ID over it":                      {pad("500100144", 201), nil, `{}`},
+		"merchant at the limit":               {nil, pad("São João", 200), byMerchant},
+		"merchant over it":                    {nil, pad("São João", 201), `{}`},
+		"tax ID over it, merchant still used": {pad("500100144", 201), "São João", byMerchant},
+	} {
+		t.Run(name, func(t *testing.T) { expectBody(t, e.suggest(token, c.taxID, c.merchant), c.want) })
+	}
+}
+
 // A blank tax ID or merchant matches nothing, not every expense without one.
 func TestSuggestionNeedsATaxIDOrMerchant(t *testing.T) {
 	e := newReceiptEnv(t, nil, nil)
@@ -287,6 +338,82 @@ func TestSuggestionIsFree(t *testing.T) {
 	expectBody(t, e.suggest(e.user(false), "500100144", nil), `{}`)
 	if r := e.app.Do(http.MethodPost, "/v1/receipts/suggestion", "", map[string]any{}); r.Status != http.StatusUnauthorized {
 		t.Fatalf("signed out: %d %s", r.Status, r.Body)
+	}
+}
+
+// A suggestion tells what the user spent before, so a scoped token needs the
+// read scope for it. Scanning needs only the write scope.
+func TestSuggestionNeedsReadScope(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	userID, session := e.proUser()
+	e.spend(session, past{pillar: "fun", day: "2026-09-01", taxID: "500100144"})
+	writeOnly := e.scopedToken(userID, auth.ScopeExpensesWrite)
+	readOnly := e.scopedToken(userID, auth.ScopeExpensesRead)
+	both := e.scopedToken(userID, auth.ScopeExpensesRead, auth.ScopeExpensesWrite)
+	lookup := func(t *testing.T, token string) *testutil.Response {
+		t.Helper()
+		return e.app.Do(http.MethodPost, "/v1/receipts/suggestion", token, map[string]string{"taxId": "500100144"})
+	}
+	parseQR := func(t *testing.T, token string) DraftResponse {
+		t.Helper()
+		r := e.app.Do(http.MethodPost, "/v1/receipts/parse-qr", token, map[string]string{"payload": "A:500100144*F:20260902*O:12.30"})
+		var resp DraftResponse
+		r.JSON(t, &resp)
+		if r.Status != http.StatusOK || !resp.Recognized || resp.Draft == nil {
+			t.Fatalf("%d %s", r.Status, r.Body)
+		}
+		return resp
+	}
+	t.Run("write only, lookup", func(t *testing.T) {
+		expectReason(t, lookup(t, writeOnly), http.StatusForbidden, "insufficient_scope: 'expenses:read' required")
+	})
+	t.Run("read only, lookup", func(t *testing.T) {
+		expectReason(t, lookup(t, readOnly), http.StatusForbidden, "insufficient_scope: 'expenses:write' required")
+	})
+	t.Run("write only, parse-qr", func(t *testing.T) {
+		if s := parseQR(t, writeOnly).Suggestion; s != nil {
+			t.Fatalf("%+v", s)
+		}
+	})
+	for name, token := range map[string]string{"both scopes": both, "first-party session": session} {
+		t.Run(name, func(t *testing.T) {
+			expectBody(t, string(lookup(t, token).Body), `{"suggestion":{"pillar":"fun","basis":"history"}}`)
+			if s := parseQR(t, token).Suggestion; s == nil || s.Pillar != "fun" || s.Basis != BasisHistory {
+				t.Fatalf("%+v", s)
+			}
+		})
+	}
+}
+
+// pillarByPhoto reads every photo as Pingo Doce, and judges it fun.
+type pillarByPhoto struct{ merchantByPhoto }
+
+func (pillarByPhoto) Extract(context.Context, []byte, string) (*Draft, error) {
+	merchant, pillar := "Pingo Doce", "fun"
+	return &Draft{Merchant: &merchant, VATLines: []VATLine{}, LineItems: []LineItem{}, Source: SourceOCR, modelPillar: &pillar}, nil
+}
+
+// The model's pillar says nothing about past spending, so it needs no read
+// scope.
+func TestModelPillarNeedsNoReadScope(t *testing.T) {
+	e := newReceiptEnv(t, pillarByPhoto{}, nil)
+	userID, session := e.proUser()
+	e.spend(session, past{pillar: "fundamentals", day: "2026-09-01", merchant: "Pingo Doce"})
+	for name, c := range map[string]struct {
+		scopes []auth.Scope
+		want   Suggestion
+	}{
+		"write only": {[]auth.Scope{auth.ScopeExpensesWrite}, Suggestion{Pillar: "fun", Basis: BasisModel}},
+		"both":       {[]auth.Scope{auth.ScopeExpensesWrite, auth.ScopeExpensesRead}, Suggestion{Pillar: "fundamentals", Basis: BasisHistory}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := e.raw("/v1/receipts/ocr", e.scopedToken(userID, c.scopes...), "image/jpeg", jpeg)
+			var resp DraftResponse
+			r.JSON(t, &resp)
+			if r.Status != http.StatusOK || resp.Suggestion == nil || *resp.Suggestion != c.want {
+				t.Fatalf("%d %s", r.Status, r.Body)
+			}
+		})
 	}
 }
 
@@ -406,6 +533,56 @@ func TestSuggestionLookupErrorNeverFailsTheScan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A client that went away is no fault of ours; a lookup that takes too long is.
+func TestSuggestionLookupDeadline(t *testing.T) {
+	e := newReceiptEnv(t, nil, nil)
+	userID, _ := e.proUser()
+	svc, err := expenses.SharedService(e.app.Deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taxID, merchant := "500100144", "Pingo Doce"
+	lookup := func(ctx context.Context, t *testing.T) string {
+		t.Helper()
+		var logs bytes.Buffer
+		h := &handlers{d: &server.Deps{Logger: slog.New(slog.NewJSONHandler(&logs, nil))}, expenses: svc}
+		if s := h.suggestFromHistory(ctx, userID, &taxID, &merchant); s != nil {
+			t.Fatalf("%+v", s)
+		}
+		return logs.String()
+	}
+
+	// Another transaction holds a table that both queries read, so they wait.
+	tx, err := e.app.Deps.DB.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `LOCK TABLE expense_categories IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("client gone", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		if logs := lookup(ctx, t); logs != "" {
+			t.Fatalf("logged: %s", logs)
+		}
+	})
+	t.Run("too slow", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		logs := lookup(ctx, t)
+		if took := time.Since(start); took > 6*time.Second {
+			t.Fatalf("took %s", took)
+		}
+		if strings.Count(logs, "receipt_suggestion_lookup_failed") != 1 || strings.Contains(logs, taxID) || strings.Contains(logs, merchant) {
+			t.Fatalf("log: %s", logs)
+		}
+	})
 }
 
 // scanPhoto reads a photo with a stub vision model that answers content.

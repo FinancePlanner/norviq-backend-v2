@@ -374,6 +374,23 @@ func (s *Service) insertSnapshot(ctx context.Context, db expensesdb.DBTX, m *exp
 	})
 }
 
+// newSnapshotCurrency is the currency of a month that has no snapshot yet: the
+// requested one, else the latest budget's, else USD. The clients create months
+// without naming one, which must not turn a budget kept in EUR into USD.
+func newSnapshotCurrency(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, req BudgetSnapshotRequest) (string, error) {
+	if req.CurrencyCode != nil {
+		return strings.ToUpper(*req.CurrencyCode), nil
+	}
+	latest, err := q(db).LatestSnapshotByUser(ctx, userID)
+	if isNoRows(err) {
+		return "USD", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return latest.CurrencyCode, nil
+}
+
 // CreateBudgetSnapshot is createBudgetSnapshot: upserts the month's snapshot.
 func (s *Service) CreateBudgetSnapshot(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, req BudgetSnapshotRequest) (BudgetSnapshotResponse, error) {
 	if err := validateBudgetSettings(req.CurrencyCode, req.CategoryDriftThreshold, req.TotalDriftThreshold); err != nil {
@@ -407,9 +424,9 @@ func (s *Service) CreateBudgetSnapshot(ctx context.Context, db expensesdb.DBTX, 
 	if existing != nil {
 		return update(existing, true)
 	}
-	currency := "USD"
-	if req.CurrencyCode != nil {
-		currency = strings.ToUpper(*req.CurrencyCode)
+	currency, err := newSnapshotCurrency(ctx, db, userID, req)
+	if err != nil {
+		return BudgetSnapshotResponse{}, err
 	}
 	m := expensesdb.BudgetSnapshot{
 		ID: uuid.New(), UserID: userID, MonthStart: monthStart, NetSalary: req.NetSalary,

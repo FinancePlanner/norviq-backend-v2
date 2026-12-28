@@ -180,7 +180,7 @@ type harness struct {
 	svc     *service
 }
 
-func newHarness(t *testing.T, env map[string]string) *harness {
+func newHarness(t *testing.T, env map[string]string, deps ...func(*server.Deps)) *harness {
 	t.Helper()
 	h := &harness{gateway: &stubGateway{accountID: "ULEDGER" + uuid.NewString()[:8]}, env: map[string]string{}, extract: &stubExtractor{}}
 	gw := httptest.NewServer(h.gateway)
@@ -193,7 +193,7 @@ func newHarness(t *testing.T, env map[string]string) *harness {
 	}
 	t.Setenv("BYPASS_BILLING", "true")
 	f := h.feature()
-	h.app = testutil.NewApp(t, []server.Feature{f})
+	h.app = testutil.NewApp(t, []server.Feature{f}, deps...)
 	s, err := f.service(h.app.Deps)
 	if err != nil {
 		t.Fatal(err)

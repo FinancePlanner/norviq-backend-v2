@@ -62,7 +62,11 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 
 	r.V1.POST("/expenses/import/receipts/commit", h.commit,
 		d.Limiter.Limit(10, time.Minute, "ratelimit:expense-import"),
-		d.Limiter.Idempotency("idempotency:receipt-import"),
-		d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeExpensesWrite))
+		d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeExpensesWrite),
+		// Last, so a replay is keyed on the user and this mount never answers
+		// a credential the checks above refuse. The global mount runs before
+		// them, and two overlapping requests can both run: the key is stored
+		// after the handler, not claimed before it. See docs/MIGRATION.md.
+		d.Limiter.Idempotency("idempotency:receipt-import"))
 	return nil
 }

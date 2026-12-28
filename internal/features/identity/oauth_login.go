@@ -348,7 +348,8 @@ func (s *service) neutralizeUnverifiedAccount(ctx context.Context, u *users.User
 		if err := s.users.RewritePII(ctx, tx, u, now); err != nil {
 			return err
 		}
-		if err := users.RevokeAllTokens(ctx, tx, u.ID, nil, now); err != nil {
+		// The time now, as in resetPassword.
+		if err := users.RevokeAllTokens(ctx, tx, u.ID, nil, s.now()); err != nil {
 			return err
 		}
 		q := identitydb.New(tx)

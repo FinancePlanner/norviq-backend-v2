@@ -266,6 +266,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
+  /v1/auth/logout:
+    post:
+      operationId: authLogout
+      tags: [Auth]
+      summary: End the sign-in a refresh token belongs to
+      description: >-
+        Revokes the token and every token rotated from the same sign-in; the
+        user's other sign-ins stay. Send the newest token the client has: one
+        that a refresh replaced more than a day ago may no longer be known, and
+        then nothing is revoked. Needs no bearer token. Answers 204 whether or
+        not the refresh token existed. The access token stays valid until it expires, so the client
+        must drop it. Shipped iOS builds call the same handler at /v2/logout.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthRefreshRequest'
+      responses:
+        '204':
+          description: Signed out
+        '400':
+          description: Missing refreshToken
+        '429':
+          description: Too many attempts
   /v1/auth/mfa/verify:
     post:
       operationId: authMFAVerify

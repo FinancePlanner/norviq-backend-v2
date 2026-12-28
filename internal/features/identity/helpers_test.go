@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"norviq-api/internal/features/accountdeletion"
 	"norviq-api/internal/platform/crypto"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/mailer"
@@ -241,7 +242,7 @@ func newHarness(t *testing.T, opts ...option) *harness {
 		o(ft)
 	}
 	h.cfg, h.svc = ft.Settings, ft
-	h.App = testutil.NewApp(t, []server.Feature{*ft})
+	h.App = testutil.NewApp(t, []server.Feature{*ft, accountdeletion.Feature{}})
 	return h
 }
 

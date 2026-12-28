@@ -2,16 +2,39 @@
 -- OAuth sign-in flows (AuthRepository in Vapor).
 
 -- name: InsertRefreshToken :exec
-INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at)
-VALUES ($1, $2, $3, $4, NULL, $5);
+-- family_id is NULL for a new sign-in; a rotated token carries its family's.
+INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at, family_id)
+VALUES ($1, $2, $3, $4, NULL, $5, $6);
 
--- name: ValidRefreshToken :one
-SELECT * FROM refresh_tokens
-WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2
-LIMIT 1;
+-- name: LockRefreshTokenUser :one
+-- Locks the row of the user a refresh token belongs to. Whatever rotates or
+-- revokes a user's refresh tokens takes that row first, in its transaction:
+-- password and email changes by updating it, account deletion by deleting it.
+-- So they take turns: none misses a token another one is still inserting, and
+-- they cannot deadlock over the tokens. The hourly cleanup does not take it: it
+-- only deletes tokens that are already dead. NO KEY, so inserts that only
+-- reference the user do not wait.
+SELECT u.id FROM users u
+JOIN refresh_tokens t ON t.user_id = u.id
+WHERE t.token_hash = $1
+FOR NO KEY UPDATE OF u;
 
--- name: RevokeRefreshToken :exec
-UPDATE refresh_tokens SET revoked_at = $2 WHERE id = $1;
+-- name: ConsumeRefreshToken :one
+-- Claims a live token for rotation. The check and the revocation are one
+-- statement, so concurrent refreshes with one token get one row between them.
+UPDATE refresh_tokens SET revoked_at = sqlc.arg(now)::timestamptz
+WHERE token_hash = sqlc.arg(token_hash) AND revoked_at IS NULL AND expires_at > sqlc.arg(now)::timestamptz
+RETURNING *;
+
+-- name: RevokeRefreshTokenFamily :execrows
+-- Ends the presented token's sign-in: that token and all rotated from the same
+-- first one. Writes live tokens only: locking the spent ones as well could
+-- deadlock with the cleanup that deletes them.
+UPDATE refresh_tokens f SET revoked_at = sqlc.arg(now)::timestamptz
+FROM refresh_tokens p
+WHERE p.token_hash = sqlc.arg(token_hash) AND p.user_id = f.user_id
+  AND COALESCE(p.family_id, p.id) = COALESCE(f.family_id, f.id)
+  AND f.revoked_at IS NULL;
 
 -- name: InsertPasswordResetToken :exec
 INSERT INTO password_reset_tokens (id, user_id, code_hash, expires_at, used_at, created_at, failed_attempts, locked_until)
@@ -118,5 +141,9 @@ DELETE FROM portfolio_share_links WHERE user_id = $1;
 DELETE FROM password_reset_tokens WHERE expires_at <= $1;
 
 -- name: DeleteRefreshTokensDeadBy :execrows
-DELETE FROM refresh_tokens WHERE expires_at <= $1 OR revoked_at IS NOT NULL;
+-- A revoked token stays until revoked_before, expired or not: a client that
+-- lost the answer to a refresh still holds it, and logout finds the live token
+-- through it.
+DELETE FROM refresh_tokens
+WHERE (revoked_at IS NULL AND expires_at <= sqlc.arg(now)::timestamptz) OR revoked_at <= sqlc.arg(revoked_before)::timestamptz;
 

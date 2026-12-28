@@ -107,14 +107,6 @@ var usHubSeries = []HubSeries{
 	{KeyWageGrowth, "CES0500000003", true, "percent", fredMonthlyStart},
 }
 
-var eaHubSeries = []HubSeries{
-	{KeyHPIYoY, "QEUR628BIS", true, "percent", fredMonthlyStart},
-	{KeyUnemployment, "LRHUTTTTEZM156S", false, "percent", fredMonthlyStart},
-	{KeyGDPGrowth, "NAEXKP01EZQ657S", false, "percent", fredMonthlyStart},
-	{KeyPolicyRate, "ECBDFR", false, "percent", fredDailyStart},
-	{KeyMortgageRate, "IRLTCT01EZM156N", false, "percent", fredMonthlyStart},
-}
-
 // EuroMemberHubSeries is FREDMacroProvider.euroMemberHubSeries.
 func EuroMemberHubSeries(code string) []HubSeries {
 	return []HubSeries{
@@ -308,7 +300,9 @@ func (f *FRED) FetchHubSeriesPoints(ctx context.Context, c Country) ([]Point, er
 	case US:
 		list = usHubSeries
 	case EA:
-		list = eaHubSeries
+		// Eurostat and the ECB supply the euro-area hubs. EA needs its own case:
+		// the default would build member-state series IDs from it.
+		return nil, nil
 	case BR:
 		list = brHubSeries
 	default:

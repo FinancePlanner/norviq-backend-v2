@@ -31,7 +31,7 @@ type Service struct {
 	Repo              Repo
 	Registry          *Registry
 	AllowStubFallback bool
-	// FREDHub pulls EA/BR hub series from FRED when FRED_API_KEY is set.
+	// FREDHub pulls BR hub series from FRED when FRED_API_KEY is set.
 	FREDHub *FRED
 	// BCBHub overrides BR policy_rate with the live Selic.
 	BCBHub *BCB
@@ -142,7 +142,7 @@ func (s *Service) Refresh(ctx context.Context, c Country) (InflationSnapshot, er
 	if err != nil {
 		return InflationSnapshot{}, err
 	}
-	if s.FREDHub != nil && (c == EA || c == BR) {
+	if s.FREDHub != nil && c == BR {
 		if hub, err := s.FREDHub.FetchHubSeriesPoints(ctx, c); err == nil {
 			result.Points = append(result.Points, hub...)
 		}

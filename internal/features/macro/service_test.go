@@ -571,7 +571,7 @@ func TestEurostatIBGEBCBECBNowflationProviders(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":["geo","time"],"size":[1,1],"dimension":{"geo":{"category":{"index":{"EA21":0}}},"time":{"category":{"index":{"2025-12":0}}}},"value":{"0":6.3}}`))
 	})
 	mux.HandleFunc("/eurostat/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
-	mux.HandleFunc("/ecb/FM/B.U2.EUR.4F.KR.MRR_FR.LEV", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/ecb/FM/B.U2.EUR.4F.KR.DFR.LEV", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("format") != "jsondata" {
 			t.Errorf("ecb query %v", r.URL.Query())
 		}
@@ -628,7 +628,7 @@ func TestEurostatIBGEBCBECBNowflationProviders(t *testing.T) {
 	}
 	unemp, _ := svc.Repo.Series(ctx, "EA", KeyUnemployment, nil, nil, 10)
 	policy, _ := svc.Repo.Series(ctx, "EA", KeyPolicyRate, nil, nil, 10)
-	if len(unemp) != 1 || unemp[0].Value != 6.3 || len(policy) != 2 || policy[0].Source != "ecb" {
+	if len(unemp) != 1 || unemp[0].Value != 6.3 || unemp[0].Source != "eurostat" || len(policy) != 2 || policy[0].Source != "ecb" {
 		t.Fatalf("%v %v", unemp, policy)
 	}
 	if got := svc.SupportedCountries(); got[7].DataSource != "eurostat + ecb" || got[1].DataSource != "ibge" || got[0].DataSource != "disabled" {

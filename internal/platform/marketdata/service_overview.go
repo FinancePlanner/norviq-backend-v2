@@ -157,7 +157,7 @@ type LargeCapSnapshot struct {
 }
 
 // LargeCaps prices the fixed US large-cap universe (USLargeCaps) from Yahoo
-// spark (LargeCapSession). It is cached on its own, longer than the
+// spark (LargeCapSession, with room for prices that move). It is cached on its own, longer than the
 // overview's 60 s, and concurrent misses share one fill, so the heat map and
 // the share images together never turn into more than sixteen Yahoo calls per
 // five minutes. A snapshot with a chunk missing is kept for a minute only. An
@@ -195,7 +195,7 @@ func (s *Service) fillLargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, largeCapsTimeout)
 	defer cancel()
-	rows, failed, err := largeCapSession(fetchCtx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
+	rows, failed, err := largeCapSession(fetchCtx, s.Spark, universe, liveTolerance, s.logger(), "market_overview_heatmap_quotes")
 	if err != nil {
 		return LargeCapSnapshot{}, err
 	}

@@ -69,13 +69,24 @@ type SparkSource interface {
 	Spark(ctx context.Context, symbols []string, rng string) (map[string]yahoochart.SparkSeries, error)
 }
 
-// prevCloseTolerance and prevCloseCents are how far apart the two
-// previous-close readings, and the two last-close readings, may be and still
-// agree: 0.01% or 1.5 cents, whichever is larger (Yahoo rounds one series to
-// cents and the other to tenths of a cent).
-const (
-	prevCloseTolerance = 1e-4
-	prevCloseCents     = 0.015
+// closeTolerance is how far apart, as a fraction, two readings of the previous
+// close and of the last price may be and still agree. Below agreeCents they
+// always do: Yahoo rounds one series to cents and the other to tenths of a cent.
+type closeTolerance struct{ prev, last float64 }
+
+const agreeCents = 0.015
+
+var (
+	// sessionTolerance is for data that is published once, after the close,
+	// when the readings match.
+	sessionTolerance = closeTolerance{prev: 1e-4, last: 1e-4}
+	// liveTolerance is for prices shown while the market is open. Then the
+	// official previous close and the previous daily bar differ by up to 0.15%
+	// for many NYSE names (2026-12-28: sessionTolerance dropped 81 of 150; one
+	// was over 0.15%, and it was ex-dividend), and the last price moves between
+	// the two calls. A previous close that is wrong but within the limit moves the day's
+	// change by a quarter of a point at most.
+	liveTolerance = closeTolerance{prev: 2.5e-3, last: 1e-2}
 )
 
 // LargeCapSession prices universe for its latest session from Yahoo spark:
@@ -94,13 +105,13 @@ const (
 // are never read. Chunks that fail are skipped; it errors when no name at
 // all came back.
 func LargeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, logger *slog.Logger, logKey string) ([]LargeCapMover, error) {
-	rows, _, err := largeCapSession(ctx, spark, universe, logger, logKey)
+	rows, _, err := largeCapSession(ctx, spark, universe, sessionTolerance, logger, logKey)
 	return rows, err
 }
 
 // largeCapSession is LargeCapSession that also says how many chunks failed,
 // for a caller that must not pass a part of the universe off as all of it.
-func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, logger *slog.Logger, logKey string) (rows []LargeCapMover, failed int, err error) {
+func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, tol closeTolerance, logger *slog.Logger, logKey string) (rows []LargeCapMover, failed int, err error) {
 	if spark == nil {
 		return nil, 0, errors.New("large caps: no spark source")
 	}
@@ -148,7 +159,7 @@ func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap
 			lastB := len(b.Closes) - 1
 			prev := a.ChartPreviousClose
 			if prev <= 0 || day(b.Timestamps[lastB]) != day(ts) ||
-				!closesAgree(b.Closes[lastB], price) || !closesAgree(b.Closes[lastB-1], prev) {
+				!closesAgree(b.Closes[lastB], price, tol.last) || !closesAgree(b.Closes[lastB-1], prev, tol.prev) {
 				disagreed++
 				continue
 			}
@@ -166,7 +177,8 @@ func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap
 	return rows, failed, nil
 }
 
-// closesAgree is whether a and b agree within prevCloseTolerance or prevCloseCents.
-func closesAgree(a, b float64) bool {
-	return b > 0 && math.Abs(a-b) <= max(prevCloseTolerance*b, prevCloseCents)
+// closesAgree is whether a and b are within the fraction tol of each other, or
+// within agreeCents.
+func closesAgree(a, b, tol float64) bool {
+	return b > 0 && math.Abs(a-b) <= max(tol*b, agreeCents)
 }

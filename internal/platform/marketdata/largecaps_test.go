@@ -115,6 +115,32 @@ func TestLargeCapSessionDropsDisagreeingReadings(t *testing.T) {
 	}
 }
 
+// With the market open the two readings are further apart (measured on
+// 2026-12-28): the live snapshot keeps those names, the brief's movers do not.
+func TestLargeCapsKeepsNamesWhileTheMarketIsOpen(t *testing.T) {
+	names := map[string]sparkName{
+		"JPM":  {prev: 311.72, price: 311.405, prev5: 311.5},    // official close and daily bar
+		"LLY":  {prev: 1350.55, price: 1341.09, prev5: 1349.81}, // 0.05% apart
+		"CRWD": {prev: 500, price: 510.6, last5: 510},           // moved between the calls
+		"MO":   {prev: 76.3382, price: 77, prev5: 77.42},        // ex-dividend: 1.4%
+		"AAPL": {prev: 345.67, price: 345.515, prev5: 342.43},   // two sessions back: 0.9%
+	}
+	s := &Service{Spark: &fakeSpark{names: names}, Cache: cache.NewMemory()}
+	snap, err := s.LargeCaps(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rowSymbols(snap.Rows)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"CRWD", "JPM", "LLY"}) {
+		t.Errorf("live snapshot kept %v", got)
+	}
+	rows, err := LargeCapSession(context.Background(), &fakeSpark{names: names}, universeOf("JPM", "LLY", "CRWD", "MO", "AAPL"), nil, "t")
+	if err == nil {
+		t.Errorf("the brief's movers kept %v", rowSymbols(rows))
+	}
+}
+
 func TestLargeCapSessionChunksAndTolerates(t *testing.T) {
 	names := map[string]sparkName{}
 	var syms []string

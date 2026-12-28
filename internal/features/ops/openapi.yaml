@@ -5991,6 +5991,42 @@ paths:
         '409':
           description: Session already committed
 
+  /v1/receipts/suggestion:
+    post:
+      operationId: suggestReceiptCategory
+      tags: [Expenses]
+      summary: Suggest a pillar and category for a receipt
+      description: >-
+        For a client that read the receipt itself, such as a fiscal QR code.
+        Looks at the caller's last 10 expenses with the same tax ID, or with
+        the same merchant name when the tax ID is absent or matches nothing,
+        and returns the most common pillar and category; a tie goes to the
+        newest expense. Free: needs no Pro entitlement and no AI consent. Send
+        only the seller's tax ID and name, never the QR text.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptSuggestionRequest'
+      responses:
+        '200':
+          description: The suggestion, or an empty object when there is none
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiptSuggestionResponse'
+        '400':
+          description: Malformed body
+        '401':
+          description: Unauthorized
+        '403':
+          description: The token lacks the expenses write scope
+        '429':
+          description: Too many requests
+
   /v1/expenses/recurring:
     get:
       operationId: listRecurringTemplates
@@ -14933,6 +14969,39 @@ components:
         currency: { type: string, nullable: true }
         total: { type: number, format: double, nullable: true }
       required: [source]
+
+    ReceiptSuggestionRequest:
+      type: object
+      properties:
+        taxId: { type: string, nullable: true, example: PT 500 100 144 }
+        merchant: { type: string, nullable: true, example: Pingo Doce }
+
+    ReceiptSuggestionResponse:
+      type: object
+      properties:
+        suggestion:
+          $ref: '#/components/schemas/ReceiptSuggestion'
+
+    ReceiptSuggestion:
+      type: object
+      description: Omitted from its parent when there is nothing to suggest.
+      properties:
+        pillar:
+          type: string
+          description: "Pillar key (built-in examples: fundamentals, futureYou, fun; custom values allowed)."
+          example: fundamentals
+        categoryId:
+          type: string
+          format: uuid
+          description: Omitted when the past expenses have no category.
+        categoryName:
+          type: string
+          description: Present whenever categoryId is.
+        basis:
+          type: string
+          enum: [history, model]
+          description: "`history` is the caller's own past expenses; `model` is the photo reader's guess."
+      required: [pillar, basis]
 
     PillarPlanningSummaryResponse:
       type: object

@@ -1029,6 +1029,92 @@ func (q *Queries) PortfolioListOwned(ctx context.Context, arg PortfolioListOwned
 	return exists, err
 }
 
+const receiptHistoryByMerchant = `-- name: ReceiptHistoryByMerchant :many
+SELECT e.pillar, e.category_id, c.name AS category_name
+FROM expenses e
+LEFT JOIN expense_categories c ON c.id = e.category_id
+WHERE e.user_id = $1
+  AND lower(trim(e.receipt_metadata->>'merchant')) = lower(trim($2::text))
+ORDER BY e.occurred_on DESC, e.created_at DESC
+LIMIT 10
+`
+
+type ReceiptHistoryByMerchantParams struct {
+	UserID   uuid.UUID
+	Merchant string
+}
+
+type ReceiptHistoryByMerchantRow struct {
+	Pillar       string
+	CategoryID   *uuid.UUID
+	CategoryName *string
+}
+
+// The user's last receipts with one merchant name, ignoring case and outer
+// spaces.
+func (q *Queries) ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHistoryByMerchantParams) ([]ReceiptHistoryByMerchantRow, error) {
+	rows, err := q.db.Query(ctx, receiptHistoryByMerchant, arg.UserID, arg.Merchant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReceiptHistoryByMerchantRow{}
+	for rows.Next() {
+		var i ReceiptHistoryByMerchantRow
+		if err := rows.Scan(&i.Pillar, &i.CategoryID, &i.CategoryName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const receiptHistoryByTaxID = `-- name: ReceiptHistoryByTaxID :many
+SELECT e.pillar, e.category_id, c.name AS category_name
+FROM expenses e
+LEFT JOIN expense_categories c ON c.id = e.category_id
+WHERE e.user_id = $1
+  AND regexp_replace(regexp_replace(upper(e.receipt_metadata->>'taxIdentifier'), '[^A-Z0-9]', '', 'g'), '^PT', '') = $2::text
+ORDER BY e.occurred_on DESC, e.created_at DESC
+LIMIT 10
+`
+
+type ReceiptHistoryByTaxIDParams struct {
+	UserID uuid.UUID
+	TaxID  string
+}
+
+type ReceiptHistoryByTaxIDRow struct {
+	Pillar       string
+	CategoryID   *uuid.UUID
+	CategoryName *string
+}
+
+// The user's last receipts from one seller. tax_id is already normalised by
+// receipts.normalizeTaxID; the stored value gets the same treatment here.
+func (q *Queries) ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryByTaxIDParams) ([]ReceiptHistoryByTaxIDRow, error) {
+	rows, err := q.db.Query(ctx, receiptHistoryByTaxID, arg.UserID, arg.TaxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReceiptHistoryByTaxIDRow{}
+	for rows.Next() {
+		var i ReceiptHistoryByTaxIDRow
+		if err := rows.Scan(&i.Pillar, &i.CategoryID, &i.CategoryName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchExpenses = `-- name: SearchExpenses :many
 SELECT id, user_id, title, amount, pillar, occurred_on, linked_item_id, created_at, updated_at, split_mode, user_share_percent, category_id, foreign_amount, foreign_currency, exchange_rate, notes, receipt_metadata, external_id FROM expenses
 WHERE user_id = $1

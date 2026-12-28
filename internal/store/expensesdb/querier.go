@@ -55,6 +55,12 @@ type Querier interface {
 	// Stock.query(on:).filter(\.$userId == userId).all(): no ORDER BY, as Fluent.
 	OverviewStocks(ctx context.Context, userID uuid.UUID) ([]OverviewStocksRow, error)
 	PortfolioListOwned(ctx context.Context, arg PortfolioListOwnedParams) (bool, error)
+	// The user's last receipts with one merchant name, ignoring case and outer
+	// spaces.
+	ReceiptHistoryByMerchant(ctx context.Context, arg ReceiptHistoryByMerchantParams) ([]ReceiptHistoryByMerchantRow, error)
+	// The user's last receipts from one seller. tax_id is already normalised by
+	// receipts.normalizeTaxID; the stored value gets the same treatment here.
+	ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryByTaxIDParams) ([]ReceiptHistoryByTaxIDRow, error)
 	SearchExpenses(ctx context.Context, arg SearchExpensesParams) ([]Expense, error)
 	SetHouseholdDefaultShare(ctx context.Context, arg SetHouseholdDefaultShareParams) error
 	SetSnapshotRevision(ctx context.Context, arg SetSnapshotRevisionParams) error

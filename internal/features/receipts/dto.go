@@ -41,13 +41,35 @@ type Draft struct {
 	RawPayload *string    `json:"rawPayload,omitempty"`
 }
 
-// DraftResponse is ReceiptDraftResponse.
-type DraftResponse struct {
-	Recognized bool   `json:"recognized"`
-	Draft      *Draft `json:"draft,omitempty"`
+// BasisHistory marks a suggestion taken from the user's own past expenses.
+const BasisHistory = "history"
+
+// Suggestion is the pillar, and the category when there is one, that a
+// scanned receipt probably belongs to. The user can always change it.
+type Suggestion struct {
+	Pillar       string  `json:"pillar"`
+	CategoryID   *string `json:"categoryId,omitempty"`
+	CategoryName *string `json:"categoryName,omitempty"`
+	Basis        string  `json:"basis"` // "history" | "model"
 }
 
-func draftResponse(d *Draft) DraftResponse { return DraftResponse{Recognized: d != nil, Draft: d} }
+// DraftResponse is ReceiptDraftResponse, plus v2's suggestion.
+type DraftResponse struct {
+	Recognized bool        `json:"recognized"`
+	Draft      *Draft      `json:"draft,omitempty"`
+	Suggestion *Suggestion `json:"suggestion,omitempty"`
+}
+
+// suggestionRequest is what a client that read the receipt itself sends:
+// never the QR text, which can hold the buyer's tax number.
+type suggestionRequest struct {
+	TaxID    *string `json:"taxId"`
+	Merchant *string `json:"merchant"`
+}
+
+type suggestionResponse struct {
+	Suggestion *Suggestion `json:"suggestion,omitempty"`
+}
 
 // BatchScanResponse is ReceiptBatchScanResponse.
 type BatchScanResponse struct {

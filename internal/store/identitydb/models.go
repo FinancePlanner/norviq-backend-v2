@@ -62,6 +62,7 @@ type OauthFlow struct {
 	CreatedAt    time.Time
 	Purpose      string
 	UserID       *uuid.UUID
+	AppClient    *string
 }
 
 type OauthIdentity struct {

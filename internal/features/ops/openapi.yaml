@@ -360,7 +360,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OAuthStartResponse'
         '400':
-          description: Invalid provider or redirect URI
+          description: Invalid provider or redirect URI, or an unknown app client
         '503':
           description: OAuth provider is not configured on the backend
   /v1/auth/oauth/{provider}/exchange:
@@ -436,7 +436,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OAuthStartResponse'
         '400':
-          description: Invalid provider or redirect URI
+          description: Invalid provider or redirect URI, or an unknown app client
         '401':
           description: Missing or invalid authentication token
         '503':
@@ -13154,6 +13154,13 @@ components:
         redirectURI:
           type: string
           format: uri
+        appClient:
+          type: string
+          description: >-
+            Optional. The app build that started the flow, as a key the server
+            has configured. When the provider answers on the HTTPS callback, the
+            browser is sent back to that build with a 303. Leave it out for the
+            default return. An unknown key is a 400.
       required: [redirectURI]
     OAuthStartResponse:
       type: object

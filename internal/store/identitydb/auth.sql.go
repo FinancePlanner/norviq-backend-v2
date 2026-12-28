@@ -270,8 +270,8 @@ func (q *Queries) InsertMFAChallenge(ctx context.Context, arg InsertMFAChallenge
 }
 
 const insertOAuthFlow = `-- name: InsertOAuthFlow :exec
-INSERT INTO oauth_flows (id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10)
+INSERT INTO oauth_flows (id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id, app_client)
+VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11)
 `
 
 type InsertOAuthFlowParams struct {
@@ -285,6 +285,7 @@ type InsertOAuthFlowParams struct {
 	CreatedAt    time.Time
 	Purpose      string
 	UserID       *uuid.UUID
+	AppClient    *string
 }
 
 func (q *Queries) InsertOAuthFlow(ctx context.Context, arg InsertOAuthFlowParams) error {
@@ -299,6 +300,7 @@ func (q *Queries) InsertOAuthFlow(ctx context.Context, arg InsertOAuthFlowParams
 		arg.CreatedAt,
 		arg.Purpose,
 		arg.UserID,
+		arg.AppClient,
 	)
 	return err
 }
@@ -488,6 +490,26 @@ func (q *Queries) MarkOAuthFlowUsed(ctx context.Context, arg MarkOAuthFlowUsedPa
 	return err
 }
 
+const oAuthFlowAppClientByState = `-- name: OAuthFlowAppClientByState :one
+SELECT app_client FROM oauth_flows
+WHERE state = $1 AND provider = $2 AND used_at IS NULL AND expires_at > $3
+LIMIT 1
+`
+
+type OAuthFlowAppClientByStateParams struct {
+	State     string
+	Provider  string
+	ExpiresAt time.Time
+}
+
+// The app client of a flow the provider may still call back for.
+func (q *Queries) OAuthFlowAppClientByState(ctx context.Context, arg OAuthFlowAppClientByStateParams) (*string, error) {
+	row := q.db.QueryRow(ctx, oAuthFlowAppClientByState, arg.State, arg.Provider, arg.ExpiresAt)
+	var app_client *string
+	err := row.Scan(&app_client)
+	return app_client, err
+}
+
 const oAuthIdentitiesByUser = `-- name: OAuthIdentitiesByUser :many
 SELECT id, user_id, provider, provider_user_id, email, email_verified, created_at, updated_at FROM oauth_identities WHERE user_id = $1
 `
@@ -644,7 +666,7 @@ func (q *Queries) RevokeRefreshTokenFamily(ctx context.Context, arg RevokeRefres
 }
 
 const validOAuthFlow = `-- name: ValidOAuthFlow :one
-SELECT id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id FROM oauth_flows
+SELECT id, provider, state, nonce, code_verifier, redirect_uri, expires_at, used_at, created_at, purpose, user_id, app_client FROM oauth_flows
 WHERE id = $1 AND provider = $2 AND used_at IS NULL AND expires_at > $3
 LIMIT 1
 `
@@ -670,6 +692,7 @@ func (q *Queries) ValidOAuthFlow(ctx context.Context, arg ValidOAuthFlowParams) 
 		&i.CreatedAt,
 		&i.Purpose,
 		&i.UserID,
+		&i.AppClient,
 	)
 	return i, err
 }

@@ -346,6 +346,7 @@ func TestDailyMacroFacts(t *testing.T) {
 	v := facts(rates)
 	for label, want := range map[string]string{
 		"Fed rate minus ECB rate":                            "+2.10 percentage points",
+		"ECB deposit facility rate":                          "2.15%",
 		"US real policy rate (Fed rate minus CPI inflation)": "+1.31 percentage points",
 		"US CPI inflation (September 2026)":                  "2.94%",
 	} {

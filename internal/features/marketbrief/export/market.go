@@ -89,7 +89,9 @@ func RenderMarket(m MarketImage) ([]byte, error) {
 	return b, nil
 }
 
-// DrawMarket draws m in the social snapshot's frame.
+// DrawMarket draws m in the social snapshot's frame. Products that are added
+// to are wrapped in float64, here and below, so arm64 and amd64 draw the same
+// image (CI rejects a fused multiply-add in this package).
 func DrawMarket(s Surface, m MarketImage) {
 	l := socialLayout
 	w, h := s.Size()
@@ -105,7 +107,7 @@ func DrawMarket(s Surface, m MarketImage) {
 	titleSize := fitSize(s, SerifSemiBold, marketTitleSize, 56, width, m.Title)
 	titleBase := dateBase + l.headGap + float64(titleSize*xAscent)
 	s.Text(left, titleBase, SerifSemiBold, titleSize, Dark.Text, m.Title, AlignLeft)
-	top := titleBase + float64(titleSize*descent) + l.blockGap*0.6
+	top := titleBase + float64(titleSize*descent) + float64(l.blockGap*0.6)
 
 	switch {
 	case m.Mood != nil:
@@ -179,7 +181,7 @@ func drawMood(s Surface, b *MoodBody, left, top, right, bottom float64) {
 	gridTop := edgeBase + 58
 	rows := (len(b.Past) + 1) / 2
 	rowH := (bottom - gridTop) / float64(rows)
-	colW := width / 2
+	colW := float64(width / 2)
 	for i, p := range b.Past {
 		x, ry := left+float64(float64(i%2)*colW), gridTop+float64(float64(i/2)*rowH)
 		if i%2 == 0 {
@@ -241,7 +243,7 @@ func drawHeatmap(s Surface, b *HeatmapBody, left, top, right, bottom float64) {
 	// The color key, centered under the map.
 	low, high := s.Measure(SansMedium, keySize, b.Low), s.Measure(SansMedium, keySize, b.High)
 	barW := 300.0
-	x := (left+right)/2 - barW/2
+	x := float64((left+right)/2) - float64(barW/2)
 	barY := keyBase - float64(keySize*capHeight/2) - keyH/2
 	for i := range steps {
 		pct := heatSaturation * (2*float64(i)/float64(steps-1) - 1)
@@ -268,17 +270,17 @@ func drawTile(s Surface, t *HeatTile, x, y, w, h float64) {
 	if size < minSize {
 		return
 	}
-	cx := x + w/2
+	cx := x + float64(w/2)
 	cs := math.Round(size * second)
 	block := float64(size*capHeight) + float64(size*0.3) + float64(cs*capHeight)
 	if cs < minSize || block > h-2*inset || s.Measure(SansMedium, cs, t.Change) > w-2*inset {
 		if float64(size*capHeight) > h-2*inset {
 			return
 		}
-		s.Text(cx, y+h/2+float64(size*capHeight/2), SansSemiBold, size, Dark.Text, t.Symbol, AlignCenter)
+		s.Text(cx, y+float64(h/2)+float64(size*capHeight/2), SansSemiBold, size, Dark.Text, t.Symbol, AlignCenter)
 		return
 	}
-	base := y + (h-block)/2 + float64(size*capHeight)
+	base := y + float64((h-block)/2) + float64(size*capHeight)
 	s.Text(cx, base, SansSemiBold, size, Dark.Text, t.Symbol, AlignCenter)
 	s.Text(cx, base+float64(size*0.3)+float64(cs*capHeight), SansMedium, cs, Dark.Text, t.Change, AlignCenter)
 }
@@ -340,7 +342,7 @@ func treemap(weights []float64, x, y, w, h float64) [][4]float64 {
 		if !(v > 0) {
 			continue
 		}
-		a := v * scale
+		a := float64(v * scale)
 		side := min(w, h)
 		if len(row) > 0 && worst(min(lo, a), max(hi, a), sum+a, side) > worst(lo, hi, sum, side) {
 			place()
@@ -364,7 +366,7 @@ func drawMovers(s Surface, b *MoversBody, left, top, right, bottom float64) {
 		maxRowH   = 132.0
 		moverRows = 5
 	)
-	colW := (right - left - gutter) / 2
+	colW := float64((right - left - gutter) / 2)
 	headBase := top + float64(headSize*capHeight)
 	first := headBase + 26
 	rowH := min(maxRowH, (bottom-first)/moverRows)
@@ -377,7 +379,7 @@ func drawMovers(s Surface, b *MoversBody, left, top, right, bottom float64) {
 		s.Text(x, headBase, SansSemiBold, headSize, Dark.Text, fitLine(s, headSize, colW, side.Title), AlignLeft)
 		s.Line(x, first, x+colW, first, hairline*2, goldHair, 0)
 		if len(side.Rows) == 0 {
-			s.Text(x, first+rowH/2, SansRegular, nameSize, Dark.Muted, fitLine(s, nameSize, colW, side.Empty), AlignLeft)
+			s.Text(x, first+float64(rowH/2), SansRegular, nameSize, Dark.Muted, fitLine(s, nameSize, colW, side.Empty), AlignLeft)
 			continue
 		}
 		for j, r := range side.Rows[:min(len(side.Rows), moverRows)] {
@@ -386,7 +388,7 @@ func drawMovers(s Surface, b *MoversBody, left, top, right, bottom float64) {
 				s.Line(x, ry, x+colW, ry, hairline, Dark.Rule, 0)
 			}
 			block := float64(symSize*capHeight) + 20 + float64(nameSize*capHeight)
-			base := ry + (rowH-block)/2 + float64(symSize*capHeight)
+			base := ry + float64((rowH-block)/2) + float64(symSize*capHeight)
 			cw := s.Measure(SansSemiBold, symSize-6, r.Change)
 			s.Text(x+colW, base, SansSemiBold, symSize-6, c, r.Change, AlignRight)
 			sz := fitSize(s, SansSemiBold, symSize, 24, colW-cw-20, r.Symbol)

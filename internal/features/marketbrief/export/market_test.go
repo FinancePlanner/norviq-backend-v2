@@ -169,3 +169,52 @@ func TestRenderMarket(t *testing.T) {
 		}
 	}
 }
+
+// Up is green and down is red, on the tiles and in the lists, and what the
+// image is about is really on it.
+func TestMarketColorsAndContent(t *testing.T) {
+	if up, down := heatColor(3), heatColor(-3); up != Light.Gain || down != Light.Loss || heatColor(0) != Dark.Elevated {
+		t.Errorf("tile colors %v %v", up, down)
+	}
+	if heatColor(40) != heatColor(3) || heatColor(-40) != heatColor(-3) {
+		t.Error("a move past the end of the key has its own color")
+	}
+	m := sampleMovers()
+	m.Movers.Down.Rows = []MoverRow{{"DOWN", "Falling", "−4.00%"}}
+	r, _ := texts(m)
+	want := map[string]any{"+1.00%": Dark.Gain, "−4.00%": Dark.Loss}
+	for _, op := range r.Ops {
+		if c, ok := want[op.Text]; ok {
+			if op.Color != c {
+				t.Errorf("%s in %v", op.Text, op.Color)
+			}
+			delete(want, op.Text)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("not drawn: %v", want)
+	}
+
+	_, mood := texts(sampleMood(62))
+	for _, s := range []string{"62\n", "Extreme greed\n", "0\n25\n45\n55\n75\n100\n", "54\n", "1 week ago\n"} {
+		if !strings.Contains(mood, s) {
+			t.Errorf("the mood image lacks %q", s)
+		}
+	}
+	h := MarketImage{Heatmap: &HeatmapBody{Low: "−3%", High: "+3%", Tiles: []HeatTile{{"BIG", "+2.0%", 9, 2}, {"SMALL", "−1.0%", 1, -1}}}}
+	r, heat := texts(h)
+	for _, s := range []string{"BIG\n+2.0%\n", "SMALL\n", "−3%\n", "+3%\n"} {
+		if !strings.Contains(heat, s) {
+			t.Errorf("the heat map lacks %q", s)
+		}
+	}
+	tiles := 0
+	for _, op := range r.Ops {
+		if op.Kind == "rect" && (op.Color == heatColor(2) || op.Color == heatColor(-1)) && op.H > 50 {
+			tiles++
+		}
+	}
+	if tiles != 2 {
+		t.Errorf("%d tiles drawn, want 2", tiles)
+	}
+}

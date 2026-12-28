@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image/color"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"norviq-api/internal/auth"
 	"norviq-api/internal/features/marketbrief/export"
 	"norviq-api/internal/features/marketmood"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/server"
 	"norviq-api/internal/testutil"
+
+	"github.com/google/uuid"
 )
 
 type fakePrices struct {
@@ -82,14 +88,20 @@ func TestDateLine(t *testing.T) {
 
 // A name whose last bar is a day old is left out, not shown as today's move.
 func TestNewestSessionDropsOlderDays(t *testing.T) {
-	snap := snapshot(t, 125, "2026-12-28", "2026-12-28 12:00", spread)
+	snap := snapshot(t, 145, "2026-12-28", "2026-12-28 12:00", spread)
 	snap.Rows[0].Timestamp = ny(t, "2026-12-24 09:30").Unix()
 	s := newest(t, snap)
-	if s.day != "2026-12-28" || len(s.rows) != 124 || s.rows[0].Symbol != "S1" {
+	if s.day != "2026-12-28" || len(s.rows) != 144 || s.rows[0].Symbol != "S1" {
 		t.Errorf("%s, %d rows, first %s", s.day, len(s.rows), s.rows[0].Symbol)
 	}
 	if _, ok := newestSession(snapshot(t, minRows-1, "2026-12-28", "2026-12-28 12:00", spread)); ok {
 		t.Error("too few names pass for the 150 largest")
+	}
+	// One failed group may be the twenty largest companies.
+	snap = snapshot(t, 140, "2026-12-28", "2026-12-28 12:00", spread)
+	snap.FailedChunks = 1
+	if _, ok := newestSession(snap); ok {
+		t.Error("a snapshot with a group missing passes")
 	}
 	if _, ok := newestSession(marketdata.LargeCapSnapshot{}); ok {
 		t.Error("no names pass")
@@ -113,6 +125,10 @@ func TestBuildMovers(t *testing.T) {
 	}
 	if got := symbols(m.Down); got != "S0 −7.00%;S1 −6.90%;S2 −6.80%;S3 −6.70%;S4 −6.60%;" {
 		t.Errorf("losers %s", got)
+	}
+	// Of equal moves the larger company comes first, on both sides.
+	if m = at(func(i int) float64 { return float64(i%2)*2 - 1 }); symbols(m.Up)[:3] != "S1 " || symbols(m.Down)[:3] != "S0 " {
+		t.Errorf("ties: %s / %s", symbols(m.Up), symbols(m.Down))
 	}
 	// Everything fell: the least bad is not a gainer.
 	if m = at(func(i int) float64 { return -1 - float64(i) }); len(m.Up.Rows) != 0 || len(m.Down.Rows) != 5 {
@@ -235,6 +251,16 @@ func TestRefusals(t *testing.T) {
 	if r := get(t, app, "/v1/market/share/heatmap", "", ""); r.status != http.StatusUnauthorized {
 		t.Errorf("signed out: %d", r.status)
 	}
+	pat := auth.PATPrefix + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := app.Deps.DB.Exec(context.Background(),
+		`INSERT INTO personal_access_tokens (id, user_id, name, token_hash, scopes, expires_at, created_at)
+		 VALUES ($1, $2, 'test', $3, $4, now() + interval '1 day', now())`,
+		uuid.New(), app.CreateUser("pat@example.com"), auth.SHA256Hex(pat), []string{"portfolio:read"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := get(t, app, "/v1/market/share/heatmap", pat, ""); r.status != http.StatusForbidden {
+		t.Errorf("token without market:read: %d", r.status)
+	}
 	// Too few of the 150 names is not the market.
 	prices.err, prices.snap = nil, snapshot(t, 40, "2026-12-28", "2026-12-28 17:00", spread)
 	if r := get(t, app, "/v1/market/share/movers", token, ""); r.status != http.StatusBadGateway {
@@ -283,6 +309,7 @@ func TestBuildMood(t *testing.T) {
 // Every band and period has its words, and none of the texts is a gap or an
 // order to trade.
 func TestWordsAreComplete(t *testing.T) {
+	trade := regexp.MustCompile(`(?i)\b(buy|sell|compr\w+|vend\w+)\b`)
 	for _, w := range []words{wordsEN, wordsPT} {
 		for _, b := range []marketmood.Band{marketmood.BandExtremeFear, marketmood.BandFear, marketmood.BandNeutral, marketmood.BandGreed, marketmood.BandExtremeGreed} {
 			if w.bands[b] == "" {
@@ -294,12 +321,49 @@ func TestWordsAreComplete(t *testing.T) {
 				t.Errorf("%s: no word for %s", w.lang, p)
 			}
 		}
+		for _, s := range []string{w.moodNote, w.heatmapNote, w.moversNote} {
+			if !strings.HasSuffix(s, "Not financial advice.") && !strings.HasSuffix(s, "Não é aconselhamento financeiro.") {
+				t.Errorf("%s: %q does not end with the disclaimer", w.lang, s)
+			}
+		}
 		for _, s := range []string{
 			w.edition, w.moodTitle, w.heatmapTitle, w.moversTitle, w.moodNote, w.heatmapNote, w.moversNote,
 			w.gainers, w.losers, w.noGainers, w.noLosers, w.closePrefix, w.newYork, w.marketOpen,
 		} {
 			if s == "" {
 				t.Errorf("%s: an empty text", w.lang)
+			}
+			if trade.MatchString(s) {
+				t.Errorf("%s: %q tells people to trade", w.lang, s)
+			}
+		}
+	}
+}
+
+// textSpy keeps the texts drawn on an image.
+type textSpy struct {
+	*export.PNGSurface
+	texts []string
+}
+
+func (s *textSpy) Text(x, baseline float64, f export.Font, size float64, c color.RGBA, text string, a export.Align) {
+	s.texts = append(s.texts, text)
+	s.PNGSurface.Text(x, baseline, f, size, c, text, a)
+}
+
+// The real texts fit: a note cut short would lose the disclaimer at its end.
+func TestNotesAreDrawnWhole(t *testing.T) {
+	s := newest(t, snapshot(t, 150, "2026-12-28", "2026-12-28 14:05", spread))
+	for _, lang := range []string{"en", "pt-PT"} {
+		for _, m := range []export.MarketImage{
+			buildMood(marketmood.Reading{Date: "2026-12-24", Score: 100, Band: marketmood.BandExtremeGreed}, nil, lang), buildHeatmap(s, lang), buildMovers(s, lang),
+		} {
+			rec := &textSpy{PNGSurface: export.NewPNGSurface(1080, 1350)}
+			export.DrawMarket(rec, m)
+			for _, want := range []string{m.Note, m.Date, m.Title} {
+				if !strings.Contains(strings.Join(rec.texts, " "), want) {
+					t.Errorf("%s: %q is not drawn whole", lang, want)
+				}
 			}
 		}
 	}

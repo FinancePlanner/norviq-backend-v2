@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	// minRows is how many large caps a session needs to stand for the 150.
-	minRows = 120
+	// minRows is how many large caps a session needs to stand for the 150. A
+	// busy ex-dividend day leaves out six or so (marketdata.LargeCapSession).
+	minRows = 135
 	// moversPerSide is how many rises, and how many falls, are listed.
 	moversPerSide = 5
 	// settleTime is how late Yahoo's prices may run: read sooner after the
@@ -38,7 +39,9 @@ type session struct {
 
 // newestSession keeps the rows of the newest trading day in snap: a name
 // whose last bar is older would otherwise show an old move under a new date.
-// ok is false when too few are left.
+// ok is false when too few are left, or when Yahoo left out a whole group of
+// names: the first holds the largest companies, and an image without them
+// would still say it shows the 150 largest.
 func newestSession(snap marketdata.LargeCapSnapshot) (s session, ok bool) {
 	ny := newYork()
 	dayOf := func(ts int64) string { return time.Unix(ts, 0).In(ny).Format(time.DateOnly) }
@@ -51,7 +54,7 @@ func newestSession(snap marketdata.LargeCapSnapshot) (s session, ok bool) {
 		}
 	}
 	s.fetched = time.Unix(snap.FetchedAt, 0).In(ny)
-	return s, len(s.rows) >= minRows
+	return s, snap.FailedChunks == 0 && len(s.rows) >= minRows
 }
 
 // dateLine says which prices these are: a finished session's close, or a time
@@ -97,7 +100,9 @@ func buildHeatmap(s session, lang string) export.MarketImage {
 func buildMovers(s session, lang string) export.MarketImage {
 	w := wordsFor(lang)
 	rows := slices.Clone(s.rows)
-	slices.SortStableFunc(rows, func(a, b marketdata.LargeCapMover) int { return cmp.Compare(b.ChangePct, a.ChangePct) })
+	slices.SortStableFunc(rows, func(a, b marketdata.LargeCapMover) int {
+		return cmp.Or(cmp.Compare(b.ChangePct, a.ChangePct), cmp.Compare(b.MarketCap, a.MarketCap))
+	})
 	body := &export.MoversBody{
 		Up:   export.MoverList{Title: w.gainers, Empty: w.noGainers},
 		Down: export.MoverList{Title: w.losers, Empty: w.noLosers},
@@ -112,8 +117,13 @@ func buildMovers(s session, lang string) export.MarketImage {
 			body.Up.Rows = append(body.Up.Rows, row(m))
 		}
 	}
-	for i := range min(len(rows), moversPerSide) {
-		if m := rows[len(rows)-1-i]; m.ChangePct <= -least {
+	// Sorted again rather than read backwards: of two equal moves the larger
+	// company comes first on this side too.
+	slices.SortStableFunc(rows, func(a, b marketdata.LargeCapMover) int {
+		return cmp.Or(cmp.Compare(a.ChangePct, b.ChangePct), cmp.Compare(b.MarketCap, a.MarketCap))
+	})
+	for _, m := range rows[:min(len(rows), moversPerSide)] {
+		if m.ChangePct <= -least {
 			body.Down.Rows = append(body.Down.Rows, row(m))
 		}
 	}
@@ -165,7 +175,7 @@ func wordsFor(lang string) words {
 var wordsEN = words{
 	lang: marketbrief.LanguageEn, edition: "US stocks",
 	moodTitle: "Market mood", heatmapTitle: "Heat map", moversTitle: "Top movers",
-	moodNote:    "Describes the market today. It does not predict it. Not financial advice.",
+	moodNote:    "Describes the market at this close. It does not predict it. Not financial advice.",
 	heatmapNote: "Among the 150 largest US companies. Size is market value, color is the day’s change. Not financial advice.",
 	moversNote:  "Among the 150 largest US companies, by the day’s change. Not financial advice.",
 	gainers:     "Gainers", losers: "Losers", noGainers: "None rose", noLosers: "None fell",
@@ -183,7 +193,7 @@ var wordsEN = words{
 var wordsPT = words{
 	lang: marketbrief.LanguagePtPT, edition: "Ações dos EUA",
 	moodTitle: "Sentimento do mercado", heatmapTitle: "Mapa de calor", moversTitle: "Maiores variações",
-	moodNote:    "Descreve o mercado de hoje. Não o prevê. Não é aconselhamento financeiro.",
+	moodNote:    "Descreve o mercado neste fecho. Não o prevê. Não é aconselhamento financeiro.",
 	heatmapNote: "Entre as 150 maiores empresas dos EUA. O tamanho é o valor de mercado, a cor é a variação do dia. Não é aconselhamento financeiro.",
 	moversNote:  "Entre as 150 maiores empresas dos EUA, pela variação do dia. Não é aconselhamento financeiro.",
 	gainers:     "Maiores subidas", losers: "Maiores descidas", noGainers: "Nenhuma subiu", noLosers: "Nenhuma desceu",

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"norviq-api/internal/platform/cache"
@@ -255,4 +256,79 @@ func TestLargeCapsSharesOneFetch(t *testing.T) {
 	if len(f.calls) != 16 {
 		t.Errorf("%d Yahoo calls, want 16", len(f.calls))
 	}
+}
+
+// ttlCache records how long each value was kept, and like Redis stores
+// nothing on a context that has ended.
+type ttlCache struct {
+	cache.Cache
+	ttl []int
+}
+
+func (c *ttlCache) Set(ctx context.Context, key string, v any, ttl int) {
+	if ctx.Err() != nil {
+		return
+	}
+	c.ttl = append(c.ttl, ttl)
+	c.Cache.Set(ctx, key, v, ttl)
+}
+
+// slowSpark takes a while for every call and gives up when its context ends.
+type slowSpark struct {
+	fakeSpark
+	each time.Duration
+}
+
+func (f *slowSpark) Spark(ctx context.Context, symbols []string, rng string) (map[string]yahoochart.SparkSeries, error) {
+	select {
+	case <-time.After(f.each):
+		return f.fakeSpark.Spark(ctx, symbols, rng)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestLargeCapsPartialAndSlow(t *testing.T) {
+	names := map[string]sparkName{"AAPL": {prev: 100, price: 101}, "JPM": {prev: 200, price: 196}}
+	t.Run("a failed chunk is said and kept a minute", func(t *testing.T) {
+		c := &ttlCache{Cache: cache.NewMemory()}
+		s := &Service{Spark: &fakeSpark{names: map[string]sparkName{"AAPL": {prev: 100, price: 101}, "GD": {prev: 200, price: 196}}, failOn: map[string]bool{"AAPL": true}}, Cache: c}
+		snap, err := s.LargeCaps(context.Background())
+		if err != nil || snap.FailedChunks != 1 || len(snap.Rows) != 1 || !slices.Equal(c.ttl, []int{60}) {
+			t.Errorf("%+v %v, kept %v", snap, err, c.ttl)
+		}
+	})
+	t.Run("slow answers are whole and kept", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &ttlCache{Cache: cache.NewMemory()}
+			s := &Service{Spark: &slowSpark{fakeSpark{names: names}, 5 * time.Second}, Cache: c}
+			snap, err := s.LargeCaps(context.Background())
+			if err != nil || snap.FailedChunks != 0 || len(snap.Rows) != 2 || !slices.Equal(c.ttl, []int{300}) {
+				t.Errorf("%+v %v, kept %v", snap, err, c.ttl)
+			}
+		})
+	})
+	t.Run("a fill cut short is kept and says so", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &ttlCache{Cache: cache.NewMemory()}
+			s := &Service{Spark: &slowSpark{fakeSpark{names: names}, 11 * time.Second}, Cache: c}
+			if snap, err := s.LargeCaps(context.Background()); err != nil || snap.FailedChunks == 0 || !slices.Equal(c.ttl, []int{60}) {
+				t.Errorf("%+v %v, kept %v", snap, err, c.ttl)
+			}
+		})
+	})
+	t.Run("a caller that leaves does not stop the fill", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := &Service{Spark: &slowSpark{fakeSpark{names: names}, time.Second}, Cache: cache.NewMemory()}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if _, err := s.LargeCaps(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("left early: %v", err)
+			}
+			time.Sleep(20 * time.Second)
+			if _, ok := s.cachedLargeCaps(context.Background()); !ok {
+				t.Error("nothing kept for the next caller")
+			}
+		})
+	})
 }

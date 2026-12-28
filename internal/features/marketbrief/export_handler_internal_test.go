@@ -2,11 +2,14 @@ package marketbrief
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"norviq-api/internal/features/marketbrief/export"
@@ -70,4 +73,22 @@ func TestRenderConcurrencyIsBounded(t *testing.T) {
 	if p := peak.Load(); p < 1 || p > exportRenderSlots || exportRenderSlots > 2 {
 		t.Fatalf("peak in-flight renders %d, slots %d; want at most 2", p, exportRenderSlots)
 	}
+}
+
+// With every slot taken for longer than the limit, the answer is "busy", not
+// a server error.
+func TestBusyRendererAnswers503(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prev := renderSlots
+		renderSlots = make(chan struct{}, 1)
+		renderSlots <- struct{}{}
+		defer func() { renderSlots = prev }()
+		_, err := NewRenderCache(1, nil).PNG(context.Background(), "k", func() ([]byte, error) { return nil, nil })
+		var status interface{ StatusCode() int }
+		if !errors.As(err, &status) || status.StatusCode() != http.StatusServiceUnavailable {
+			t.Errorf("%T %v", err, err)
+		}
+		time.Sleep(exportFillTimeout)
+		synctest.Wait() // the fill has read renderSlots before it is put back
+	})
 }

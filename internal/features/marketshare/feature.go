@@ -147,7 +147,7 @@ func (h *handlers) pricesImage(ctx context.Context, card, lang string) (export.M
 	}
 	s, ok := newestSession(snap)
 	if !ok {
-		h.logger.Warn("market share prices incomplete", "card", card, "rows", len(s.rows), "date", s.day)
+		h.logger.Warn("market share prices incomplete", "card", card, "rows", len(s.rows), "date", s.day, "failed_chunks", snap.FailedChunks)
 		return export.MarketImage{}, "", errNoPrices()
 	}
 	if card == cardMovers {

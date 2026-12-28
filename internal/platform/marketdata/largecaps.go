@@ -94,23 +94,29 @@ const (
 // are never read. Chunks that fail are skipped; it errors when no name at
 // all came back.
 func LargeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, logger *slog.Logger, logKey string) ([]LargeCapMover, error) {
+	rows, _, err := largeCapSession(ctx, spark, universe, logger, logKey)
+	return rows, err
+}
+
+// largeCapSession is LargeCapSession that also says how many chunks failed,
+// for a caller that must not pass a part of the universe off as all of it.
+func largeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap, logger *slog.Logger, logKey string) (rows []LargeCapMover, failed int, err error) {
 	if spark == nil {
-		return nil, errors.New("large caps: no spark source")
+		return nil, 0, errors.New("large caps: no spark source")
 	}
 	if len(universe) == 0 {
-		return nil, errors.New("large caps: empty universe")
+		return nil, 0, errors.New("large caps: empty universe")
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	day := func(ts int64) string { return time.Unix(ts, 0).In(ny).Format("2006-01-02") }
 
-	var rows []LargeCapMover
-	failed, chunks, received, disagreed := 0, 0, 0, 0
+	chunks, received, disagreed := 0, 0, 0
 	var lastErr error
 	for start := 0; start < len(universe); start += yahoochart.SparkMaxSymbols {
 		chunk := universe[start:min(start+yahoochart.SparkMaxSymbols, len(universe))]
@@ -155,9 +161,9 @@ func LargeCapSession(ctx context.Context, spark SparkSource, universe []LargeCap
 	logger.Info(logKey, "requested", len(universe), "received", received,
 		"kept", len(rows), "disagreed", disagreed, "failed_chunks", failed)
 	if len(rows) == 0 {
-		return nil, errors.Join(fmt.Errorf("large caps: no usable quotes (%d of %d chunks failed, %d disagreed)", failed, chunks, disagreed), lastErr)
+		return nil, failed, errors.Join(fmt.Errorf("large caps: no usable quotes (%d of %d chunks failed, %d disagreed)", failed, chunks, disagreed), lastErr)
 	}
-	return rows, nil
+	return rows, failed, nil
 }
 
 // closesAgree is whether a and b agree within prevCloseTolerance or prevCloseCents.

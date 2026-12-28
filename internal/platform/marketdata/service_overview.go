@@ -16,8 +16,11 @@ const (
 	// largeCapsKey/TTL cache the heatmap's prices apart from the overview.
 	largeCapsKey = "market:largecaps:v1"
 	largeCapsTTL = 300
-	// largeCapsTimeout bounds one fill, sixteen calls in a row.
-	largeCapsTimeout = 30 * time.Second
+	// largeCapsPartialTTL is for a snapshot with a failed chunk.
+	largeCapsPartialTTL = 60
+	// largeCapsTimeout bounds one fill: sixteen calls in a row, each with the
+	// client's own limit of a few seconds.
+	largeCapsTimeout = 2 * time.Minute
 )
 
 var overviewIndices = []struct{ index, proxy, label string }{
@@ -148,43 +151,62 @@ type LargeCapSnapshot struct {
 	Rows []LargeCapMover `json:"rows"`
 	// FetchedAt is when the prices were read, in unix seconds.
 	FetchedAt int64 `json:"fetchedAt"`
+	// FailedChunks is how many groups of names Yahoo did not answer for: over
+	// zero, Rows is a part of the universe, maybe without its largest names.
+	FailedChunks int `json:"failedChunks"`
 }
 
 // LargeCaps prices the fixed US large-cap universe (USLargeCaps) from Yahoo
-// spark (LargeCapSession). It is cached on its own for largeCapsTTL, longer
-// than the overview's 60 s, and concurrent misses share one fill, so the heat
-// map and the share images together never turn into more than sixteen Yahoo
-// calls per five minutes. An empty result is an error and is never cached.
+// spark (LargeCapSession). It is cached on its own, longer than the
+// overview's 60 s, and concurrent misses share one fill, so the heat map and
+// the share images together never turn into more than sixteen Yahoo calls per
+// five minutes. A snapshot with a chunk missing is kept for a minute only. An
+// empty result is an error and is never cached.
 func (s *Service) LargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
-	var snap LargeCapSnapshot
-	if s.Cache.Get(ctx, largeCapsKey, &snap) && len(snap.Rows) > 0 {
+	if snap, ok := s.cachedLargeCaps(ctx); ok {
 		return snap, nil
 	}
 	// The fill is shared, so one caller hanging up must not fail the others.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), largeCapsTimeout)
-	defer cancel()
-	v, err, _ := s.largeCapsFlight.Do("", func() (any, error) {
-		// A fill may have finished between the read above and this one.
-		var snap LargeCapSnapshot
-		if s.Cache.Get(ctx, largeCapsKey, &snap) && len(snap.Rows) > 0 {
-			return snap, nil
+	ch := s.largeCapsFlight.DoChan("", func() (any, error) { return s.fillLargeCaps(context.WithoutCancel(ctx)) })
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return LargeCapSnapshot{}, res.Err
 		}
-		universe, err := USLargeCaps()
-		if err != nil {
-			return LargeCapSnapshot{}, err
-		}
-		rows, err := LargeCapSession(ctx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
-		if err != nil {
-			return LargeCapSnapshot{}, err
-		}
-		snap = LargeCapSnapshot{Rows: rows, FetchedAt: s.now().Unix()}
-		s.Cache.Set(ctx, largeCapsKey, snap, largeCapsTTL)
+		return res.Val.(LargeCapSnapshot), nil
+	case <-ctx.Done():
+		return LargeCapSnapshot{}, ctx.Err()
+	}
+}
+
+func (s *Service) cachedLargeCaps(ctx context.Context) (snap LargeCapSnapshot, ok bool) {
+	ok = s.Cache.Get(ctx, largeCapsKey, &snap) && len(snap.Rows) > 0
+	return snap, ok
+}
+
+func (s *Service) fillLargeCaps(ctx context.Context) (LargeCapSnapshot, error) {
+	// A fill may have finished between the caller's read and this one.
+	if snap, ok := s.cachedLargeCaps(ctx); ok {
 		return snap, nil
-	})
+	}
+	universe, err := USLargeCaps()
 	if err != nil {
 		return LargeCapSnapshot{}, err
 	}
-	return v.(LargeCapSnapshot), nil
+	fetchCtx, cancel := context.WithTimeout(ctx, largeCapsTimeout)
+	defer cancel()
+	rows, failed, err := largeCapSession(fetchCtx, s.Spark, universe, s.logger(), "market_overview_heatmap_quotes")
+	if err != nil {
+		return LargeCapSnapshot{}, err
+	}
+	snap := LargeCapSnapshot{Rows: rows, FetchedAt: s.now().Unix(), FailedChunks: failed}
+	ttl := largeCapsTTL
+	if failed > 0 {
+		ttl = largeCapsPartialTTL
+	}
+	// Not on fetchCtx: prices that took all of its time must still be kept.
+	s.Cache.Set(ctx, largeCapsKey, snap, ttl)
+	return snap, nil
 }
 
 // overviewHeatmap is the cap-weighted heatmap of LargeCaps. It used FMP's

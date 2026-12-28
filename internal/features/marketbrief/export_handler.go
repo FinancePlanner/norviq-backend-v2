@@ -122,7 +122,7 @@ func (c *exportCache) fill(ctx context.Context, key string, render func() (expor
 		select {
 		case renderSlots <- struct{}{}:
 		case <-wait.C:
-			return nil, httpx.Abort(http.StatusServiceUnavailable, "Export renderer busy; try again shortly.")
+			return nil, errRendererBusy()
 		}
 		// Released even when render panics: recovered returns normally.
 		defer func() { <-renderSlots }()
@@ -140,8 +140,13 @@ func (c *exportCache) fill(ctx context.Context, key string, render func() (expor
 		}
 		return res.Val.(exportFile), nil
 	case <-ctx.Done():
-		return exportFile{}, ctx.Err()
+		// ctx is detached from the request, so this is only ever the time limit.
+		return exportFile{}, errRendererBusy()
 	}
+}
+
+func errRendererBusy() error {
+	return httpx.Abort(http.StatusServiceUnavailable, "Export renderer busy; try again shortly.")
 }
 
 // recovered runs render and turns a panic into an error, logging its stack.

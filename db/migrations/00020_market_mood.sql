@@ -7,6 +7,10 @@
 -- is judged against, and its key makes an alert at most once. pushed_at is
 -- null for an alert nobody was sent.
 --
+-- Versions 00018 and 00019 belong to the refresh token and OAuth migrations
+-- (PRs 88 and 90), which must be applied first: goose does not run a version
+-- below the newest applied one. If this merges first, renumber.
+--
 -- Goose-only (no Fluent counterpart). New tables only, so no lock on live ones
 -- beyond the foreign key to users.
 

@@ -14,12 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// maxAlertAge is how long after the close an alert is still news. A later one
+// maxAlertAge is how long after 16:00 in New York an alert is still news, on
+// early closes too. A later one
 // is recorded but not sent.
 const maxAlertAge = 12 * time.Hour
 
-// alertLookback covers the readings an alert needs: the newest two and the one
-// a week before.
+// alertLookback is how many days of readings are loaded at least: an alert
+// needs the newest two and the one a week before.
 const alertLookback = 30
 
 // alerter records the bands the market settles into and pushes them.
@@ -31,24 +32,37 @@ type alerter struct {
 	logger *slog.Logger
 }
 
-// evaluate records and sends the alert the newest readings call for, if any.
-// It is safe to repeat: an alert is recorded once and sent only by the call
-// that recorded it.
+// evaluate records the alerts called for since the last one and sends the one
+// for the newest session, if any. It is safe to repeat: an alert is recorded
+// once and sent only by the call that recorded it.
+//
+// Every reading since the last alert is judged, not just the newest: after an
+// outage the sessions missed are stored together, and an alert among them
+// changes what the next one is measured against. With no alert on record this
+// is the first run: the whole history is judged and nothing is sent.
 func (a alerter) evaluate(ctx context.Context, now time.Time) error {
 	q := marketmooddb.New(a.db)
 	latest, err := q.LatestMoodAlert(ctx, SourceNorviq)
 	if err != nil {
 		return err
 	}
-	if len(latest) == 0 {
-		return a.seed(ctx)
+	var last Band
+	var after string
+	var from time.Time
+	first := len(latest) == 0
+	if !first {
+		last, after = Band(latest[0].Band), latest[0].SessionDate.Format(time.DateOnly)
+		from = latest[0].SessionDate
+		if lookback := now.AddDate(0, 0, -alertLookback); lookback.Before(from) {
+			from = lookback
+		}
 	}
-	rs, err := loadReadings(ctx, q, now.AddDate(0, 0, -alertLookback))
+	rs, err := loadReadings(ctx, q, from)
 	if err != nil {
 		return err
 	}
-	band, ok := NextAlert(Band(latest[0].Band), rs)
-	if !ok {
+	alerts := alertsAfter(last, after, rs)
+	if len(alerts) == 0 {
 		return nil
 	}
 	newest := rs[len(rs)-1]
@@ -56,77 +70,97 @@ func (a alerter) evaluate(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	var to []recipients
+	if alerts[len(alerts)-1].Date == newest.Date && !first && a.push != nil {
+		if now.Sub(sessionClose(day)) > maxAlertAge {
+			a.logger.Info("market_mood alert not pushed: late", "date", newest.Date)
+		} else if to, err = a.recipients(ctx, q); err != nil { // before recording, so a failure here is retried
+			return err
+		}
+	}
 	// Recorded before it is sent: a crash in between loses one alert, the
 	// other order could send it twice.
-	n, err := q.InsertMoodAlert(ctx, marketmooddb.InsertMoodAlertParams{Source: SourceNorviq, SessionDate: day, Band: string(band)})
-	if err != nil || n == 0 {
+	recorded, err := a.record(ctx, alerts)
+	if err != nil || !recorded || len(to) == 0 {
 		return err
 	}
-	a.logger.Info("market_mood alert", "date", newest.Date, "band", string(band), "score", newest.Score)
-	if a.push == nil {
-		return nil
-	}
-	if now.Sub(sessionClose(day)) > maxAlertAge {
-		a.logger.Info("market_mood alert not pushed: late", "date", newest.Date)
-		return nil
-	}
-	total, err := a.send(ctx, q, rs)
-	if err != nil {
-		return err
+	var total push.Summary
+	for _, r := range to {
+		title, body := alertText(rs, r.language)
+		sent := a.push.Sender.Send(ctx, push.MarketMood(string(newest.Band), newest.Date, title, body), r.devices)
+		total.Delivered += sent.Delivered
+		total.Failed += sent.Failed
 	}
 	a.logger.Info("market_mood push", "date", newest.Date, "delivered", total.Delivered, "failed", total.Failed)
 	return q.MarkMoodAlertPushed(ctx, marketmooddb.MarkMoodAlertPushedParams{Source: SourceNorviq, SessionDate: day})
 }
 
-// seed records the alerts the stored history would have given, unsent, so the
-// first real one is judged against the band the market is already in.
-func (a alerter) seed(ctx context.Context) error {
-	return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-		q := marketmooddb.New(tx)
-		rs, err := loadReadings(ctx, q, time.Time{})
-		if err != nil {
-			return err
+// alertsAfter returns the readings of rs (oldest first) later than the session
+// after that call for an alert, judged in order from the band last.
+func alertsAfter(last Band, after string, rs []Reading) []Reading {
+	var out []Reading
+	for i, r := range rs {
+		if r.Date <= after {
+			continue
 		}
-		var last Band
-		for i := range rs {
-			band, ok := NextAlert(last, rs[:i+1])
-			if !ok {
-				continue
-			}
+		if band, ok := NextAlert(last, rs[:i+1]); ok {
 			last = band
-			day, err := sessionDay(rs[i].Date)
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// record stores alerts together and reports whether this call was the one that
+// recorded the last of them.
+func (a alerter) record(ctx context.Context, alerts []Reading) (bool, error) {
+	var n int64
+	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+		q := marketmooddb.New(tx)
+		for _, r := range alerts {
+			day, err := sessionDay(r.Date)
 			if err != nil {
 				return err
 			}
-			if _, err := q.InsertMoodAlert(ctx, marketmooddb.InsertMoodAlertParams{Source: SourceNorviq, SessionDate: day, Band: string(band)}); err != nil {
+			if n, err = q.InsertMoodAlert(ctx, marketmooddb.InsertMoodAlertParams{Source: SourceNorviq, SessionDate: day, Band: string(r.Band)}); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	newest := alerts[len(alerts)-1]
+	a.logger.Info("market_mood alerts recorded", "count", len(alerts), "date", newest.Date, "band", string(newest.Band))
+	return n == 1, nil
 }
 
-func (a alerter) send(ctx context.Context, q *marketmooddb.Queries, rs []Reading) (push.Summary, error) {
-	var total push.Summary
+// recipients are the devices of the users who opted in, in one language.
+type recipients struct {
+	language string
+	devices  []push.Device
+}
+
+func (a alerter) recipients(ctx context.Context, q *marketmooddb.Queries) ([]recipients, error) {
+	var out []recipients
 	for _, language := range []string{marketbrief.LanguageEn, marketbrief.LanguagePtPT} {
 		users, err := q.MoodSubscribers(ctx, language)
 		if err != nil {
-			return total, err
+			return nil, err
 		}
 		if len(users) == 0 {
 			continue
 		}
 		devices, err := a.push.Devices.ActiveForUsers(ctx, users)
 		if err != nil {
-			return total, err
+			return nil, err
 		}
-		newest := rs[len(rs)-1]
-		title, body := alertText(rs, language)
-		s := a.push.Sender.Send(ctx, push.MarketMood(string(newest.Band), newest.Date, title, body), devices)
-		total.Delivered += s.Delivered
-		total.Failed += s.Failed
+		if len(devices) > 0 {
+			out = append(out, recipients{language, devices})
+		}
 	}
-	return total, nil
+	return out, nil
 }
 
 var bandNames = map[Band]struct{ en, pt string }{

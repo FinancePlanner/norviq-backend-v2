@@ -47,6 +47,20 @@ func TestRoutesAreOffByDefault(t *testing.T) {
 	}
 }
 
+// The reading can be on before alerts are; then there is no switch to offer.
+func TestNoOptInWhileAlertsAreOff(t *testing.T) {
+	t.Setenv("MARKET_MOOD_ENABLED", "true")
+	t.Setenv("MARKET_MOOD_ALERTS_ENABLED", "")
+	app := testutil.NewApp(t, []server.Feature{Feature{}})
+	token := app.Token(app.CreateUser("noalerts@example.com"))
+	if r := app.Do(http.MethodGet, moodPath, token, nil); r.Status != http.StatusOK {
+		t.Errorf("reading: %d", r.Status)
+	}
+	if r := app.Do(http.MethodGet, prefsPath, token, nil); r.Status != http.StatusNotFound {
+		t.Errorf("opt-in: %d", r.Status)
+	}
+}
+
 func TestShow(t *testing.T) {
 	h := newHarness(t)
 	token := h.Token(h.CreateUser("mood@example.com"))

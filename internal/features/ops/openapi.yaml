@@ -2445,7 +2445,7 @@ paths:
       operationId: getMarketMoodNotificationPreferences
       tags: [Notifications]
       summary: Market mood alert opt-in
-      description: Off (`enabled false`, `en`) until the user opts in.
+      description: Off (`enabled false`, `en`) until the user opts in. 404 while alerts are turned off on the server.
       security:
         - bearerAuth: []
       responses:

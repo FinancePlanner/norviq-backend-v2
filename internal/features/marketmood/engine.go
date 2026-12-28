@@ -259,8 +259,8 @@ func Comparisons(rs []Reading) []Comparison {
 		at     time.Time
 	}{
 		{periodWeek, newest.AddDate(0, 0, -7)},
-		{periodMonth, newest.AddDate(0, -1, 0)},
-		{periodYear, newest.AddDate(-1, 0, 0)},
+		{periodMonth, monthsBefore(newest, 1)},
+		{periodYear, monthsBefore(newest, 12)},
 	} {
 		on, oldest := p.at.Format(time.DateOnly), p.at.AddDate(0, 0, -comparisonSlack).Format(time.DateOnly)
 		for i := len(rs) - 1; i >= 0 && rs[i].Date >= oldest; i-- {
@@ -271,6 +271,13 @@ func Comparisons(rs []Reading) []Comparison {
 		}
 	}
 	return out
+}
+
+// monthsBefore is the same day n months earlier, or that month's last day when
+// it has no such day: AddDate would turn 31 March into 3 March.
+func monthsBefore(d time.Time, n int) time.Time {
+	first := time.Date(d.Year(), d.Month()-time.Month(n), 1, 0, 0, 0, 0, d.Location())
+	return first.AddDate(0, 0, min(d.Day(), first.AddDate(0, 1, -1).Day())-1)
 }
 
 // depth is how far a band is from neutral: negative for fear.
@@ -290,8 +297,8 @@ func depth(b Band) int {
 }
 
 // NextAlert decides whether the newest of rs (oldest first) deserves an alert,
-// given the band of the last one ("" for none). The two newest closes must
-// share a band other than neutral, and that band must be on the other side
+// given the band of the last one ("" for none). The two newest must be one
+// session apart and share a band other than neutral, and that band must be on the other side
 // from the last alert or deeper than it. Daily band changes run to about 80 a
 // year; this gives about 12.
 func NextAlert(last Band, rs []Reading) (Band, bool) {
@@ -300,7 +307,7 @@ func NextAlert(last Band, rs []Reading) (Band, bool) {
 	}
 	band := rs[len(rs)-1].Band
 	now, before := depth(band), depth(last)
-	if now == 0 || rs[len(rs)-2].Band != band {
+	if previous := rs[len(rs)-2]; now == 0 || previous.Band != band || previous.Date != sessionBefore(rs[len(rs)-1].Date) {
 		return "", false
 	}
 	if now*before > 0 && now*now <= before*before {

@@ -103,7 +103,7 @@ func (q *Queries) MarkMoodAlertPushed(ctx context.Context, arg MarkMoodAlertPush
 const moodReadingExists = `-- name: MoodReadingExists :one
 SELECT EXISTS (
     SELECT 1 FROM market_mood_daily
-    WHERE source = $1 AND session_date = $2 AND rule_version = $3
+    WHERE source = $1 AND session_date = $2 AND rule_version >= $3
 )
 `
 
@@ -214,7 +214,7 @@ ON CONFLICT (source, session_date) DO UPDATE SET
     components = EXCLUDED.components,
     rule_version = EXCLUDED.rule_version,
     computed_at = now()
-WHERE market_mood_daily.rule_version <> EXCLUDED.rule_version
+WHERE market_mood_daily.rule_version < EXCLUDED.rule_version
 `
 
 type UpsertMoodReadingParams struct {
@@ -227,7 +227,8 @@ type UpsertMoodReadingParams struct {
 }
 
 // Market mood: the job writes readings and alerts, the routes read them.
-// A published reading stays as it was: only a new rule version rewrites it.
+// A published reading stays as it was: only a newer rule version rewrites it, so
+// an old pod still running during a rollout does not undo the new one.
 func (q *Queries) UpsertMoodReading(ctx context.Context, arg UpsertMoodReadingParams) error {
 	_, err := q.db.Exec(ctx, upsertMoodReading,
 		arg.Source,

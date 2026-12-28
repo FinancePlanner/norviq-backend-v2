@@ -205,6 +205,42 @@ func TestComparisons(t *testing.T) {
 	}
 }
 
+func TestComparisonsAtMonthEnd(t *testing.T) {
+	rs := []Reading{reading("2027-02-26", 1), reading("2027-03-03", 2), reading("2027-03-30", 3), reading("2027-03-31", 4)}
+	got := Comparisons(rs)
+	if len(got) != 2 || got[1].Period != periodMonth || got[1].Date != "2027-02-26" {
+		t.Errorf("a month before 31 March: %+v", got)
+	}
+	if d := monthsBefore(time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC), 12).Format(time.DateOnly); d != "2027-02-28" {
+		t.Errorf("a year before 29 February: %s", d)
+	}
+}
+
+// Two stored readings with a session missing between them are not two closes in a row.
+func TestNextAlertNeedsConsecutiveSessions(t *testing.T) {
+	if _, ok := NextAlert("", []Reading{reading("2026-12-22", 60), reading("2026-12-24", 62)}); ok {
+		t.Error("alerted across a missing session")
+	}
+	// 25 December is a holiday and the 26th and 27th a weekend.
+	if _, ok := NextAlert("", []Reading{reading("2026-12-24", 60), reading("2026-12-28", 62)}); !ok {
+		t.Error("a long weekend broke the row")
+	}
+}
+
+func TestAlertsAfterNeutralSpellStayQuiet(t *testing.T) {
+	var rs []Reading
+	for i, d := range weekdays("2026-12-24", 8) {
+		rs = append(rs, reading(d, []int{30, 31, 50, 50, 40, 41, 20, 21}[i]))
+	}
+	var got []Band
+	for _, r := range alertsAfter("", "", rs) {
+		got = append(got, r.Band)
+	}
+	if !reflect.DeepEqual(got, []Band{BandFear, BandExtremeFear}) {
+		t.Errorf("got %v", got)
+	}
+}
+
 func TestNextAlert(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -217,7 +253,7 @@ func TestNextAlert(t *testing.T) {
 		{"spike then back", BandGreed, []int{30, 50}, ""},
 		{"different bands on one side wait", "", []int{40, 20}, ""},
 		{"neutral never alerts", BandFear, []int{50, 51}, ""},
-		{"back to fear through neutral", BandFear, []int{40, 41}, ""},
+		{"the same side again", BandFear, []int{40, 41}, ""},
 		{"deeper", BandFear, []int{20, 10}, BandExtremeFear},
 		{"shallower", BandExtremeFear, []int{30, 31}, ""},
 		{"greed deeper", BandGreed, []int{80, 90}, BandExtremeGreed},

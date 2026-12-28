@@ -18,7 +18,7 @@ import (
 type Settings struct {
 	// Enabled gates the routes and the job.
 	Enabled string `env:"MARKET_MOOD_ENABLED"`
-	// AlertsEnabled gates the pushes. The bands are recorded either way.
+	// AlertsEnabled gates the pushes and the opt-in routes. The bands are recorded either way.
 	AlertsEnabled string `env:"MARKET_MOOD_ALERTS_ENABLED"`
 	// YahooBaseURL is for test stubs. Unset means the real endpoint.
 	YahooBaseURL string `env:"YAHOO_CHART_BASE_URL"`
@@ -62,6 +62,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		d.Auth.Scoped(), auth.Guard(),
 	)
 	g.GET("", h.show, auth.RequireScope(auth.ScopeMarketRead))
+	if !s.alertsEnabled() {
+		return nil // no opt-in to something that is not sent
+	}
 	g.GET("/notifications", h.preferences, auth.RequireScope(auth.ScopeNotificationsRead))
 	g.PUT("/notifications", h.updatePreferences, auth.RequireScope(auth.ScopeNotificationsWrite))
 	return nil

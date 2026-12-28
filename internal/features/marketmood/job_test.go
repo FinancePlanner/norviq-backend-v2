@@ -115,12 +115,14 @@ type harness struct {
 	t     *testing.T
 	yahoo *yahooStub
 	rec   *recorder
+	alert *alerter
 	tick  func(now time.Time)
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	t.Setenv("MARKET_MOOD_ENABLED", "true")
+	t.Setenv("MARKET_MOOD_ALERTS_ENABLED", "true")
 	h := &harness{t: t, yahoo: &yahooStub{in: testInputs(weekdays(session, enough))}, rec: &recorder{}}
 	h.App = testutil.NewApp(t, []server.Feature{Feature{Now: func() time.Time { return afterClose }}})
 	srv := httptest.NewServer(h.yahoo)
@@ -137,6 +139,7 @@ func newHarness(t *testing.T) *harness {
 	for i := range minCaps {
 		tk.universe = append(tk.universe, largeCap(i))
 	}
+	h.alert = &tk.alerts
 	h.tick = func(now time.Time) { tk.tick(context.Background(), now) }
 	return h
 }
@@ -203,6 +206,7 @@ func TestLastSession(t *testing.T) {
 
 func TestTickStoresOncePerSession(t *testing.T) {
 	h := newHarness(t)
+	h.optIn(true, "en")
 	h.tick(afterClose)
 	if got := h.scalar(`SELECT max(session_date)::text FROM market_mood_daily`); got != session {
 		t.Fatalf("newest reading = %s", got)
@@ -272,6 +276,12 @@ func TestPublishedReadingStays(t *testing.T) {
 	if got := h.scalar(`SELECT score::text FROM market_mood_daily WHERE session_date = $1`, session); got != "50" {
 		t.Errorf("rewritten to %s", got)
 	}
+	h.exec(`UPDATE market_mood_daily SET rule_version = $1`, RuleVersion+1)
+	h.store(90)
+	h.tick(afterClose)
+	if got := h.scalar(`SELECT score::text FROM market_mood_daily WHERE session_date = $1`, session); got != "50" || h.yahoo.count() != 0 {
+		t.Errorf("an older rule version rewrote it to %s (%d calls)", got, h.yahoo.count())
+	}
 	h.exec(`UPDATE market_mood_daily SET rule_version = 0`)
 	h.store(90)
 	if got := h.scalar(`SELECT score::text FROM market_mood_daily WHERE session_date = $1`, session); got != "90" {
@@ -333,6 +343,64 @@ func TestSeedReplaysHistoryUnsent(t *testing.T) {
 	}
 	if got := h.scalar(`SELECT string_agg(band, ',' ORDER BY session_date) FROM market_mood_alerts`); got != "fear,extreme_fear,greed" {
 		t.Errorf("seeded %s", got)
+	}
+}
+
+// Sessions missed in an outage are stored together: an alert among them is
+// recorded, and only one on the newest session is sent.
+func TestBackfilledSessionsAreReplayed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		scores []int
+		bands  string
+		sent   int
+	}{
+		"both sides":          {[]int{60, 61, 30, 31}, "extreme_fear,greed,fear", 1},
+		"older alert only":    {[]int{60, 61, 62, 63}, "extreme_fear,greed", 0},
+		"nothing worth a row": {[]int{50, 61, 50, 61}, "extreme_fear", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.optIn(true, "en")
+			h.exec(`INSERT INTO market_mood_alerts (source, session_date, band) VALUES ('norviq', '2026-12-01', 'extreme_fear')`)
+			h.store(tc.scores...)
+			h.tick(afterClose)
+			h.tick(afterClose.Add(15 * time.Minute))
+			if got := h.scalar(`SELECT string_agg(band, ',' ORDER BY session_date) FROM market_mood_alerts`); got != tc.bands {
+				t.Errorf("recorded %s", got)
+			}
+			if len(h.rec.sent) != tc.sent {
+				t.Errorf("sent %d", len(h.rec.sent))
+			}
+		})
+	}
+}
+
+// While alerts are off the bands are recorded, so turning them on sends nothing old.
+func TestTurningAlertsOnSendsNothingOld(t *testing.T) {
+	h := newHarness(t)
+	h.optIn(true, "en")
+	h.exec(`INSERT INTO market_mood_alerts (source, session_date, band) VALUES ('norviq', '2026-12-01', 'fear')`)
+	h.store(60, 62)
+	on := h.alert.push
+	h.alert.push = nil
+	h.tick(afterClose)
+	h.alert.push = on
+	h.tick(afterClose.Add(15 * time.Minute))
+	if len(h.rec.sent) != 0 {
+		t.Error("an alert from before they were on was sent")
+	}
+	if got := h.scalar(`SELECT count(*)::text FROM market_mood_alerts WHERE band = 'greed' AND pushed_at IS NULL`); got != "1" {
+		t.Errorf("recorded unsent: %s", got)
+	}
+}
+
+func TestAlertWithNobodyToTellIsNotMarkedPushed(t *testing.T) {
+	h := newHarness(t)
+	h.exec(`INSERT INTO market_mood_alerts (source, session_date, band) VALUES ('norviq', '2026-12-01', 'fear')`)
+	h.store(60, 62)
+	h.tick(afterClose)
+	if got := h.scalar(`SELECT count(*)::text FROM market_mood_alerts WHERE band = 'greed' AND pushed_at IS NULL`); got != "1" {
+		t.Errorf("unsent greed rows: %s", got)
 	}
 }
 

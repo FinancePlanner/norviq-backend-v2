@@ -22,7 +22,8 @@ type Querier interface {
 	MoodSubscribers(ctx context.Context, language string) ([]uuid.UUID, error)
 	UpsertMoodPreference(ctx context.Context, arg UpsertMoodPreferenceParams) error
 	// Market mood: the job writes readings and alerts, the routes read them.
-	// A published reading stays as it was: only a new rule version rewrites it.
+	// A published reading stays as it was: only a newer rule version rewrites it, so
+	// an old pod still running during a rollout does not undo the new one.
 	UpsertMoodReading(ctx context.Context, arg UpsertMoodReadingParams) error
 }
 

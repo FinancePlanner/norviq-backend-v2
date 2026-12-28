@@ -50,10 +50,24 @@ func LastSession(now time.Time) string {
 	if now.Before(sessionClose(day).Add(settleTime)) {
 		day = day.AddDate(0, 0, -1)
 	}
+	return tradingDayUpTo(day)
+}
+
+// tradingDayUpTo is day, or the closest New York session before it.
+func tradingDayUpTo(day time.Time) string {
 	for !marketbrief.NYSETradingDay(day.Format(time.DateOnly)) {
 		day = day.AddDate(0, 0, -1)
 	}
 	return day.Format(time.DateOnly)
+}
+
+// sessionBefore is the New York session before date, "" when date is malformed.
+func sessionBefore(date string) string {
+	day, err := sessionDay(date)
+	if err != nil {
+		return ""
+	}
+	return tradingDayUpTo(day.AddDate(0, 0, -1))
 }
 
 // Job computes the newest session's reading once its closes are final, then
@@ -115,8 +129,10 @@ func (j Job) ticker(d *server.Deps, s Settings) (*ticker, error) {
 		t.source = yahoochart.New(yahoochart.Settings{BaseURL: s.YahooBaseURL}.ResolveBaseURL(), &http.Client{}, d.Logger)
 	}
 	if s.alertsEnabled() {
+		// Without push the readings still run; bands are recorded unsent.
 		if t.alerts.push, err = push.From(d); err != nil {
-			return nil, err
+			t.alerts.push = nil
+			d.Logger.Error("market_mood push setup", "error", err)
 		}
 	}
 	return t, nil

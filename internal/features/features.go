@@ -52,6 +52,7 @@ import (
 	"norviq-api/internal/features/macro"
 	"norviq-api/internal/features/market"
 	"norviq-api/internal/features/marketbrief"
+	"norviq-api/internal/features/marketmood"
 	"norviq-api/internal/features/networth"
 	"norviq-api/internal/features/news"
 	"norviq-api/internal/features/notifications"
@@ -120,6 +121,8 @@ func All(ctx context.Context) []server.Feature {
 		}},
 		// MarketBriefController (/v1/market/brief, behind MARKET_BRIEF_ENABLED).
 		marketbrief.Feature{},
+		// Market mood (/v1/market/mood, behind MARKET_MOOD_ENABLED).
+		marketmood.Feature{},
 		earnings.Feature{},
 		// MacroController (/v1/macro/*).
 		macro.Feature{},
@@ -334,6 +337,8 @@ func AllJobs() []Job {
 		boards.DailyPostJob{},
 		// MarketBriefJob (also needs MARKET_BRIEF_ENABLED, as in Vapor).
 		marketbrief.Job{},
+		// Daily market mood score and its alerts (also needs MARKET_MOOD_ENABLED).
+		marketmood.Job{},
 		// Bank reconcile sync (bank_sync_job).
 		banking.SyncJob{},
 		// IBKR daily sync (ibkr_sync_job).

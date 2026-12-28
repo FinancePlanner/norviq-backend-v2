@@ -272,6 +272,27 @@ func MarketBrief(slot, tradingDate, title, body string) Notification {
 	}
 }
 
+// MarketMoodCategory is the APNS category of a market mood alert.
+const MarketMoodCategory = "MARKET_MOOD"
+
+// MarketMood is the alert that the market's mood settled into a new band.
+func MarketMood(band, sessionDate, title, body string) Notification {
+	return Notification{
+		Kind:     "market_mood",
+		Title:    title,
+		Body:     body,
+		ThreadID: "market-mood",
+		Category: MarketMoodCategory,
+		Payload: map[string]any{
+			"schemaVersion": 1,
+			"type":          "market_mood",
+			"band":          band,
+			"sessionDate":   sessionDate,
+			"deepLink":      "financeplan://market/mood",
+		},
+	}
+}
+
 // currencySymbols are the en_US NumberFormatter symbols for the currencies
 // Norviq handles; any other code renders as "CODE 1,234.00" like ICU.
 var currencySymbols = map[string]string{

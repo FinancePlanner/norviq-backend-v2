@@ -180,17 +180,36 @@ func (b BulkImporter) Insert(ctx context.Context, db expensesdb.DBTX, userID uui
 	if len(candidates) == 0 {
 		return out, nil
 	}
-	seen := map[time.Time]bool{}
+	// The first receipt currency of each month, "" when it has none.
+	currencies := map[time.Time]string{}
 	for k := range candidates {
 		c := &candidates[k]
-		if m, ok := MonthStartOf(c.Request.OccurredOn); ok && !seen[m] {
-			seen[m] = true
+		m, ok := MonthStartOf(c.Request.OccurredOn)
+		if !ok {
+			continue
+		}
+		code, seen := currencies[m]
+		if !seen {
 			out.Months = append(out.Months, m)
+		}
+		if code == "" {
+			currencies[m] = receiptCurrency(&c.Request)
 		}
 	}
 	sort.Slice(out.Months, func(i, j int) bool { return out.Months[i].Before(out.Months[j]) })
+	// Without any budget yet, all these months end up in one currency: the
+	// first is created in it and the others copy it. It is that of the
+	// earliest month with a receipt that names one, even when that is not the
+	// first month: a first month in USD would turn later euros into dollars.
+	// Two currencies in one batch are a known limit.
+	first := ""
 	for _, m := range out.Months {
-		if err := b.Service.EnsureSnapshotExists(ctx, db, userID, m); err != nil {
+		if first = currencies[m]; first != "" {
+			break
+		}
+	}
+	for _, m := range out.Months {
+		if err := b.Service.EnsureSnapshotExists(ctx, db, userID, m, first); err != nil {
 			return InsertOutcome{}, err
 		}
 	}

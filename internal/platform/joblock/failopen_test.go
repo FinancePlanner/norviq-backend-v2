@@ -44,3 +44,17 @@ func TestNetworkDialErrorWithUnreachablePoolFailsOpen(t *testing.T) {
 		t.Fatal("outage did not fail open")
 	}
 }
+
+func TestRunExclusiveNeverRunsUnlocked(t *testing.T) {
+	for name, dialErr := range map[string]error{
+		"postgres refuses":     &pgconn.PgError{Code: "53300", Message: "sorry, too many clients already"},
+		"database unreachable": errors.New("dial tcp: connection refused"),
+	} {
+		sess := joblock.NewSessionWithDial(func(context.Context) (*pgx.Conn, error) { return nil, dialErr })
+		entered := false
+		ran, err := joblock.RunExclusive(context.Background(), sess, logger, "x", func(context.Context) { entered = true })
+		if ran || entered || !errors.Is(err, dialErr) {
+			t.Errorf("%s: ran=%v entered=%v err=%v; want an error and no run", name, ran, entered, err)
+		}
+	}
+}

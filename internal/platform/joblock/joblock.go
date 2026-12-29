@@ -28,6 +28,7 @@ package joblock
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -226,6 +227,30 @@ func RunAsLeaderWithSession(ctx context.Context, pool *pgxpool.Pool, sess *Sessi
 	defer sess.unlock(name, logger)
 	run(ctx, name, body)
 	return true
+}
+
+// RunExclusive runs body only if this process wins the lock for name, and never
+// without it. Unlike RunAsLeaderWithSession it tells a lock held elsewhere,
+// which is ran false without an error, from one that could not be checked: a
+// command that runs once should then fail, where a ticking job waits for its
+// next tick.
+func RunExclusive(ctx context.Context, sess *Session, logger *slog.Logger, name string, body func(ctx context.Context)) (ran bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	acquired, err := sess.tryLock(ctx, name)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, fmt.Errorf("job_lock %s: %w", name, err)
+	}
+	if !acquired {
+		return false, nil
+	}
+	defer sess.unlock(name, logger)
+	run(ctx, name, body)
+	return true, nil
 }
 
 // runWithPool is the pre-session implementation: the lock lives on a pool

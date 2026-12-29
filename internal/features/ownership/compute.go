@@ -44,43 +44,73 @@ func medianOf(sorted []float64) float64 {
 }
 
 // splitRatios are the split sizes looked for, each also reversed (1:k).
-var splitRatios = []float64{1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50}
+var splitRatios = []float64{
+	1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 35, 40, 50, 60, 70, 75, 80, 90, 100, 120, 150, 200, 250,
+}
 
 const (
 	// minCommon is how many managers must hold the stock in both quarters
 	// before a split can be read from their shares.
 	minCommon = 10
-	// A factor needs at least one in splitShare of those managers to have moved
-	// by it, within splitTolerance.
-	splitShare     = 5
+	// splitTolerance is how far from a factor a manager's shares may be.
 	splitTolerance = 0.02
+	// largeSplit is the smallest factor, also reversed, that largeEvidence is
+	// for.
+	largeSplit = 4
+)
+
+// splitEvidence is what it takes to believe a split factor.
+type splitEvidence struct {
+	oneIn, least int // of the common managers one in oneIn, and at least so many, moved by it
 	// The price must have moved the opposite way: price ratio times factor
 	// stays within these bounds.
-	minSplitValue = 0.6
-	maxSplitValue = 1.67
+	minValue, maxValue float64
+}
+
+// A small factor is easier to reach by trading, so it needs more than a large
+// one. Measured on every stock over two pairs of quarters, a real split of 4 or
+// more, either way, has at least 14% of the common managers on the factor, and
+// price ratio times factor between 0.23 and 1.55, as shares often fall after a
+// reverse split. False ones have 9% of the managers at most.
+var (
+	smallEvidence = splitEvidence{oneIn: 5, least: 1, minValue: 0.6, maxValue: 1.67}
+	largeEvidence = splitEvidence{oneIn: 8, least: 3, minValue: 0.2, maxValue: 3}
 )
+
+func evidenceFor(factor float64) splitEvidence {
+	if factor >= largeSplit || factor <= 1.0/largeSplit {
+		return largeEvidence
+	}
+	return smallEvidence
+}
 
 // SplitFactor is how many shares one share of the previous quarter became by the
 // current one, or 1 when there was no split. It needs both a jump in the shares
-// many managers hold and a price that moved to match.
+// many managers hold and a price that moved to match. Of several factors the one
+// most managers moved by wins, and then the one that fits the price best.
 func SplitFactor(prev, cur map[string]int64, prevPrice, curPrice float64) float64 {
 	if prevPrice <= 0 || curPrice <= 0 {
 		return 1
 	}
-	var factors []float64 // those the price allows
+	type candidate struct {
+		factor, off float64 // off is how far the price is from a perfect match
+		splitEvidence
+		hits int
+	}
+	var candidates []candidate // those the price allows
 	for _, ratio := range splitRatios {
 		for _, k := range [...]float64{ratio, 1 / ratio} {
-			if v := curPrice / prevPrice * k; v >= minSplitValue && v <= maxSplitValue {
-				factors = append(factors, k)
+			e := evidenceFor(k)
+			if v := curPrice / prevPrice * k; v >= e.minValue && v <= e.maxValue {
+				candidates = append(candidates, candidate{factor: k, off: math.Abs(math.Log(v)), splitEvidence: e})
 			}
 		}
 	}
-	if len(factors) == 0 {
+	if len(candidates) == 0 {
 		return 1
 	}
 
 	common := 0
-	hits := make([]int, len(factors))
 	for manager, before := range prev {
 		after := cur[manager]
 		if before <= 0 || after <= 0 {
@@ -88,9 +118,9 @@ func SplitFactor(prev, cur map[string]int64, prevPrice, curPrice float64) float6
 		}
 		common++
 		moved := float64(after) / float64(before)
-		for i, k := range factors {
-			if math.Abs(moved-k) <= splitTolerance*k {
-				hits[i]++
+		for i := range candidates {
+			if c := &candidates[i]; math.Abs(moved-c.factor) <= splitTolerance*c.factor {
+				c.hits++
 			}
 		}
 	}
@@ -98,13 +128,16 @@ func SplitFactor(prev, cur map[string]int64, prevPrice, curPrice float64) float6
 		return 1
 	}
 
-	factor, most := 1.0, 0
-	for i, k := range factors {
-		if hits[i]*splitShare >= common && hits[i] > most {
-			factor, most = k, hits[i]
+	best := candidate{factor: 1}
+	for _, c := range candidates {
+		if c.hits < c.least || c.hits*c.oneIn < common {
+			continue
+		}
+		if c.hits > best.hits || (c.hits == best.hits && c.off < best.off) {
+			best = c
 		}
 	}
-	return factor
+	return best.factor
 }
 
 // Change is how the holdings of one stock moved between two quarters.

@@ -297,7 +297,7 @@ func TestImportTwiceIsTheSame(t *testing.T) {
 		}
 	}
 	w.want("imports", `SELECT concat_ws(' ', newest_file, periods, rule_version) FROM own_imports ORDER BY id LIMIT 1`,
-		fileQ3+" {2026-06-30,2026-09-30} 2")
+		fileQ3+" {2026-06-30,2026-09-30} 3")
 	w.want("stocks", `SELECT concat_ws(' ', symbol, name, kind, cik, shares_outstanding, shares_as_of) FROM own_stocks ORDER BY 1`,
 		"AAA N AAA common 1 1000000 2026-10-20", "BBB N BBB common 2")
 	if n := w.downloads(); n != 1 {

@@ -25,7 +25,7 @@ import (
 const (
 	// ruleVersion must go up when a code change would give other numbers for the
 	// same files: an import with an older one is then not taken as done.
-	ruleVersion = 2
+	ruleVersion = 3
 
 	lockName = "ownership_import"
 	pageURL  = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"

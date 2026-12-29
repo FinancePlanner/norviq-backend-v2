@@ -31,6 +31,22 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+func TestLinksListsAFileOnce(t *testing.T) {
+	const name = "01sep2026-30nov2026_form13f.zip"
+	first := "/files/structureddata/data/form-13f-data-sets/" + name
+	page := []byte(`<a href="` + first + `">one</a>
+		<a href="/files/datastandardsinnovation/data/form-13f-data-sets/` + name + `">two</a>`)
+
+	got, err := Links(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Link{{Name: name, URL: "https://www.sec.gov" + first}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("links = %+v, want %+v", got, want)
+	}
+}
+
 func TestLinksWithoutAnyIsAnError(t *testing.T) {
 	if got, err := Links([]byte(`<a href="/about">About</a>`)); err == nil {
 		t.Fatalf("links = %v, want an error", got)

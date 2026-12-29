@@ -1,6 +1,7 @@
 package thirteenf
 
 import (
+	"cmp"
 	"errors"
 	"html"
 	"net/url"
@@ -30,7 +31,10 @@ type Link struct {
 // other hosts are ignored. A page without any is an error.
 func Links(page []byte) ([]Link, error) {
 	base := &url.URL{Scheme: "https", Host: host}
+	// The page may list a file under both of the SEC's folders: the first
+	// one counts, or a quarter would be read twice.
 	ends := map[Link]time.Time{}
+	seen := map[string]bool{}
 	for _, match := range hrefPattern.FindAllSubmatch(page, -1) {
 		ref, err := url.Parse(strings.TrimSpace(html.UnescapeString(string(match[1]))))
 		if err != nil {
@@ -42,7 +46,8 @@ func Links(page []byte) ([]Link, error) {
 		}
 		u.Scheme, u.Host, u.User = base.Scheme, host, nil
 		name := path.Base(u.Path)
-		if _, end, ok := window(name); ok {
+		if _, end, ok := window(name); ok && !seen[name] {
+			seen[name] = true
 			ends[Link{Name: name, URL: u.String()}] = end
 		}
 	}
@@ -55,10 +60,7 @@ func Links(page []byte) ([]Link, error) {
 		links = append(links, link)
 	}
 	slices.SortFunc(links, func(a, b Link) int {
-		if c := ends[b].Compare(ends[a]); c != 0 {
-			return c
-		}
-		return strings.Compare(a.URL, b.URL)
+		return cmp.Or(ends[b].Compare(ends[a]), strings.Compare(a.Name, b.Name))
 	})
 	return links, nil
 }

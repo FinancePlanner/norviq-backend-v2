@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strconv"
 	"strings"
@@ -163,11 +164,17 @@ func (f *File) read(table string, columns []string, fn func(line int, values [][
 	if err != nil {
 		return fmt.Errorf("%s: %w", table, err)
 	}
-	defer func() { err = errors.Join(err, r.Close()) }()
+	// Closing a broken entry repeats its read error, so the first one counts.
+	defer func() {
+		if closeErr := r.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("%s: %w", table, closeErr)
+		}
+	}()
 
-	// ScanLines takes off both \n and \r\n.
-	lines := bufio.NewScanner(r)
+	src := &source{r: r}
+	lines := bufio.NewScanner(src)
 	lines.Buffer(make([]byte, 64<<10), maxLine)
+	lines.Split(src.lines)
 
 	var fields [][]byte
 	var at []int
@@ -197,12 +204,36 @@ func (f *File) read(table string, columns []string, fn func(line int, values [][
 		}
 	}
 	if err := lines.Err(); err != nil {
-		return badLine(table, line+1, err.Error())
+		return fmt.Errorf("%s line %d: %w", table, line+1, err)
 	}
 	if at == nil {
 		return fmt.Errorf("%s: empty", table)
 	}
 	return nil
+}
+
+// source remembers that reading an entry failed.
+type source struct {
+	r      io.Reader
+	failed bool
+}
+
+func (s *source) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.failed = true
+	}
+	return n, err //nolint:wrapcheck // a Reader hands io.EOF on as it is.
+}
+
+// lines is bufio.ScanLines, which takes off both \n and \r\n, except that it
+// drops the line a failed read cut short, so that the scanner reports the
+// failure and not what is wrong with half a line.
+func (s *source) lines(data []byte, atEOF bool) (int, []byte, error) {
+	if atEOF && s.failed && bytes.IndexByte(data, '\n') < 0 {
+		return 0, nil, nil
+	}
+	return bufio.ScanLines(data, atEOF)
 }
 
 // positions finds each column in the header line.

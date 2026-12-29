@@ -22,7 +22,13 @@ func Effective(all []Filing, period time.Time) map[string]string {
 		}
 	}
 	slices.SortFunc(holdings, func(a, b Filing) int {
-		return cmp.Or(a.Filed.Compare(b.Filed), cmp.Compare(a.Accession, b.Accession))
+		return cmp.Or(
+			a.Filed.Compare(b.Filed),
+			// "13F-HR" sorts before "13F-HR/A": on one day the original comes
+			// first, whatever the accessions of the two filing agents.
+			cmp.Compare(a.Type, b.Type),
+			cmp.Compare(a.Accession, b.Accession),
+		)
 	})
 
 	byManager := map[string][]string{}

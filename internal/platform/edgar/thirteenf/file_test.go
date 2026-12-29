@@ -2,7 +2,11 @@ package thirteenf
 
 import (
 	"archive/zip"
+	"bytes"
+	"compress/flate"
 	"errors"
+	"hash/crc32"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -144,6 +148,90 @@ func TestRowsNamesTheBadLine(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "02079K107") {
 				t.Fatalf("error holds a CUSIP: %v", err)
+			}
+		})
+	}
+}
+
+// brokenInfoZip holds an INFOTABLE.tsv entry written as is, so that it can lie
+// about its checksum or stop short.
+func brokenInfoZip(t *testing.T, header *zip.FileHeader, data []byte) *File {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "form13f.zip")
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(out)
+	for _, name := range []string{"SUBMISSION.tsv", "COVERPAGE.tsv"} {
+		if _, err := w.Create(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	header.Name = "INFOTABLE.tsv"
+	header.CompressedSize64 = uint64(len(data))
+	e, err := w.CreateRaw(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(w.Close(), out.Close()); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+func TestRowsKeepsTheChecksumError(t *testing.T) {
+	content := []byte(infoHeader + "a-1\t1\tALPHABET INC\tCL C\t02079K107\t\t1\t2\tSH\t\n")
+	f := brokenInfoZip(t, &zip.FileHeader{Method: zip.Store, CRC32: 1, UncompressedSize64: uint64(len(content))}, content)
+
+	err := f.Rows(all, func(Row) error { return nil })
+	if !errors.Is(err, zip.ErrChecksum) {
+		t.Fatalf("error = %v, want a checksum error", err)
+	}
+}
+
+func TestRowsReportsTheFailedReadNotTheCutLine(t *testing.T) {
+	first := "a-1\t1\tALPHABET INC\tCL C\t02079K107\t\t1\t2\tSH\t\n"
+	second := "a-1\t2\tAMAZON COM INC\tCOM\t023135106\t\t3\t4\tSH\t\n"
+	content := []byte(infoHeader + first + second)
+
+	// Without compression the deflate stream is a 5 byte block header and then
+	// the content, so cutting it cuts the content at a known place.
+	var packed bytes.Buffer
+	w, err := flate.NewWriter(&packed, flate.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, cut := range map[string]int{
+		"too few columns":   len(infoHeader+first) + 20,
+		"all columns there": len(content) - 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			header := &zip.FileHeader{Method: zip.Deflate, CRC32: crc32.ChecksumIEEE(content), UncompressedSize64: uint64(len(content))}
+			f := brokenInfoZip(t, header, packed.Bytes()[:5+cut])
+
+			rows := 0
+			err := f.Rows(all, func(Row) error { rows++; return nil })
+			if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "line 3") || strings.Contains(err.Error(), "columns") {
+				t.Fatalf("error = %v, want an unexpected EOF at line 3", err)
+			}
+			if rows != 1 || strings.Contains(err.Error(), "023135106") {
+				t.Fatalf("%d rows, error %v", rows, err)
 			}
 		})
 	}

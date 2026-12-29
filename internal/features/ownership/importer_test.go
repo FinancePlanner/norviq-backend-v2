@@ -155,7 +155,12 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, db: testutil.DB(t), figi: newFigiStub(t), dir: t.TempDir(), logs: &bytes.Buffer{}}
+	return newWorldOn(t, testutil.DB(t))
+}
+
+func newWorldOn(t *testing.T, db *pgxpool.Pool) *world {
+	t.Helper()
+	w := &world{t: t, db: db, figi: newFigiStub(t), dir: t.TempDir(), logs: &bytes.Buffer{}}
 	w.figi.answers[aaa] = match("AAA", "Common Stock")
 	w.figi.answers[aaaNew] = match("AAA", "Common Stock")
 	w.figi.answers[bbb] = match("BBB", "Common Stock")
@@ -883,7 +888,7 @@ func TestMalformedReportLeavesTheImportComplete(t *testing.T) {
 	if r := w.mustRun(ImportOptions{}); !r.Complete || r.Stocks != 2 {
 		t.Errorf("report = %+v, want two stocks and complete", r)
 	}
-	if want := "failed_companies=0 companies_without_count=1"; !strings.Contains(w.logs.String(), want) {
+	if want := "failed_companies=0 malformed_reports=1 companies_without_count=1"; !strings.Contains(w.logs.String(), want) {
 		t.Errorf("no %q in the log: %s", want, w.logs)
 	}
 	if r := w.mustRun(ImportOptions{}); !r.Skipped {

@@ -48,8 +48,9 @@ type holder struct {
 	book   *float64 // percent of the holder's book
 }
 
-// history walks from the newest period to the oldest, with two in memory.
-func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, log *slog.Logger) (*history, error) {
+// history walks from the newest period to the oldest, with two in memory. Where
+// ratios has one, it is the split.
+func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, ratios map[stockAtPeriod]float64, log *slog.Logger) (*history, error) {
 	h := &history{covered: make([]bool, len(stocks)), split: make([]float64, len(stocks)), filers: make([]int, len(stocks))}
 	first := make([]int, len(stocks)+1)               // stock s has holders[first[s]:first[s+1]]
 	units := slices.Repeat([]float64{1}, len(stocks)) // newest shares for one of the period being filled in
@@ -81,7 +82,10 @@ func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, log *
 			}
 			if prev != nil {
 				d.holdings(prev, s, then)
-				row.split = SplitFactor(then, now, prev.price[s], cur.price[s])
+				var joined bool
+				if row.split, joined = ratios[stockAtPeriod{p, int32(s)}]; !joined {
+					row.split = SplitFactor(then, now, prev.price[s], cur.price[s])
+				}
 				// A stock with few filers before is new, as after a spin-off, and has no
 				// real quarter to compare with.
 				if !few(len(prev.of(s)), row.filers) {

@@ -19,8 +19,8 @@ SELECT * FROM own_companies
 WHERE cik = ANY(sqlc.arg(ciks)::bigint[]);
 
 -- name: UpsertCompany :exec
-INSERT INTO own_companies (cik, name, shares_outstanding, shares_as_of, source_url, period, split_after, checked_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO own_companies (cik, name, shares_outstanding, shares_as_of, source_url, period, split_after, split_in_quarter, checked_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (cik) DO UPDATE SET
     name = EXCLUDED.name,
     shares_outstanding = EXCLUDED.shares_outstanding,
@@ -28,6 +28,7 @@ ON CONFLICT (cik) DO UPDATE SET
     source_url = EXCLUDED.source_url,
     period = EXCLUDED.period,
     split_after = EXCLUDED.split_after,
+    split_in_quarter = EXCLUDED.split_in_quarter,
     checked_at = EXCLUDED.checked_at;
 
 -- name: LastImport :one

@@ -1,6 +1,8 @@
 package ownership
 
 import (
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -22,9 +24,9 @@ type block struct {
 
 func each(shares int64) func(int) int64 { return func(int) int64 { return shares } }
 
-// blocks is 200 managers with these holdings at $10, less those absent.
+// blocks is 260 managers with these holdings at $10, less those absent.
 func blocks(period string, absent [2]int, list ...block) []filed {
-	all := crowd(200, period)
+	all := crowd(260, period)
 	for _, b := range list {
 		for i := b.from; i < b.to; i++ {
 			all[i].rows = append(all[i].rows, own(b.code, b.shares(i)))
@@ -52,12 +54,12 @@ func TestSuccessorOfAnotherIssuer(t *testing.T) {
 // The stock had two parents in a row, and both are its past.
 func TestSuccessorOfASuccessor(t *testing.T) {
 	w := newWorld(t)
-	w.publish(fileQ3, crowd(60, q3, own(aaa, 100)))
+	w.publish(fileQ3, crowd(60, q3, own(aaa, 90)))
 	w.publish(fileQ2, crowd(60, q2, own(gone, 90)))
 	w.publish(fileQ1, crowd(60, q1, own(gone, 80)))
-	w.publish("01dec2025-28feb2026_form13f.zip", crowd(60, "2025-12-31", own(goneToo, 70)))
+	w.publish("01dec2025-28feb2026_form13f.zip", crowd(60, "2025-12-31", own(goneToo, 80)))
 	w.mustRun(ImportOptions{Quarters: 4})
-	w.wantHistory("101", "{70,80,90,100}")
+	w.wantHistory("101", "{80,80,90,90}")
 }
 
 // Vanguard files through another company now. Without it, under half of the old
@@ -155,6 +157,108 @@ func TestSuccessorRule(t *testing.T) {
 				t.Errorf("no %s in the log: %s", want, got)
 			}
 		})
+	}
+}
+
+// Two new codes of one stock are not two companies: it gets one past.
+func TestSuccessorGivesAStockOnePast(t *testing.T) {
+	w := newWorld(t)
+	k := each(100)
+	w.publish(fileQ3, blocks(q3, [2]int{}, block{aaa, 0, 50, k}, block{aaaNew, 50, 250, k}))
+	w.publish(fileQ2, blocks(q2, [2]int{}, block{gone, 0, 50, k}, block{goneToo, 50, 250, k}))
+	w.mustRun(ImportOptions{})
+	if got := w.logs.String(); !strings.Contains(got, "joined_successors=1") {
+		t.Errorf("logs = %s", got)
+	}
+}
+
+// The new shares can be worth any part of the old ones. The price here stays the
+// same, so SplitFactor would see no split.
+func TestSuccessorAtAnyRatio(t *testing.T) {
+	then := func(i int) int64 { return int64(1000 * (i + 1)) }
+	times := func(ratio float64) func(int) int64 {
+		return func(i int) int64 { return int64(math.Round(float64(then(i)) * ratio)) }
+	}
+	for name, c := range map[string]struct {
+		now           func(int) int64
+		change, older string // of q3, and of the first holder
+	}{
+		"0.35": {times(0.35), "0.00 0 0 0 0 0 0.35", "{700,350,350}"},
+		"0.8":  {times(0.8), "0.00 0 0 0 0 0 0.8", "{1600,800,800}"},
+		"1.25": {times(1.25), "0.00 0 0 0 0 0 1.25", "{2500,1250,1250}"},
+		"0.25": {times(0.25), "0.00 0 0 0 0 0 0.25", "{500,250,250}"},
+		// 30 did nothing, and 70 bought 2% to 6%, about 4%.
+		"1:1, most bought": {func(i int) int64 {
+			if i < 30 {
+				return then(i)
+			}
+			return then(i) * int64(10200+(i-30)*400/69) / 10000
+		}, "3.95 70 0 0 0 0 1", "{2000,1000,1031}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.publish(fileQ3, blocks(q3, [2]int{}, block{aaa, 0, 100, c.now}))
+			w.publish(fileQ2, blocks(q2, [2]int{}, block{gone, 0, 100, then}))
+			w.publish(fileQ1, blocks(q1, [2]int{}, block{gone, 0, 100, times(2)}))
+			w.mustRun(ImportOptions{Quarters: 3})
+			w.wantChange(q3, c.change)
+			w.wantChange(q2, "-50.00 0 100 0 0 0 1")
+			w.want("the smallest listed holder, per 1000 of old", `SELECT ARRAY(SELECT s/51 FROM unnest(shares) s)::text
+				FROM own_holders WHERE symbol = 'AAA' AND manager_id = '151'`, c.older)
+		})
+	}
+}
+
+func TestCommonRatio(t *testing.T) {
+	some := func(n int, ratio float64) []float64 { return slices.Repeat([]float64{ratio}, n) }
+	for name, c := range map[string]struct {
+		ratios []float64
+		want   float64
+	}{
+		"the most common":      {slices.Concat(some(4, 0.35), some(5, 0.5), some(3, 0.8)), 0.5},
+		"a tie":                {slices.Concat(some(5, 0.35), some(5, 0.8), some(5, 1.6)), 0.8},
+		"together the most":    {slices.Concat(some(3, 0.6985), some(3, 0.7), some(3, 0.7015), some(5, 1)), 0.7},
+		"too far apart":        {slices.Concat(some(3, 0.69), some(3, 0.7), some(3, 0.71), some(5, 1)), 1},
+		"near 1":               {some(5, 1.0049), 1},
+		"not near 1":           {some(5, 1.0051), 1.0051},
+		"near a known one":     {some(5, 0.2512), 0.25},
+		"near 3:2":             {some(5, 1.494), 1.5},
+		"not near a known one": {some(5, 0.2515), 0.2515},
+		// The large holdings say what the ratio is, not the one nearest 1.
+		"rounded small holdings": {slices.Concat(some(2, 71.0/203), some(50, 0.35), some(3, 72.0/205)), 0.35},
+	} {
+		slices.Sort(c.ratios)
+		if got := commonRatio(c.ratios); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// From the filings to the answer: nobody traded, and the count is from before
+// the change.
+func TestHoldersAfterAnOddRatio(t *testing.T) {
+	a := newAPI(t)
+	w := newWorldOn(t, a.Deps.DB)
+	w.sec.files[framesQ3] = `{"data":[{"cik":1,"entityName":"A Inc","end":"2026-06-20","val":1000000}]}`
+	w.publish(fileQ3, blocks(q3, [2]int{}, block{aaa, 0, 60, func(i int) int64 { return int64(35 * (i + 1)) }}))
+	w.publish(fileQ2, blocks(q2, [2]int{}, block{gone, 0, 60, func(i int) int64 { return int64(100 * (i + 1)) }}))
+	w.mustRun(ImportOptions{})
+	in := a.stock("AAA")
+	if in.Company == nil || in.Company.SharesOutstanding != 350_000 || in.Institutions == nil ||
+		show(in.Institutions.ChangePercent) != "0" || show(in.Institutions.PercentOfCompany) != "18.3" ||
+		!slices.Equal(in.Institutions.History, []periodShares{{q2, 64_050}, {q3, 64_050}}) {
+		t.Errorf("stock = %+v %+v", in.Company, in.Institutions)
+	}
+	var got holdersDTO
+	a.get(stockPath+"AAA/holders", &got)
+	if len(got.Holders) != 50 {
+		t.Fatalf("%d holders", len(got.Holders))
+	}
+	for i, h := range got.Holders {
+		shares := int64(35 * (60 - i))
+		if want := fmt.Sprintf("MANAGER %d %d unchanged 0", 160-i, shares); h.String() != want || *h.History[0].Shares != shares {
+			t.Errorf("%s, before %d, want %s", h, *h.History[0].Shares, want)
+		}
 	}
 }
 

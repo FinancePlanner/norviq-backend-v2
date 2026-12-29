@@ -88,6 +88,9 @@ func TestPickCountSplitInQuarter(t *testing.T) {
 		"after the period":           {[]CountFact{fact(24_600*m, "2026-07-20")}, 10, 24_600 * m, 1, true},
 		"nothing to compare with":    {[]CountFact{may}, 10, 0, 0, false},
 		"reverse split, done":        {[]CountFact{fact(24_600*m, "2026-02-16"), fact(2460*m, "2026-06-20")}, 0.1, 2460 * m, 1, true},
+		"0.35, before the quarter":   {[]CountFact{feb}, 0.35, 2500 * m, 1 / 0.35, true},
+		"0.8, already done":          {[]CountFact{feb, fact(1960*m, "2026-06-20")}, 0.8, 1960 * m, 1, true},
+		"1.25, still to do":          {[]CountFact{feb, may}, 1.25, 2460 * m, 0.8, true},
 		"reverse split, still to do": {[]CountFact{fact(24_600*m, "2026-02-16"), fact(24_500*m, "2026-05-24")}, 0.1, 24_500 * m, 10, true},
 		"later count, split already": {[]CountFact{fact(24_600*m, "2026-06-20"), fact(24_700*m, "2026-08-23"), feb}, 10, 24_600 * m, 1, true},
 	} {
@@ -518,9 +521,9 @@ func TestShareCountsMalformedReportHasNoCount(t *testing.T) {
 	stub := newSECStub(t, files)
 	var logged bytes.Buffer
 	sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	failed, err := sc.Refresh(context.Background(), []int64{1784570, 1045810}, day("2026-09-30"), nil)
-	if err != nil || failed != 0 {
-		t.Errorf("%d failed, %v, want none", failed, err)
+	unread, err := sc.Refresh(context.Background(), []int64{1784570, 1045810}, day("2026-09-30"), nil)
+	if err != nil || unread != (Unread{Malformed: 1}) {
+		t.Errorf("%+v, %v, want one malformed", unread, err)
 	}
 	if got := company(t, db, 1784570); got != (companyRow{Name: "BETA TECHNOLOGIES, INC."}) {
 		t.Errorf("company = %+v, want only its name", got)
@@ -533,14 +536,88 @@ func TestShareCountsMalformedReportHasNoCount(t *testing.T) {
 	}
 }
 
+// When most reports are malformed, the reading of them is broken. They are then
+// not stored as companies without a count, so the next run reads them again.
+func TestShareCountsMostlyMalformed(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	var ciks []int64
+	add := func(n int, document string) {
+		for range n {
+			cik := int64(100 + len(ciks))
+			ciks = append(ciks, cik)
+			files[fmt.Sprintf("/submissions/CIK%010d.json", cik)] = `{"name":"N","filings":{"recent":{"form":["10-Q"],` +
+				`"accessionNumber":["1"],"primaryDocument":["a.htm"]}}}`
+			files[fmt.Sprintf("/archive/%d/1/a_htm.xml", cik)] = document
+		}
+	}
+	add(8, "<xbrl><broken</xbrl>")
+	add(3, serverError)
+	add(9, "<xbrl></xbrl>")
+	sc := newSECStub(t, files).shareCounts(db, ShareCountsSettings{Log: slog.New(slog.DiscardHandler)})
+	unread, err := sc.Refresh(context.Background(), ciks, day("2026-09-30"), nil)
+	if err == nil || unread != (Unread{Failed: 3, Malformed: 8}) {
+		t.Errorf("%+v, %v, want an error", unread, err)
+	}
+	var stored int
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM own_companies`).Scan(&stored); err != nil || stored != 9 {
+		t.Errorf("stored = %d, %v, want 9", stored, err)
+	}
+	// 10 of 20 are not most.
+	if unread, err := sc.Refresh(context.Background(), append(ciks[1:11:11], ciks[11:]...), day("2026-12-31"), nil); err != nil {
+		t.Errorf("%+v, %v", unread, err)
+	}
+}
+
+// A count is worked out with the quarter's split, so it is read again when that
+// is another one.
+func TestShareCountsReadAgainForAnotherSplit(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	files[framesQ2] = `{"data":[{"cik":7,"end":"2026-06-24","val":2000000},{"cik":9,"end":"2026-06-24","val":2000000}]}`
+	files[framesQ3] = `{"data":[{"cik":8,"end":"2026-08-20","val":2000000},{"cik":9,"end":"2026-10-20","val":100000}]}`
+	stub := newSECStub(t, files)
+	sc := stub.shareCounts(db, ShareCountsSettings{
+		Now: func() time.Time { return day("2026-12-20") }, Log: slog.New(slog.DiscardHandler),
+	})
+	ciks := []int64{7, 8, 9} // counted before the quarter, in it, and after it
+	for i, c := range []struct {
+		split float64
+		read  bool
+		want  []string
+	}{
+		{1, true, []string{"2000000 1", "2000000 1", "100000 0.05"}},
+		{1, false, []string{"2000000 1", "2000000 1", "100000 0.05"}},
+		{1.0 / 20, true, []string{"2000000 20", "- 1", "100000 1"}}, // nothing says which side of it 8's count is on
+		{1.0 / 20, false, []string{"2000000 20", "- 1", "100000 1"}},
+		{1, true, []string{"2000000 1", "2000000 1", "100000 0.05"}},
+	} {
+		stub.asked = nil
+		if _, err := sc.Refresh(context.Background(), ciks, day("2026-09-30"),
+			map[int64]float64{7: c.split, 8: c.split, 9: c.split}); err != nil {
+			t.Fatal(err)
+		}
+		if read := len(stub.asked) > 0; read != c.read {
+			t.Errorf("run %d: asked %v", i, stub.asked)
+		}
+		for j, cik := range ciks {
+			var got string
+			if err := db.QueryRow(context.Background(), `SELECT concat_ws(' ', coalesce(shares_outstanding::text, '-'), split_after)
+				FROM own_companies WHERE cik = $1`, cik).Scan(&got); err != nil || got != c.want[j] {
+				t.Errorf("run %d, company %d: %s, %v, want %s", i, cik, got, err, c.want[j])
+			}
+		}
+	}
+}
+
 func TestShareCountsCutDownloadFails(t *testing.T) {
 	db := testutil.DB(t)
 	files := secFiles(t)
 	files[betaDoc] = cutShort
 	sc := newSECStub(t, files).shareCounts(db, ShareCountsSettings{Log: slog.New(slog.DiscardHandler)})
-	failed, err := sc.Refresh(context.Background(), []int64{1784570}, day("2026-09-30"), nil)
-	if err != nil || failed != 1 {
-		t.Errorf("%d failed, %v, want 1", failed, err)
+	unread, err := sc.Refresh(context.Background(), []int64{1784570}, day("2026-09-30"), nil)
+	if err != nil || unread != (Unread{Failed: 1}) {
+		t.Errorf("%+v, %v, want one failed", unread, err)
 	}
 	var stored int
 	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM own_companies`).Scan(&stored); err != nil || stored != 0 {

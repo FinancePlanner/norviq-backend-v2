@@ -202,19 +202,19 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 	}
 	stocks, of := d.stocksOf(found)
 	joined := d.joinRetired(found, of)
-	successors, err := d.joinSuccessors(ctx, found, of)
+	ratios, err := d.joinSuccessors(ctx, found, of)
 	if err != nil {
 		return Report{}, err
 	}
-	log.InfoContext(ctx, "ownership: comparing quarters", "stocks", len(stocks), "joined_codes", joined, "joined_successors", successors)
-	h, err := d.history(ctx, stocks, of, log)
+	log.InfoContext(ctx, "ownership: comparing quarters", "stocks", len(stocks), "joined_codes", joined, "joined_successors", len(ratios))
+	h, err := d.history(ctx, stocks, of, ratios, log)
 	if err != nil {
 		return Report{}, err
 	}
 
 	ciks, splits := companies(stocks, h)
 	log.InfoContext(ctx, "ownership: reading share counts", "companies", len(ciks))
-	failed, err := im.s.ShareCounts.Refresh(ctx, ciks, periods[0], splits)
+	unread, err := im.s.ShareCounts.Refresh(ctx, ciks, periods[0], splits)
 	if err != nil {
 		return Report{}, err
 	}
@@ -224,11 +224,12 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 	}
 	without := len(ciks) - len(counts)
 	unusable := dropImpossible(counts, stocks, h)
-	if err := im.write(ctx, d, stocks, h, counts, links[0].Name, periods, refused+failed == 0); err != nil {
+	complete := refused+unread.Failed == 0 // a malformed report stays so
+	if err := im.write(ctx, d, stocks, h, counts, links[0].Name, periods, complete); err != nil {
 		return Report{}, err
 	}
 
-	report = Report{Complete: refused+failed == 0, Holders: len(h.holders), Periods: slices.Clone(periods)}
+	report = Report{Complete: complete, Holders: len(h.holders), Periods: slices.Clone(periods)}
 	slices.Reverse(report.Periods)
 	unlisted := 0 // common stocks without a company
 	for s, covered := range h.covered {
@@ -245,7 +246,7 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 	log.InfoContext(ctx, "ownership: import finished",
 		"from", report.Periods[0].Format(time.DateOnly), "to", periods[0].Format(time.DateOnly), "periods", len(periods),
 		"stocks", report.Stocks, "holders", report.Holders,
-		"complete", report.Complete, "refused_codes", refused, "failed_companies", failed,
+		"complete", report.Complete, "refused_codes", refused, "failed_companies", unread.Failed, "malformed_reports", unread.Malformed,
 		"companies_without_count", without, "unusable_counts", unusable, "stocks_without_company", unlisted,
 		"peak_mb", report.PeakBytes>>20, "took", time.Since(started).Round(time.Second))
 	return report, nil

@@ -17039,15 +17039,18 @@ components:
         changePercent:
           type: number
           format: double
-          description: Change in the shares institutions hold since the quarter before, in percentage points.
+          description: >-
+            Change in the shares institutions hold since the quarter before, in
+            percentage points. A covered stock can lack this, `added` and
+            `reduced`, for the reasons in InstitutionalOwnership.
         added:
           type: integer
           format: int32
-          description: Managers that hold more.
+          description: Managers that hold more. Can be absent, as `changePercent`.
         reduced:
           type: integer
           format: int32
-          description: Managers that hold less.
+          description: Managers that hold less. Can be absent, as `changePercent`.
       required: [symbol, coverage]
     StockOwnership:
       type: object
@@ -17139,7 +17142,11 @@ components:
       required: [shares, filers, history]
     OwnershipCompany:
       type: object
-      description: The company behind a common stock. Absent when its share count is unknown, when its share classes are not worth the same (`unequal_classes`), and for ADRs and funds.
+      description: >-
+        The company behind a common stock. Absent when its share count is
+        unknown or so low that institutions would hold more than 150% of it,
+        when its share classes are not worth the same (`unequal_classes`), and
+        for ADRs and funds.
       properties:
         sharesOutstanding:
           type: integer

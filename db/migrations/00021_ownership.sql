@@ -4,7 +4,8 @@
 -- adr, etf, other or unknown, and unknown codes are asked about again later.
 -- own_companies holds each company's shares outstanding as reported for
 -- period; dividing by split_after, a split after that period end, gives the
--- period's share units.
+-- period's share units. split_in_quarter is the split in the period's quarter
+-- that split_after was worked out with. With another one the row is out of date.
 --
 -- An import rebuilds own_stocks, own_stock_quarters, own_holders and
 -- own_managers whole and records itself in own_imports, in one transaction.
@@ -16,7 +17,8 @@
 -- own_stocks.shares_outstanding is in those units too, and null with its date
 -- and source when institutions would hold more than 150% of it.
 -- own_stock_quarters is as reported at the time; split_factor is the split
--- inside that quarter. The change columns are null for the oldest period and
+-- inside that quarter, or how many shares of a new parent each old one became,
+-- which can be any number. The change columns are null for the oldest period and
 -- when the stock had at most a quarter as many filers in the period before.
 -- price is null under 5 filers. own_imports.complete is false when some codes
 -- or companies could not be read, and the next run then tries again.
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS public.own_companies (
     source_url         text,
     period             date,
     split_after        double precision NOT NULL DEFAULT 1,
+    split_in_quarter   double precision NOT NULL DEFAULT 1,
     checked_at         timestamptz NOT NULL
 );
 

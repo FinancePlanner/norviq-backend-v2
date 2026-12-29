@@ -181,22 +181,33 @@ func NewShareCounts(db *pgxpool.Pool, s ShareCountsSettings) *ShareCounts {
 	return &ShareCounts{q: ownershipdb.New(db), s: s}
 }
 
+// Unread counts the companies whose filings could not be read. Failed ones may
+// be readable later. Malformed ones are stored without a count.
+type Unread struct{ Failed, Malformed int }
+
 // Refresh stores the shares outstanding of each company at the end of period.
 // splits holds the split factor seen inside the period's quarter; a missing
 // company had none. Each company is saved as it is read, and one read for this
-// period in the last week is left alone, so a stopped run continues where it
-// was. A company that fails is logged and skipped, but too many failed filings
-// are an error. failed is how many did; one without a report has not failed.
-func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) (failed int, err error) {
+// period and split in the last week is left alone, so a stopped run continues
+// where it was. A company that fails is logged and skipped, but too many unread
+// filings are an error. One without a report is not unread.
+func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) (unread Unread, err error) {
 	rows, err := s.q.Companies(ctx, ciks)
 	if err != nil {
-		return failed, fmt.Errorf("read companies: %w", err)
+		return unread, fmt.Errorf("read companies: %w", err)
+	}
+	splitOf := func(cik int64) float64 {
+		if k, ok := splits[cik]; ok {
+			return k
+		}
+		return 1
 	}
 	stored := make(map[int64]ownershipdb.OwnCompany, len(rows))
 	done := make(map[int64]bool, len(ciks))
 	for i := range rows {
 		stored[rows[i].Cik] = rows[i]
-		done[rows[i].Cik] = sameDay(rows[i].Period, period) && s.s.Now().Sub(rows[i].CheckedAt) < countFresh
+		done[rows[i].Cik] = sameDay(rows[i].Period, period) && rows[i].SplitInQuarter == splitOf(rows[i].Cik) &&
+			s.s.Now().Sub(rows[i].CheckedAt) < countFresh
 	}
 	var pending []int64
 	for _, cik := range ciks {
@@ -206,7 +217,7 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 		}
 	}
 	if len(pending) == 0 {
-		return failed, nil
+		return unread, nil
 	}
 
 	// The period's quarter first: it wins when both report the same day.
@@ -214,7 +225,7 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 	year, quarter := period.Year(), (int(period.Month())+2)/3
 	for range 2 {
 		if err := s.frame(ctx, year, quarter, bulk); err != nil {
-			return failed, fmt.Errorf("SEC share counts for %dQ%d: %w", year, quarter, err)
+			return unread, fmt.Errorf("SEC share counts for %dQ%d: %w", year, quarter, err)
 		}
 		if quarter--; quarter == 0 {
 			year, quarter = year-1, 4
@@ -222,38 +233,48 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 	}
 
 	tried := 0
+	var withoutCount []ownershipdb.UpsertCompanyParams // the malformed ones
 	for _, cik := range pending {
 		if err := ctx.Err(); err != nil {
-			return failed, err
+			return unread, err
 		}
 		facts, name := bulk[cik], ""
 		if len(facts) == 0 {
 			tried++
 			if facts, name, err = s.filing(ctx, cik); err != nil {
 				if ctx.Err() != nil {
-					return failed, ctx.Err()
+					return unread, ctx.Err()
 				}
-				failed++
+				if broken := (*xml.SyntaxError)(nil); errors.As(err, &broken) {
+					unread.Malformed++
+					s.s.Log.WarnContext(ctx, "ownership: no share count, the report is malformed", "cik", cik, "error", err)
+					row, _ := s.row(cik, name, nil, stored[cik], period, splitOf(cik))
+					withoutCount = append(withoutCount, row)
+					continue
+				}
+				unread.Failed++
 				s.s.Log.WarnContext(ctx, "ownership: no share count", "cik", cik, "error", err)
 				continue
 			}
 		}
-		split := 1.0
-		if k, ok := splits[cik]; ok {
-			split = k
-		}
-		row, undecided := s.row(cik, name, facts, stored[cik], period, split)
+		row, undecided := s.row(cik, name, facts, stored[cik], period, splitOf(cik))
 		if undecided {
 			s.s.Log.WarnContext(ctx, "ownership: share count on an unknown side of a split", "cik", cik)
 		}
 		if err := s.q.UpsertCompany(ctx, row); err != nil {
-			return failed, fmt.Errorf("store company %d: %w", cik, err)
+			return unread, fmt.Errorf("store company %d: %w", cik, err)
 		}
 	}
-	if tried >= minFilingsToJudge && failed*2 > tried {
-		return failed, fmt.Errorf("%d of %d filings could not be read", failed, tried)
+	if n := unread.Failed + unread.Malformed; tried >= minFilingsToJudge && n*2 > tried {
+		return unread, fmt.Errorf("%d of %d filings could not be read, %d of them malformed", n, tried, unread.Malformed)
 	}
-	return failed, nil
+	// Only now, so that the next run reads them again after such an error.
+	for i := range withoutCount {
+		if err := s.q.UpsertCompany(ctx, withoutCount[i]); err != nil {
+			return unread, fmt.Errorf("store company %d: %w", withoutCount[i].Cik, err)
+		}
+	}
+	return unread, nil
 }
 
 // row is what to store for a company, from the facts just read and the row
@@ -269,7 +290,7 @@ func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownersh
 		})
 	}
 	out = ownershipdb.UpsertCompanyParams{
-		Cik: cik, Name: ref(name), Period: &period, SplitAfter: 1, CheckedAt: s.s.Now(),
+		Cik: cik, Name: ref(name), Period: &period, SplitAfter: 1, SplitInQuarter: split, CheckedAt: s.s.Now(),
 	}
 	shares, asOf, splitAfter, ok := PickCount(facts, period, split)
 	if asOf.IsZero() {
@@ -277,7 +298,7 @@ func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownersh
 	}
 	// An earlier run for this period may have seen an older count that this one
 	// lacks.
-	seen := sameDay(old.SharesAsOf, asOf) && sameDay(old.Period, period)
+	seen := sameDay(old.SharesAsOf, asOf) && sameDay(old.Period, period) && old.SplitInQuarter == split
 	if seen && (!ok || split == 1 && asOf.After(period)) {
 		splitAfter, ok = old.SplitAfter, true
 	}
@@ -347,8 +368,9 @@ func shareCount(text string) (int64, bool) {
 }
 
 // filing reads the count from a company's newest periodic report. A company
-// with no submissions or no such report, or a report that is missing, malformed
-// or lacks the count, has no facts.
+// with no submissions or no such report, or a report that is missing or lacks
+// the count, has no facts. A malformed report is an xml.SyntaxError; some are
+// broken at the SEC and stay so.
 func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact, name string, err error) {
 	body, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/CIK%010d.json", s.s.SubmissionsURL, cik))
 	if notFound(err) {
@@ -391,13 +413,7 @@ func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact,
 		return nil, "", err
 	}
 	count, ok, err := filingCount(instance, cik)
-	// Some files are broken at the SEC, and stay so. What came before the error
-	// is not used: classes may be missing.
-	if broken := (*xml.SyntaxError)(nil); errors.As(err, &broken) {
-		s.s.Log.WarnContext(ctx, "ownership: no share count, the report is malformed", "cik", cik, "error", err)
-		return nil, sub.Name, nil
-	}
-	if err != nil || !ok {
+	if err != nil || !ok { // what came before an error is not used: classes may be missing
 		return nil, sub.Name, err
 	}
 	count.Name, count.SourceURL = sub.Name, fmt.Sprintf(documentPage, cik, folder, r.Document[i])

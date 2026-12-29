@@ -525,6 +525,26 @@ func TestOverviewYours(t *testing.T) {
 	}
 }
 
+// A stock can be covered and have no change figures.
+func TestOverviewWithoutChange(t *testing.T) {
+	a := newAPI(t)
+	spun := two("SPUN", 5, 1_000_000_000, 100, 900)
+	spun.quarters[1].change = nil
+	seedImport(t, a.Deps.DB, []string{q2, q3}, spun)
+	a.watch(a.user, "active", "SPUN")
+	var got overviewDTO
+	body := a.get(overviewPath, &got)
+	if len(got.Added) != 0 || len(got.Reduced) != 0 || !strings.Contains(body, `"added":[],"reduced":[]`) ||
+		!strings.Contains(body, `"yours":[{"symbol":"SPUN","name":"SPUN Inc","coverage":"covered"}]`) {
+		t.Errorf("%s", body)
+	}
+	exec(t, a.Deps.DB, `UPDATE own_stock_quarters SET change_percent = 1, added = 1, reduced = 0 WHERE period = '2026-09-30'`)
+	got = overviewDTO{}
+	if body = a.get(overviewPath, &got); len(got.Added) != 1 { // nothing else kept it out
+		t.Errorf("with a change: %s", body)
+	}
+}
+
 // Opening a line gives the reason the line gave.
 func TestOverviewYoursAgreesWithStock(t *testing.T) {
 	a := newAPI(t)

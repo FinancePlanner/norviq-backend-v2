@@ -16,6 +16,7 @@ type OwnCompany struct {
 	SourceUrl         *string
 	Period            *time.Time
 	SplitAfter        float64
+	SplitInQuarter    float64
 	CheckedAt         time.Time
 }
 

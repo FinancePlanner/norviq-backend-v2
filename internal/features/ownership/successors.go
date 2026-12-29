@@ -18,23 +18,33 @@ const (
 	minHoldersShared   = 0.5  // of either code's holders
 	minNearMedian      = 0.25 // of the shared holders
 	nearMedian         = 0.05 // how far from the median ratio is near
+
+	// sameRatio is how far apart the ratios of managers that did not trade can be.
+	sameRatio = 0.005
 )
 
 // codeAtPeriod is a code in one period.
 type codeAtPeriod struct{ period, code int }
 
-// joinSuccessors gives a stock back the code it had under another issuer, and
-// counts the codes joined. It is for what joinRetired left.
+// stockAtPeriod is a stock in the quarter that ends a period.
+type stockAtPeriod struct {
+	period int
+	stock  int32
+}
+
+// joinSuccessors gives a stock back the code it had under another issuer. It is
+// for what joinRetired left. ratios has an entry for each code joined: how many
+// new shares an old one became, by the stock and the period it did so in.
 //
 // The old code is one OpenFIGI does not know. Its filers went, between two
 // periods, to the one code of a stock that has nearly the same holders with
 // nearly the same shares, or all the same multiple of them.
-func (d *dataset) joinSuccessors(ctx context.Context, found map[string]Security, of []int32) (int, error) {
+func (d *dataset) joinSuccessors(ctx context.Context, found map[string]Security, of []int32) (ratios map[stockAtPeriod]float64, err error) {
 	held, err := d.movedHoldings(ctx, found, of)
 	if err != nil || len(held) == 0 {
-		return 0, err
+		return nil, err
 	}
-	joined := 0
+	ratios = map[stockAtPeriod]float64{}
 	for p := range len(d.counts) - 1 { // the newest change counts
 		older, newer := d.counts[p+1], d.counts[p]
 		var before, after []int
@@ -50,27 +60,35 @@ func (d *dataset) joinSuccessors(ctx context.Context, found map[string]Security,
 				before = append(before, i)
 			}
 		}
-		next, previous := map[int][]int{}, map[int][]int{} // the codes that fit each one
+		type fit struct {
+			code  int
+			ratio float64
+		}
+		next, previous := map[int][]fit{}, map[int]int{} // what fits an old code, and how many fit a new one
 		for _, b := range before {
 			for _, a := range after {
-				if d.sameHolders(p, held[codeAtPeriod{p + 1, b}], held[codeAtPeriod{p, a}]) {
-					next[b], previous[a] = append(next[b], a), append(previous[a], b)
+				shared := d.sharedHolders(p, held[codeAtPeriod{p + 1, b}], held[codeAtPeriod{p, a}])
+				if len(shared) > 0 {
+					next[b] = append(next[b], fit{a, commonRatio(shared)})
+					previous[a]++
 				}
 			}
 		}
 		for _, b := range before {
-			if len(next[b]) != 1 || len(previous[next[b][0]]) != 1 {
+			if len(next[b]) != 1 || previous[next[b][0].code] != 1 {
 				continue
 			}
-			// A stock that has a past already must not get a second one.
+			// A stock that has a past already must not get a second one, also when
+			// it has two new codes.
 			a := next[b][0]
-			if few(past[of[a]], newer[a].filers) {
-				of[b] = of[a]
-				joined++
+			at := stockAtPeriod{p, of[a.code]}
+			if _, joined := ratios[at]; !joined && few(past[at.stock], newer[a.code].filers) {
+				of[b] = at.stock
+				ratios[at] = a.ratio
 			}
 		}
 	}
-	return joined, nil
+	return ratios, nil
 }
 
 // movedHoldings reads, once, the shares each key held of every code that could
@@ -106,10 +124,11 @@ func (d *dataset) movedHoldings(ctx context.Context, found map[string]Security, 
 	return held, nil
 }
 
-// sameHolders reports whether a code's holders before period p and another's in
-// it are the same managers, with shares that moved alike. Only managers that
-// filed for both periods count.
-func (d *dataset) sameHolders(p int, before, after map[uint32]int64) bool {
+// sharedHolders is, sorted, new to old shares of the managers that held one code
+// before period p and another in it. It is empty unless these are most of both
+// codes' holders, with shares that moved alike. Only managers that filed for
+// both periods count.
+func (d *dataset) sharedHolders(p int, before, after map[uint32]int64) []float64 {
 	filedBoth := func(key uint32) bool { return d.filed[p][key] && d.filed[p+1][key] }
 	var held, holds int
 	var ratios []float64
@@ -129,7 +148,7 @@ func (d *dataset) sameHolders(p int, before, after map[uint32]int64) bool {
 	}
 	shared := float64(len(ratios))
 	if shared == 0 || shared < minHoldersShared*float64(held) || shared < minHoldersShared*float64(holds) {
-		return false
+		return nil
 	}
 	slices.Sort(ratios)
 	median, near := medianOf(ratios), 0
@@ -138,5 +157,42 @@ func (d *dataset) sameHolders(p int, before, after map[uint32]int64) bool {
 			near++
 		}
 	}
-	return float64(near) >= minNearMedian*shared
+	if float64(near) < minNearMedian*shared {
+		return nil
+	}
+	return ratios
+}
+
+// commonRatio is the ratio most managers moved by, from sorted ones: those that
+// did not trade. Unlike a split's it can be any number, as a new parent's shares
+// are worth what the companies agree on.
+func commonRatio(sorted []float64) float64 {
+	var most []float64 // the managers near the best ratio so far
+	nearest := math.Inf(1)
+	first, end := 0, 0
+	for _, r := range sorted {
+		for sorted[first] < r*(1-sameRatio) {
+			first++
+		}
+		for end < len(sorted) && sorted[end] <= r*(1+sameRatio) {
+			end++
+		}
+		off := math.Abs(math.Log(r))
+		if n := end - first; n > len(most) || (n == len(most) && off < nearest) {
+			most, nearest = sorted[first:end], off
+		}
+	}
+	// Small holdings are rounded to whole shares, so any single ratio can be off.
+	ratio := medianOf(most)
+	if math.Abs(ratio-1) <= sameRatio {
+		return 1
+	}
+	for _, known := range splitRatios {
+		for _, k := range [...]float64{known, 1 / known} {
+			if math.Abs(ratio/k-1) <= sameRatio {
+				return k
+			}
+		}
+	}
+	return ratio
 }

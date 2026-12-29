@@ -558,7 +558,7 @@ func TestOverviewYoursHasRealHoldingsOnly(t *testing.T) {
 	a.hold(a.user, "stock", "REAL", "ARCHIVED", "WHATIF", "EMPTY")
 	portfolio := `UPDATE portfolio_lists SET %s WHERE id = (SELECT portfolio_list_id FROM stocks WHERE symbol = $1)`
 	exec(t, a.Deps.DB, fmt.Sprintf(portfolio, "archived_at = now()"), "ARCHIVED")
-	exec(t, a.Deps.DB, fmt.Sprintf(portfolio, "mode = 'what_if'"), "WHATIF")
+	exec(t, a.Deps.DB, fmt.Sprintf(portfolio, "mode = 'hypothetical'"), "WHATIF")
 	exec(t, a.Deps.DB, `UPDATE stocks SET shares = 0 WHERE symbol = 'EMPTY'`)
 	var got overviewDTO
 	a.get(overviewPath, &got)

@@ -8,7 +8,7 @@ const (
 	coveragePending          = "pending" // nothing imported yet
 	coverageRegionNotCovered = "region_not_covered"
 	coverageTooFewFilers     = "too_few_filers"
-	coverageUnknownSymbol    = "unknown_symbol"
+	coverageUnknownSymbol    = "unknown_symbol" // it may exist, with too few filers to be matched
 )
 
 // What a holder did in the newest quarter.

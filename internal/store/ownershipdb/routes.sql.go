@@ -93,10 +93,13 @@ func (q *Queries) CompanyShares(ctx context.Context, arg CompanySharesParams) ([
 }
 
 const heldSymbols = `-- name: HeldSymbols :many
-SELECT DISTINCT symbol FROM stocks
-WHERE user_id = $1 AND category = 'stock'
+SELECT DISTINCT s.symbol FROM stocks s
+JOIN portfolio_lists pl ON pl.id = s.portfolio_list_id
+WHERE s.user_id = $1 AND s.category = 'stock' AND s.shares > 0
+  AND pl.mode = 'actual' AND pl.archived_at IS NULL
 `
 
+// Open positions in active, actual portfolios, as Cadence counts them.
 func (q *Queries) HeldSymbols(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, heldSymbols, userID)
 	if err != nil {
@@ -165,6 +168,7 @@ FROM (
 JOIN own_stock_quarters b ON b.symbol = c.symbol AND b.period = $3::date
 WHERE c.shares_outstanding * c.price >= $4::float8
   AND c.filers >= $5::int AND b.filers >= $5::int
+  AND c.change_percent <> 'NaN'::float8 -- which is greater than 0 here
   AND c.change_percent * $6::float8 > 0
 ORDER BY c.change_percent * $6::float8 DESC, c.symbol
 LIMIT $7::int
@@ -344,7 +348,7 @@ func (q *Queries) Stocks(ctx context.Context, symbols []string) ([]OwnStock, err
 
 const watchedSymbols = `-- name: WatchedSymbols :many
 SELECT DISTINCT symbol FROM watchlist_items
-WHERE user_id = $1 AND status <> 'archived'
+WHERE user_id = $1 AND status NOT IN ('archived', 'exited')
 `
 
 func (q *Queries) WatchedSymbols(ctx context.Context, userID uuid.UUID) ([]string, error) {

@@ -3,6 +3,7 @@ package ownership
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -10,9 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"norviq-api/internal/platform/cache"
 	"norviq-api/internal/platform/datameta"
+	"norviq-api/internal/platform/yahoochart"
 	"norviq-api/internal/server"
 
 	"github.com/redis/go-redis/v9"
@@ -224,6 +228,35 @@ func TestPriceOfAStoppedStock(t *testing.T) {
 	if p := a.stock("BETA").Price; p == nil || !p.Meta.Stale {
 		t.Errorf("%+v", p)
 	}
+}
+
+// silent never answers.
+type silent struct{}
+
+func (silent) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// On a fake clock: ownership does not wait longer than 5 seconds for Yahoo.
+func TestPriceGivesUpAfterFiveSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stored := newMemRedis()
+		p := &prices{
+			chart: yahoochart.New("https://yahoo.test/", &http.Client{Transport: silent{}}, nil),
+			cache: cache.New(stored, "ownership", nil), now: time.Now, log: slog.New(slog.DiscardHandler),
+		}
+		start := time.Now()
+		if got := p.since(t.Context(), "BETA", day(q3)); got != nil {
+			t.Errorf("%+v", got)
+		}
+		if waited := time.Since(start); waited != 5*time.Second {
+			t.Errorf("waited %s", waited)
+		}
+		if got := stored.lifetimes(); got != "ownership:price:v1:BETA:2026-09-30 5m0s" {
+			t.Errorf("cached %s", got)
+		}
+	})
 }
 
 // A caller that went away says nothing about Yahoo, so nothing is cached.

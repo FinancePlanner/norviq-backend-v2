@@ -13,11 +13,12 @@ import (
 )
 
 // readHolders is a stock's holders without meta.
-func readHolders(ctx context.Context, q *ownershipdb.Queries, symbol string, in *filings) (holdersDTO, error) {
-	covered, coverage, err := lookUp(ctx, q, []string{symbol}, in)
+func readHolders(ctx context.Context, q *ownershipdb.Queries, a asked, in *filings) (holdersDTO, error) {
+	covered, coverage, err := lookUp(ctx, q, []asked{a}, in)
 	if err != nil {
 		return holdersDTO{}, err
 	}
+	symbol := a.symbol
 	out := holdersDTO{Symbol: symbol, Coverage: coverage[symbol], Holders: []holderDTO{}}
 	stock, ok := covered[symbol]
 	if !ok || in == nil {

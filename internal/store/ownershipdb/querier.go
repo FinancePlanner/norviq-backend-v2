@@ -20,6 +20,7 @@ type Querier interface {
 	Companies(ctx context.Context, ciks []int64) ([]OwnCompany, error)
 	// What institutions hold of each of a company's share classes.
 	CompanyShares(ctx context.Context, arg CompanySharesParams) ([]CompanySharesRow, error)
+	// Open positions in active, actual portfolios, as Cadence counts them.
 	HeldSymbols(ctx context.Context, userID uuid.UUID) ([]string, error)
 	// shares has -1 where the manager reported nothing.
 	HoldersOf(ctx context.Context, symbol string) ([]HoldersOfRow, error)

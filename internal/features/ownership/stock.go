@@ -15,11 +15,12 @@ import (
 var unequalClasses = []int64{1067983}
 
 // readStock is a stock's answer without meta and price.
-func readStock(ctx context.Context, q *ownershipdb.Queries, symbol string, in *filings) (stockDTO, error) {
-	covered, coverage, err := lookUp(ctx, q, []string{symbol}, in)
+func readStock(ctx context.Context, q *ownershipdb.Queries, a asked, in *filings) (stockDTO, error) {
+	covered, coverage, err := lookUp(ctx, q, []asked{a}, in)
 	if err != nil {
 		return stockDTO{}, err
 	}
+	symbol := a.symbol
 	out := stockDTO{Symbol: symbol, Coverage: coverage[symbol]}
 	stock, ok := covered[symbol]
 	if !ok || in == nil {
@@ -86,9 +87,10 @@ func inNewestUnits(quarters []ownershipdb.OwnStockQuarter) []periodShares {
 }
 
 // companyOf is the company behind a common stock, without its classes, or nil
-// when its share count is unknown.
+// when its shares are unknown or cannot be added up.
 func companyOf(stock *ownershipdb.OwnStock) *companyDTO {
-	if stock.Kind != KindCommon || stock.Cik == nil || stock.SharesOutstanding == nil || *stock.SharesOutstanding <= 0 {
+	if stock.Kind != KindCommon || stock.Cik == nil || slices.Contains(unequalClasses, *stock.Cik) ||
+		stock.SharesOutstanding == nil || *stock.SharesOutstanding <= 0 {
 		return nil
 	}
 	company := &companyDTO{SharesOutstanding: *stock.SharesOutstanding, Symbols: []string{}}

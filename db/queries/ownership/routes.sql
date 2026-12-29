@@ -53,14 +53,18 @@ FROM (
 JOIN own_stock_quarters b ON b.symbol = c.symbol AND b.period = sqlc.arg(before)::date
 WHERE c.shares_outstanding * c.price >= sqlc.arg(min_value)::float8
   AND c.filers >= sqlc.arg(min_filers)::int AND b.filers >= sqlc.arg(min_filers)::int
+  AND c.change_percent <> 'NaN'::float8 -- which is greater than 0 here
   AND c.change_percent * sqlc.arg(direction)::float8 > 0
 ORDER BY c.change_percent * sqlc.arg(direction)::float8 DESC, c.symbol
 LIMIT sqlc.arg(lim)::int;
 
 -- name: HeldSymbols :many
-SELECT DISTINCT symbol FROM stocks
-WHERE user_id = $1 AND category = 'stock';
+-- Open positions in active, actual portfolios, as Cadence counts them.
+SELECT DISTINCT s.symbol FROM stocks s
+JOIN portfolio_lists pl ON pl.id = s.portfolio_list_id
+WHERE s.user_id = $1 AND s.category = 'stock' AND s.shares > 0
+  AND pl.mode = 'actual' AND pl.archived_at IS NULL;
 
 -- name: WatchedSymbols :many
 SELECT DISTINCT symbol FROM watchlist_items
-WHERE user_id = $1 AND status <> 'archived';
+WHERE user_id = $1 AND status NOT IN ('archived', 'exited');

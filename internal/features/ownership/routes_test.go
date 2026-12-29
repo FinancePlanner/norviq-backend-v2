@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -172,9 +173,6 @@ func (a *api) get(path string, v any) string {
 	if r.Status != http.StatusOK {
 		a.t.Fatalf("%s: %d %s", path, r.Status, r.Body)
 	}
-	if got := r.Header.Get("Cache-Control"); got != "private, max-age=300" {
-		a.t.Errorf("%s: Cache-Control %q", path, got)
-	}
 	r.JSON(a.t, v)
 	return string(r.Body)
 }
@@ -213,6 +211,20 @@ func TestRoutesNeedASession(t *testing.T) {
 		}
 		if r := a.Do(http.MethodGet, p, a.personalToken(auth.ScopePortfolioRead), nil); r.Status != http.StatusForbidden {
 			t.Errorf("%s without market:read: %d", p, r.Status)
+		}
+	}
+}
+
+// The overview holds the user's own symbols, and clients cache by address.
+func TestCacheControl(t *testing.T) {
+	a := newAPI(t)
+	for path, want := range map[string]string{
+		overviewPath:               "private, no-store",
+		stockPath + "BETA":         "private, max-age=300",
+		stockPath + "BETA/holders": "private, max-age=300",
+	} {
+		if got := a.Do(http.MethodGet, path, a.token, nil).Header.Get("Cache-Control"); got != want {
+			t.Errorf("%s: %q, want %q", path, got, want)
 		}
 	}
 }
@@ -292,27 +304,35 @@ func TestStockNotCovered(t *testing.T) {
 	a := newAPI(t)
 	check := func(when, symbol, want string) {
 		t.Helper()
+		shown := strings.ReplaceAll(symbol, "-", ".")
 		body := a.get(stockPath+symbol, &stockDTO{})
-		if exact := `{"symbol":"` + symbol + `","coverage":"` + want + `"}`; body != exact {
+		if exact := `{"symbol":"` + shown + `","coverage":"` + want + `"}`; body != exact {
 			t.Errorf("%s: %s, want %s", when, body, exact)
 		}
 		body = a.get(stockPath+symbol+"/holders", &holdersDTO{})
-		if exact := `{"symbol":"` + symbol + `","coverage":"` + want + `","holders":[]}`; body != exact {
+		if exact := `{"symbol":"` + shown + `","coverage":"` + want + `","holders":[]}`; body != exact {
 			t.Errorf("%s: %s, want %s", when, body, exact)
 		}
 	}
 	exec(t, a.Deps.DB, `INSERT INTO own_securities VALUES ('Z9SMALL00', 'FEW', 'Few Inc', 'common', 7, now()),
-		('Z9WARRANT', 'WARR', 'Warrant', 'other', 7, now())`)
+		('Z9WARRANT', 'WARR', 'Warrant', 'other', 7, now()), ('Z9PREF000', 'FEW.PL', 'Few Inc', 'common', 7, now())`)
 	check("empty tables", "BETA", "pending")
 	check("empty tables", "FEW", "pending")
 	check("empty tables", "MC.PA", "region_not_covered")
+	check("empty tables", "BTC-USD", "pending")
+	check("empty tables", "BAC-PL", "pending")
 
 	seedImport(t, a.Deps.DB, []string{q2, q3}, beta())
 	check("4 filers", "FEW", "too_few_filers")
 	check("a warrant", "WARR", "unknown_symbol")
-	check("nobody's", "ZZZZ", "unknown_symbol")
+	check("not in the filings we matched", "ZZZZ", "unknown_symbol")
 	check("Paris", "MC.PA", "region_not_covered")
-	check("a class nobody holds", "ZZZ.B", "unknown_symbol")
+	check("a class in Stockholm", "VOLV-B.ST", "region_not_covered")
+	check("a class", "ZZZ.B", "unknown_symbol")
+	// Only a dot names an exchange.
+	check("a crypto pair", "BTC-USD", "unknown_symbol")
+	check("a preferred share", "BAC-PL", "unknown_symbol")
+	check("a preferred share with 4 filers", "FEW-PL", "too_few_filers")
 	if n := a.yahoo.count(); n != 0 {
 		t.Errorf("asked Yahoo %d times", n)
 	}
@@ -384,8 +404,10 @@ func TestPercentRules(t *testing.T) {
 	if c := a.stock("GOOG").Company; c == nil || !slices.Equal(c.Symbols, []string{"GOOG", "GOOGL"}) {
 		t.Errorf("Alphabet: %+v", c)
 	}
-	if c := a.stock("TSM").Company; c != nil {
-		t.Errorf("the company of an ADR: %+v", c)
+	for _, s := range []string{"TSM", "BRK.B", "NOCOUNT"} {
+		if c := a.stock(s).Company; c != nil {
+			t.Errorf("the company of %s: %+v", s, c)
+		}
 	}
 	// 150 of 1,000: this class only, not both.
 	var h holdersDTO
@@ -408,7 +430,11 @@ func TestNumbersJSONCannotHold(t *testing.T) {
 	if a.get(stockPath+"BETA/holders", &h); len(h.Holders) != 1 || h.Holders[0].BookPercent != nil {
 		t.Errorf("%+v", h)
 	}
-	a.get(overviewPath, &overviewDTO{})
+	// Postgres sorts NaN above every number, so it is a rise and a fall.
+	var over overviewDTO
+	if body := a.get(overviewPath, &over); len(over.Added) != 0 || len(over.Reduced) != 0 {
+		t.Errorf("rankings: %s", body)
+	}
 }
 
 func TestPercentHasNoMinusZero(t *testing.T) {
@@ -471,8 +497,9 @@ func TestOverviewYours(t *testing.T) {
 	other := a.CreateUser("other@example.com")
 	a.hold(a.user, "stock", "beta", "BETA", "BRK-B", " MC.PA ")
 	a.hold(a.user, "etf", "SPY")
-	a.watch(a.user, "active", "BETA", "BRK/B", "ZZZZ", "FEW", "^GSPC")
-	a.watch(a.user, "exited", "AAPL")
+	a.watch(a.user, "active", "BETA", "BRK/B", "ZZZZ", "FEW", "^GSPC", "AAPL", "BTC-USD", "SAP-DE")
+	a.watch(a.user, "active", "SAP.DE")
+	a.watch(a.user, "exited", "SOLD")
 	a.watch(a.user, "archived", "TSLA")
 	a.hold(other, "stock", "NVDA")
 	a.watch(other, "active", "MSFT")
@@ -480,7 +507,7 @@ func TestOverviewYours(t *testing.T) {
 
 	var got overviewDTO
 	body := a.get(overviewPath, &got)
-	want := "AAPL pending, BETA pending, BRK.B pending, FEW pending, MC.PA region_not_covered, ZZZZ pending"
+	want := "AAPL pending, BETA pending, BRK.B pending, BTC.USD pending, FEW pending, MC.PA region_not_covered, SAP.DE region_not_covered, ZZZZ pending"
 	if got.Status != "pending" || linesOf(got.Yours) != want || strings.Contains(body, "meta") ||
 		!strings.Contains(body, `"added":[],"reduced":[]`) {
 		t.Errorf("pending: %s", body)
@@ -489,12 +516,28 @@ func TestOverviewYours(t *testing.T) {
 	seedImport(t, a.Deps.DB, []string{q2, q3}, beta(), two("BRK.B", 1067983, 1000, 200, 100))
 	got = overviewDTO{}
 	body = a.get(overviewPath, &got)
-	want = "AAPL unknown_symbol, BETA covered 25.6, BRK.B covered -50, FEW too_few_filers, MC.PA region_not_covered, ZZZZ unknown_symbol"
+	want = "AAPL unknown_symbol, BETA covered 25.6, BRK.B covered -50, BTC.USD unknown_symbol, FEW too_few_filers, " +
+		"MC.PA region_not_covered, SAP.DE region_not_covered, ZZZZ unknown_symbol"
 	if got.Status != "ready" || linesOf(got.Yours) != want || got.Meta == nil || got.Meta.AsOf != q3 {
 		t.Fatalf("ready: %s", body)
 	}
 	if b := got.Yours[1]; b.Name == nil || *b.Name != "BETA Inc" || show(b.Added) != "3" || show(b.Reduced) != "2" {
 		t.Errorf("BETA: %+v", b)
+	}
+}
+
+// Only open positions in active, actual portfolios.
+func TestOverviewYoursHasRealHoldingsOnly(t *testing.T) {
+	a := newAPI(t)
+	a.hold(a.user, "stock", "REAL", "ARCHIVED", "WHATIF", "EMPTY")
+	portfolio := `UPDATE portfolio_lists SET %s WHERE id = (SELECT portfolio_list_id FROM stocks WHERE symbol = $1)`
+	exec(t, a.Deps.DB, fmt.Sprintf(portfolio, "archived_at = now()"), "ARCHIVED")
+	exec(t, a.Deps.DB, fmt.Sprintf(portfolio, "mode = 'what_if'"), "WHATIF")
+	exec(t, a.Deps.DB, `UPDATE stocks SET shares = 0 WHERE symbol = 'EMPTY'`)
+	var got overviewDTO
+	a.get(overviewPath, &got)
+	if s := linesOf(got.Yours); s != "REAL pending" {
+		t.Errorf("yours = %s", s)
 	}
 }
 

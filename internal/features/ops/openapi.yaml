@@ -16985,9 +16985,11 @@ components:
       type: string
       description: >-
         `covered`: there are numbers. `pending`: nothing is imported yet.
-        `region_not_covered`: listed outside the US. `too_few_filers`: fewer
-        than 5 managers report it. `unknown_symbol`: no manager reports such a
-        stock. Clients must accept values they do not know.
+        `region_not_covered`: written with an exchange outside the US, such as
+        `MC.PA`. `too_few_filers`: a stock we know, but fewer than 5 managers
+        report it. `unknown_symbol`: we have no numbers for this symbol; it may
+        not exist, or too few managers reported it. It does not mean that nobody
+        holds it. Clients must accept values they do not know.
     OwnershipOverview:
       type: object
       properties:
@@ -17000,10 +17002,11 @@ components:
         yours:
           type: array
           description: >-
-            The stocks you hold and those on your watchlists that are not
-            archived, each once, sorted by symbol, 200 at most. A token needs
-            portfolio:read for the first and watchlist:read for the second;
-            without them they are left out. So are symbols no US stock can have.
+            The stocks you hold and watch, each once, sorted by symbol, 200 at
+            most. Left out are archived and what-if portfolios, positions with
+            no shares, archived and exited watchlist items, and symbols no US
+            stock can have. A token needs portfolio:read for what you hold and
+            watchlist:read for what you watch; without them they are left out.
           items:
             $ref: '#/components/schemas/OwnershipStockLine'
         added:
@@ -17116,7 +17119,7 @@ components:
           description: Managers that held it the quarter before and filed nothing this quarter. They did not necessarily sell.
         history:
           type: array
-          description: Up to 8 quarters, oldest first, in the newest quarter's share units. A quarter in which nobody reported the stock is left out.
+          description: Up to 8 quarters, oldest first, in the newest quarter's share units. A quarter without numbers is left out.
           items:
             type: object
             properties:
@@ -17126,7 +17129,7 @@ components:
       required: [shares, filers, history]
     OwnershipCompany:
       type: object
-      description: The company behind a common stock. Absent when its share count is unknown, and for ADRs and funds.
+      description: The company behind a common stock. Absent when its share count is unknown, when its share classes are not worth the same (`unequal_classes`), and for ADRs and funds.
       properties:
         sharesOutstanding:
           type: integer
@@ -17141,7 +17144,9 @@ components:
           description: The filing with the count.
         symbols:
           type: array
-          description: The company's stocks that are covered, whose shares are added up for `percentOfCompany`.
+          description: >-
+            The company's share classes that we cover. `percentOfCompany` adds
+            up the shares institutions hold in these.
           items: { type: string }
       required: [sharesOutstanding, symbols]
     PriceSincePeriod:
@@ -17211,8 +17216,10 @@ components:
           type: integer
           format: int64
           description: >-
-            Shares bought or sold since the quarter before. Absent when the
-            manager did not report one of the two quarters.
+            Shares bought or sold since the quarter before. 0 when the state is
+            `unchanged`, even when a split leaves a small difference in
+            `history`. Absent when the manager did not report one of the two
+            quarters.
         state:
           type: string
           description: >-

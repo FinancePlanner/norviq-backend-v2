@@ -8,7 +8,8 @@
 --
 -- An import rebuilds own_stocks, own_stock_quarters, own_holders and
 -- own_managers whole and records itself in own_imports, in one transaction.
--- Routes read only those five. The newest own_imports row describes them:
+-- Routes read those five, and own_securities only to tell a stock with too few
+-- filers from an unknown symbol. The newest own_imports row describes the five:
 -- periods lists the quarter ends, oldest first, and own_holders.shares has one
 -- element for each, in the newest period's share units: 0 when the manager
 -- reported but did not hold the stock, null when it did not report.

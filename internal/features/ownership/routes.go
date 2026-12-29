@@ -24,6 +24,10 @@ const (
 	maxYours  = 200
 	maxSymbol = 20
 
+	// The overview holds the user's own symbols, and clients cache by address.
+	cacheNever = "private, no-store"
+	cacheStock = "private, max-age=300"
+
 	// The lists of largest moves leave out small companies and stocks few
 	// managers hold, where one manager makes a large percentage.
 	movesListed     = 10
@@ -72,7 +76,7 @@ func (h *handlers) overview(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return answer(c, out)
+	return answer(c, cacheNever, out)
 }
 
 // GET /v1/ownership/stocks/:symbol
@@ -97,11 +101,11 @@ func (h *handlers) stock(c *echo.Context) error {
 	if in != nil && out.Institutions != nil {
 		meta := in.meta(h.now())
 		out.Meta = &meta
-		if out.Price = h.prices.since(ctx, symbol, in.newest()); out.Price != nil {
+		if out.Price = h.prices.since(ctx, symbol.symbol, in.newest()); out.Price != nil {
 			out.Insight = insightOf(out.Institutions.ChangePercent, &out.Price.ChangePercent)
 		}
 	}
-	return answer(c, out)
+	return answer(c, cacheStock, out)
 }
 
 // GET /v1/ownership/stocks/:symbol/holders
@@ -126,11 +130,11 @@ func (h *handlers) holders(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return answer(c, out)
+	return answer(c, cacheStock, out)
 }
 
-func answer(c *echo.Context, v any) error {
-	c.Response().Header().Set("Cache-Control", "private, max-age=300")
+func answer(c *echo.Context, cacheControl string, v any) error {
+	c.Response().Header().Set("Cache-Control", cacheControl)
 	return httpx.OK(c, v)
 }
 
@@ -174,40 +178,58 @@ func (f filings) meta(now time.Time) datameta.Meta {
 	}
 }
 
-// pathSymbol is the symbol in the path, in the stored spelling.
-func pathSymbol(c *echo.Context) (string, error) {
+// asked is a symbol a caller or a user's list named.
+type asked struct {
+	symbol string // the way it is stored
+	abroad bool   // it was written with an exchange
+}
+
+func pathSymbol(c *echo.Context) (asked, error) {
 	raw := c.Param("symbol")
 	if v, err := url.PathUnescape(raw); err == nil {
 		raw = v
 	}
 	symbol, ok := usableSymbol(raw)
 	if !ok {
-		return "", httpx.BadRequest("Invalid symbol.")
+		return asked{}, httpx.BadRequest("Invalid symbol.")
 	}
 	return symbol, nil
 }
 
-// usableSymbol writes a symbol the way it is stored. ok is false when it
-// cannot be one.
-func usableSymbol(raw string) (symbol string, ok bool) {
-	symbol = symbolOf(strings.TrimSpace(raw))
+// usableSymbol reads a symbol. ok is false when it cannot be one.
+func usableSymbol(raw string) (a asked, ok bool) {
+	symbol := symbolOf(strings.TrimSpace(raw))
 	odd := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' }
-	return symbol, symbol != "" && len(symbol) <= maxSymbol && !strings.ContainsFunc(symbol, odd)
+	return asked{symbol, listedAbroad(raw)}, symbol != "" && len(symbol) <= maxSymbol && !strings.ContainsFunc(symbol, odd)
 }
 
-// listedAbroad reports whether a symbol names an exchange: every suffix does,
-// but for the share classes A and B.
-func listedAbroad(symbol string) bool {
-	base, suffix, _ := strings.Cut(symbol, ".")
-	return base != "" && suffix != "" && suffix != "A" && suffix != "B"
+// listedAbroad reports whether a symbol, as it was written, names an exchange:
+// every suffix after a dot does, but for the share classes A and B. BTC-USD and
+// BAC-PL do not.
+func listedAbroad(raw string) bool {
+	raw = strings.ToUpper(strings.TrimSpace(raw))
+	dot := strings.LastIndexByte(raw, '.')
+	if dot <= 0 {
+		return false
+	}
+	suffix := raw[dot+1:]
+	return suffix != "" && suffix != "A" && suffix != "B"
+}
+
+func namesOf(symbols []asked) []string {
+	out := make([]string, len(symbols))
+	for i, s := range symbols {
+		out[i] = s.symbol
+	}
+	return out
 }
 
 // lookUp finds the covered stocks among symbols, and says of each symbol
 // whether it is covered or why not.
-func lookUp(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *filings) (map[string]ownershipdb.OwnStock, map[string]string, error) {
+func lookUp(ctx context.Context, q *ownershipdb.Queries, symbols []asked, in *filings) (map[string]ownershipdb.OwnStock, map[string]string, error) {
 	covered, coverage := map[string]ownershipdb.OwnStock{}, map[string]string{}
 	if in != nil {
-		rows, err := q.Stocks(ctx, symbols)
+		rows, err := q.Stocks(ctx, namesOf(symbols))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -218,14 +240,14 @@ func lookUp(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *f
 	var missing []string
 	for _, s := range symbols {
 		switch {
-		case coverage[s] != "":
-		case listedAbroad(s):
-			coverage[s] = coverageRegionNotCovered
+		case coverage[s.symbol] != "":
+		case s.abroad:
+			coverage[s.symbol] = coverageRegionNotCovered
 		case in == nil:
-			coverage[s] = coveragePending
+			coverage[s.symbol] = coveragePending
 		default:
-			coverage[s] = coverageUnknownSymbol
-			missing = append(missing, s)
+			coverage[s.symbol] = coverageUnknownSymbol
+			missing = append(missing, s.symbol)
 		}
 	}
 	if len(missing) == 0 {
@@ -241,9 +263,10 @@ func lookUp(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *f
 	return covered, coverage, nil
 }
 
-// symbolsOf lists what a user holds and watches, each symbol once, in order.
+// symbolsOf lists what a user holds and watches, each symbol once, in order. One
+// written both with an exchange and without counts as with.
 // Symbols that no US stock can have, such as those of indexes, are left out.
-func symbolsOf(ctx context.Context, q *ownershipdb.Queries, user uuid.UUID, held, watched bool) ([]string, error) {
+func symbolsOf(ctx context.Context, q *ownershipdb.Queries, user uuid.UUID, held, watched bool) ([]asked, error) {
 	var raw []string
 	for _, source := range []struct {
 		allowed bool
@@ -258,25 +281,33 @@ func symbolsOf(ctx context.Context, q *ownershipdb.Queries, user uuid.UUID, held
 		}
 		raw = append(raw, symbols...)
 	}
-	out := make([]string, 0, len(raw))
+	out := make([]asked, 0, len(raw))
 	for _, r := range raw {
-		if symbol, ok := usableSymbol(r); ok {
-			out = append(out, symbol)
+		if a, ok := usableSymbol(r); ok {
+			out = append(out, a)
 		}
 	}
-	slices.Sort(out)
-	out = slices.Compact(out)
+	slices.SortFunc(out, func(a, b asked) int {
+		if c := strings.Compare(a.symbol, b.symbol); c != 0 || a.abroad == b.abroad {
+			return c
+		}
+		if a.abroad {
+			return -1
+		}
+		return 1
+	})
+	out = slices.CompactFunc(out, func(a, b asked) bool { return a.symbol == b.symbol })
 	return out[:min(len(out), maxYours)], nil
 }
 
-func yours(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *filings) ([]stockLine, error) {
+func yours(ctx context.Context, q *ownershipdb.Queries, symbols []asked, in *filings) ([]stockLine, error) {
 	covered, coverage, err := lookUp(ctx, q, symbols, in)
 	if err != nil {
 		return nil, err
 	}
 	changes := map[string]ownershipdb.ChangesInRow{}
 	if len(covered) > 0 && in != nil {
-		rows, err := q.ChangesIn(ctx, ownershipdb.ChangesInParams{Period: in.newest(), Symbols: symbols})
+		rows, err := q.ChangesIn(ctx, ownershipdb.ChangesInParams{Period: in.newest(), Symbols: namesOf(symbols)})
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +316,7 @@ func yours(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *fi
 		}
 	}
 	out := make([]stockLine, len(symbols))
-	for i, s := range symbols {
+	for i, s := range namesOf(symbols) {
 		change := changes[s]
 		out[i] = stockLine{
 			Symbol: s, Name: covered[s].Name, Coverage: coverage[s],

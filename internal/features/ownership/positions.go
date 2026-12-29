@@ -274,8 +274,9 @@ func (d *dataset) stocksOf(found map[string]Security) (stocks []stock, of []int3
 // It looks for an issuer whose filers went, between two periods, from a code
 // OpenFIGI does not know to the one new code of a common stock. A few may be
 // early or late. Any other code that could be the stock's old or new one blocks
-// the join: one that is unknown, or an old one with the stock's own symbol. A
-// code known as another stock, or as none, such as a warrant, does not.
+// the join: one that is unknown, or an old one with the stock's own symbol. An
+// old code known as another stock, or any code known as none, such as a warrant,
+// does not.
 func (d *dataset) joinRetired(found map[string]Security, of []int32) int {
 	const issuer = 6 // the first characters of a code name the issuer
 	byIssuer := map[string][]int{}

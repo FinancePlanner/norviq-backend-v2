@@ -43,10 +43,12 @@ const (
 	figiGap       = 2500 * time.Millisecond
 	figiKeyedJobs = 100
 	figiKeyedGap  = 300 * time.Millisecond
-	// Waits of 20 and 40 seconds outlast OpenFIGI's one minute window.
+	// The first wait, which doubles up to figiMaxWait. Six attempts wait ten
+	// minutes in all: far longer than OpenFIGI's one minute window, so that a
+	// network that is away for a while does not end the import either.
 	figiRetryWait = 20 * time.Second
 	figiMaxWait   = 5 * time.Minute
-	figiAttempts  = 3
+	figiAttempts  = 6
 	// A code OpenFIGI did not know may be listed later, and a known one may be
 	// renamed.
 	askUnknownAfter = 30 * 24 * time.Hour
@@ -306,7 +308,7 @@ func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, er
 		if err := wait(ctx, pause); err != nil {
 			return nil, err
 		}
-		backoff *= 2
+		backoff = min(backoff*2, figiMaxWait)
 	}
 }
 

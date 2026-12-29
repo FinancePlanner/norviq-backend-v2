@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"norviq-api/internal/platform/edgar"
@@ -29,12 +30,18 @@ type figiRequest struct {
 	jobs []figiJob
 }
 
+const (
+	noAnswer  = -1
+	cutAnswer = -2
+)
+
 // figiStub answers like OpenFIGI and like the SEC's ticker file.
 type figiStub struct {
 	mu       sync.Mutex
 	answers  map[string]string // code to answer element; unlisted codes are not found
 	requests []figiRequest
-	// status is the answer to the nth mapping request, from 1; nil or 0 is 200.
+	// status is the answer to the nth mapping request, from 1; nil or 0 is 200,
+	// noAnswer closes the connection and cutAnswer does so half way.
 	status  func(n int) int
 	tickers string
 	url     string
@@ -62,7 +69,16 @@ func newFigiStub(t *testing.T) *figiStub {
 		}
 		s.requests = append(s.requests, figiRequest{key: r.Header.Get("X-OPENFIGI-APIKEY"), jobs: jobs})
 		if s.status != nil {
-			if code := s.status(len(s.requests)); code != 0 {
+			switch code := s.status(len(s.requests)); code {
+			case 0:
+			case noAnswer:
+				panic(http.ErrAbortHandler)
+			case cutAnswer:
+				w.Header().Set("Content-Length", "1000")
+				_, _ = io.WriteString(w, "no: "+jobs[0].IDValue)
+				_ = http.NewResponseController(w).Flush()
+				panic(http.ErrAbortHandler)
+			default:
 				w.WriteHeader(code)
 				_, _ = io.WriteString(w, "no: "+jobs[0].IDValue)
 				return
@@ -79,6 +95,14 @@ func newFigiStub(t *testing.T) *figiStub {
 	t.Cleanup(srv.Close)
 	s.url, s.client = srv.URL, srv.Client()
 	return s
+}
+
+// answer forgets the requests so far and sets the answers from now on. A
+// handler may still be closing a cut connection, so it takes the lock.
+func (s *figiStub) answer(status func(n int) int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests, s.status = nil, status
 }
 
 func (s *figiStub) sent() []string {
@@ -354,8 +378,8 @@ func TestResolveBusy(t *testing.T) {
 	}
 	stub.requests, stub.status = nil, func(int) int { return http.StatusTooManyRequests }
 	_, _, err := sec.Resolve(context.Background(), []string{"000000002"})
-	if err == nil || len(stub.requests) != 3 {
-		t.Fatalf("err = %v after %d requests, want an error after 3", err, len(stub.requests))
+	if err == nil || len(stub.requests) != 6 {
+		t.Fatalf("err = %v after %d requests, want an error after 6", err, len(stub.requests))
 	}
 	for _, secret := range []string{figiKey, "000000002"} {
 		if strings.Contains(err.Error()+logged.String(), secret) {
@@ -394,43 +418,73 @@ func TestResolveKeepsStoredCIK(t *testing.T) {
 	}
 }
 
-type failingTransport struct {
-	next  http.RoundTripper
-	fails int
-}
-
-func (f *failingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if f.fails > 0 {
-		f.fails--
-		return nil, errors.New("connection reset")
-	}
-	return f.next.RoundTrip(r)
-}
-
 func TestResolveRetriesServerAndNetworkErrors(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newFigiStub(t)
-	stub.status = func(n int) int {
-		if n < 3 {
-			return http.StatusBadGateway
+	var logged bytes.Buffer
+	sec := stub.securities(db, SecuritiesSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	n := 0
+	for name, status := range map[string]int{
+		"502": http.StatusBadGateway, "no answer": noAnswer, "a cut answer": cutAnswer,
+	} {
+		n++
+		healed, never := codes(2 * n)[2*n-2], codes(2 * n)[2*n-1]
+		stub.answer(func(n int) int {
+			if n <= 5 {
+				return status
+			}
+			return 0
+		})
+		got, _, err := sec.Resolve(context.Background(), []string{healed})
+		if err != nil || len(got) != 1 || len(stub.sent()) != 6 {
+			t.Errorf("%s five times: %v, %v after %d requests", name, got, err, len(stub.sent()))
 		}
-		return 0
-	}
-	sec := stub.securities(db, SecuritiesSettings{})
-	if _, _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
-		t.Errorf("502 twice: %v after %d requests", err, len(stub.requests))
+
+		stub.answer(func(int) int { return status })
+		_, _, err = sec.Resolve(context.Background(), []string{never})
+		if err == nil || len(stub.sent()) != 6 {
+			t.Fatalf("%s for ever: %v after %d requests, want an error after 6", name, err, len(stub.sent()))
+		}
+		if strings.Contains(err.Error()+logged.String(), never) {
+			t.Errorf("%s: a security code is in the error or the log: %v", name, err)
+		}
 	}
 
-	stub.status = nil
-	transport := &failingTransport{next: stub.client.Transport, fails: 2}
-	sec.s.HTTP = &http.Client{Transport: transport}
-	if _, _, err := sec.Resolve(context.Background(), []string{"000000002"}); err != nil {
-		t.Errorf("two network errors: %v", err)
+	stub.answer(func(int) int { return http.StatusBadRequest })
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000009"}); err == nil || len(stub.sent()) != 1 {
+		t.Errorf("400: %v after %d requests, want an error after 1", err, len(stub.sent()))
 	}
-	transport.fails = 3
-	if _, _, err := sec.Resolve(context.Background(), []string{"000000003"}); err == nil || transport.fails != 0 {
-		t.Errorf("three network errors: %v, %d attempts left unused", err, transport.fails)
-	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The live waits, on a fake clock.
+func TestOpenFIGIWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var at []time.Duration
+		sec := NewSecurities(nil, SecuritiesSettings{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			at = append(at, time.Since(start))
+			return nil, errors.New("connection reset")
+		})}})
+		if _, err := sec.ask(t.Context(), []string{"000000001"}); err == nil {
+			t.Error("no error")
+		}
+		// 20, 40, 80 and 160 seconds, and then not 320 but the 5 minutes allowed.
+		want := []time.Duration{0, 20 * time.Second, 60 * time.Second, 140 * time.Second, 300 * time.Second, 600 * time.Second}
+		if !slices.Equal(at, want) {
+			t.Errorf("asked at %v, want %v", at, want)
+		}
+
+		at, start = nil, time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		if _, err := sec.ask(ctx, []string{"000000001"}); !errors.Is(err, context.DeadlineExceeded) || len(at) != 2 || time.Since(start) != 30*time.Second {
+			t.Errorf("canceled: %v after %d requests and %v", err, len(at), time.Since(start))
+		}
+	})
 }
 
 func TestResolveTickerFileFails(t *testing.T) {

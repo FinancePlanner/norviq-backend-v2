@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"norviq-api/internal/apijson"
 )
 
 func TestMetaJSON(t *testing.T) {
-	updated := time.Date(2026, 11, 16, 8, 30, 0, 0, time.UTC)
+	updated := apijson.NewTime(time.Date(2026, 11, 16, 8, 30, 0, 0, time.UTC))
+	// Same second, in another zone and with a fraction: the wire value is the same.
+	zoned := apijson.NewTime(time.Date(2026, 11, 16, 10, 30, 0, 123456789, time.FixedZone("UTC+2", 2*60*60)))
 	for name, tc := range map[string]struct {
 		meta Meta
 		want string
@@ -17,7 +21,7 @@ func TestMetaJSON(t *testing.T) {
 				Source:    "SEC Form 13F",
 				SourceURL: "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets",
 				AsOf:      "2026-09-30",
-				UpdatedAt: updated,
+				UpdatedAt: zoned,
 				Cadence:   Quarterly,
 				Stale:     true,
 				Notice:    "Filed up to 45 days after the quarter ends.",

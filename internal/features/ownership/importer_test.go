@@ -24,6 +24,7 @@ import (
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/testutil"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -39,7 +40,10 @@ const (
 	aaa    = "000000001"
 	aaaNew = "000000002" // AAA's code after a change
 	bbb    = "000000003"
-	zipDir = "/files/structureddata/data/form-13f-data-sets/"
+
+	oldCode = "57142B104" // of one issuer; OpenFIGI no longer knows it
+	newCode = "57142B203"
+	zipDir  = "/files/structureddata/data/form-13f-data-sets/"
 )
 
 // filed is one 13F filing. Its type is 13F-HR unless amendment is set.
@@ -371,6 +375,29 @@ func TestImportFailureKeepsOldNumbers(t *testing.T) {
 	}
 }
 
+func TestFailureAtTheLastStatementKeepsOldNumbers(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	w.publish(fileQ1, crowd(5, q1, own(aaa, 80)))
+	w.mustRun(ImportOptions{})
+	before := w.dump()
+	if _, err := w.db.Exec(t.Context(), `ALTER TABLE own_imports ADD CONSTRAINT refuse CHECK (newest_file <> '`+fileQ3+`')`); err != nil {
+		t.Fatal(err)
+	}
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	if _, err := w.run(ImportOptions{}); err == nil || !strings.Contains(err.Error(), "refuse") {
+		t.Fatalf("err = %v, want the refused import row", err)
+	}
+	after := w.dump()
+	for _, table := range []string{"own_securities", "own_companies"} { // not shown, and saved as they are read
+		delete(before, table)
+		delete(after, table)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("the rows changed:\n%v\n%v", before, after)
+	}
+}
+
 func TestLateFilingLandsInItsQuarter(t *testing.T) {
 	w := newWorld(t)
 	late := hr("900", q2, own(aaa, 1000))
@@ -396,6 +423,18 @@ func TestFilingInTwoFilesCountsOnce(t *testing.T) {
 	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)), []filed{twice})
 	w.mustRun(ImportOptions{})
 	w.wantHistory("900", "{1000,NULL}")
+}
+
+// An amendment in a file that is not read for its period must not replace the
+// original.
+func TestFilingInAnOlderFileIsIgnored(t *testing.T) {
+	w := newWorld(t)
+	stray := hr("101", q3, own(aaa, 7))
+	stray.amendment, stray.on = "RESTATEMENT", "2026-12-01"
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)), []filed{stray})
+	w.mustRun(ImportOptions{})
+	w.wantHistory("101", "{90,100}")
 }
 
 func TestUnfinishedQuarterIsHidden(t *testing.T) {
@@ -474,6 +513,83 @@ func TestCodeChangeWithAReverseSplit(t *testing.T) {
 	w.wantHistory("101", "{100,100}")
 }
 
+// at is a holding at a given price.
+func at(code string, price, shares int64) held {
+	return held{code: code, shares: shares, value: shares * price}
+}
+
+// After a reverse split OpenFIGI may not know the old code anymore. It is still
+// the same stock.
+func TestRetiredCodeJoinsItsStock(t *testing.T) {
+	w := newWorld(t)
+	w.figi.answers[newCode] = match("AAA", "Common Stock")
+	// A tenth of the filers are early or late with the code.
+	w.publish(fileQ3, crowd(20, q3, at(newCode, 40, 100)), []filed{hr("900", q3, at(newCode, 40, 150)), hr("901", q3, at(oldCode, 10, 400))})
+	w.publish(fileQ2, crowd(20, q2, at(oldCode, 10, 400)), []filed{hr("900", q2, at(newCode, 40, 100)), hr("901", q2, at(oldCode, 10, 400))})
+	w.publish(fileQ1, crowd(20, q1, at(oldCode, 10, 200)))
+	w.mustRun(ImportOptions{Quarters: 3})
+	w.want("change", `SELECT concat_ws(' ', period, split_factor, exited, opened, abs(change_percent) < 25)
+		FROM own_stock_quarters WHERE symbol = 'AAA' AND period > '2026-03-31' ORDER BY 1`,
+		"2026-06-30 1 0 0 f", "2026-09-30 0.25 0 0 t")
+	w.wantHistory("101", "{50,100,100}")
+	if got := w.logs.String(); strings.Contains(got, "57142B") || !strings.Contains(got, "joined_codes=1") {
+		t.Errorf("logs = %s", got)
+	}
+}
+
+func TestUnclearCodesJoinNothing(t *testing.T) {
+	const secondOld, secondNew = "57142B302", "57142B401"
+	still := []filed{hr("900", q3, at(oldCode, 10, 400)), hr("901", q3, at(oldCode, 10, 400))}
+	for name, c := range map[string]struct {
+		now, then []filed
+		other     string // the answer for the second code
+	}{
+		"two old codes":            {crowd(12, q3, at(newCode, 40, 100)), crowd(12, q2, at(oldCode, 10, 400), at(secondOld, 10, 400)), ""},
+		"two new codes":            {crowd(12, q3, at(newCode, 40, 100), at(secondNew, 40, 100)), crowd(12, q2, at(oldCode, 10, 400)), match("BBB", "Common Stock")},
+		"another issuer":           {crowd(12, q3, at(newCode, 40, 100)), crowd(12, q2, at("57142C104", 10, 400)), ""},
+		"four filers before":       {crowd(12, q3, at(newCode, 40, 100)), crowd(4, q2, at(oldCode, 10, 400)), ""},
+		"too many still on it":     {append(crowd(12, q3, at(newCode, 40, 100)), still...), crowd(12, q2, at(oldCode, 10, 400)), ""},
+		"the new one was there":    {crowd(12, q3, at(newCode, 40, 100)), crowd(12, q2, at(oldCode, 10, 400), at(newCode, 40, 1)), ""},
+		"the new one is no common": {crowd(12, q3, at(secondNew, 40, 100)), crowd(12, q2, at(oldCode, 10, 400)), match("BBB", "ADR")},
+	} {
+		w := newWorld(t)
+		w.figi.answers[newCode] = match("AAA", "Common Stock")
+		if c.other != "" {
+			w.figi.answers[secondNew] = c.other
+		}
+		w.publish(fileQ3, c.now)
+		w.publish(fileQ2, c.then)
+		w.mustRun(ImportOptions{})
+		if n := w.lines(`SELECT count(*)::text FROM own_stock_quarters WHERE split_factor <> 1`); n[0] != "0" {
+			t.Errorf("%s: joined", name)
+		}
+		if got := w.logs.String(); !strings.Contains(got, "joined_codes=0") {
+			t.Errorf("%s: logs = %s", name, got)
+		}
+	}
+}
+
+// A warrant goes and gets a new code together with its stock.
+func TestWarrantIsNotTheRetiredCode(t *testing.T) {
+	const warrant = "57142B112"
+	for name, c := range map[string]struct{ old, warrant, joined string }{
+		"a known warrant":               {"", match("AAAW", "Equity WRT"), "joined_codes=1"},
+		"the stock's old code is known": {match("AAA", "Common Stock"), "", "joined_codes=0"},
+	} {
+		w := newWorld(t)
+		w.figi.answers[newCode] = match("AAA", "Common Stock")
+		w.figi.answers[oldCode], w.figi.answers[warrant] = c.old, c.warrant
+		w.publish(fileQ3, crowd(12, q3, at(newCode, 40, 100)))
+		w.publish(fileQ2, crowd(12, q2, at(oldCode, 10, 400), at(warrant, 1, 5000)))
+		w.mustRun(ImportOptions{})
+		w.wantChange(q3, "0.00 0 0 0 0 0 0.25")
+		w.wantHistory("101", "{100,100}")
+		if got := w.logs.String(); !strings.Contains(got, c.joined) {
+			t.Errorf("%s: logs = %s", name, got)
+		}
+	}
+}
+
 func TestVanguardsMoveIsNotAnExit(t *testing.T) {
 	w := newWorld(t)
 	w.publish(fileQ2, crowd(5, q2, own(aaa, 100)), []filed{
@@ -494,13 +610,24 @@ func TestVanguardsMoveIsNotAnExit(t *testing.T) {
 	}
 }
 
+func TestJanusHendersonsMoveIsNotAnExit(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)), []filed{hr("1274173", q3, own(aaa, 1050))})
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 100)), []filed{hr("2146052", q2, own(aaa, 1000))})
+	w.publish(fileQ1, crowd(5, q1, own(aaa, 100)), []filed{hr("1274173", q1, own(aaa, 900))})
+	w.mustRun(ImportOptions{Quarters: 3})
+	w.wantChange(q3, "3.33 1 0 0 0 0 1")
+	w.wantChange(q2, "7.14 1 0 0 0 0 1")
+	w.wantHistory("janus-henderson", "{900,1000,1050}")
+	w.want("name", `SELECT name FROM own_managers WHERE id = 'janus-henderson'`, "Janus Henderson")
+}
+
 // 4:1 in the older quarter and 2:1 in the newest.
 func TestSplitPutsHistoryInNewUnits(t *testing.T) {
 	w := newWorld(t)
-	at := func(price, shares int64) held { return held{code: aaa, shares: shares, value: shares * price} }
-	w.publish(fileQ3, crowd(12, q3, at(5, 800)), []filed{hr("901", q3, at(5, 960))})
-	w.publish(fileQ2, crowd(12, q2, at(10, 400)), []filed{hr("900", q2, at(10, 8000)), hr("901", q2, at(10, 400))})
-	w.publish(fileQ1, crowd(12, q1, at(40, 100)), []filed{hr("900", q1, at(40, 2000)), hr("901", q1, at(40, 100))})
+	w.publish(fileQ3, crowd(12, q3, at(aaa, 5, 800)), []filed{hr("901", q3, at(aaa, 5, 960))})
+	w.publish(fileQ2, crowd(12, q2, at(aaa, 10, 400)), []filed{hr("900", q2, at(aaa, 10, 8000)), hr("901", q2, at(aaa, 10, 400))})
+	w.publish(fileQ1, crowd(12, q1, at(aaa, 40, 100)), []filed{hr("900", q1, at(aaa, 40, 2000)), hr("901", q1, at(aaa, 40, 100))})
 	w.mustRun(ImportOptions{Quarters: 3})
 	w.wantHistory("101", "{800,800,800}")
 	w.wantHistory("901", "{800,800,960}")
@@ -509,6 +636,24 @@ func TestSplitPutsHistoryInNewUnits(t *testing.T) {
 	w.wantChange(q3, "1.54 1 0 0 0 1 2")
 	w.want("as reported", `SELECT concat_ws(' ', shares, price) FROM own_stock_quarters ORDER BY period`,
 		"3300 40", "13200 10", "10560 5")
+}
+
+func TestSmallHoldingNeverBecomesZero(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(12, q3, at(aaa, 40, 100)))
+	w.publish(fileQ2, crowd(12, q2, at(aaa, 10, 400)), []filed{hr("900", q2, at(aaa, 10, 1))})
+	w.mustRun(ImportOptions{})
+	w.wantChange(q3, "0.00 0 0 0 0 1 0.25")
+	w.wantHistory("900", "{1,NULL}")
+}
+
+func TestPriceNeedsFiveFilers(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	w.publish(fileQ2, crowd(4, q2, own(aaa, 100)))
+	w.mustRun(ImportOptions{})
+	w.want("prices", `SELECT concat_ws(' ', period, filers, shares, coalesce(price::text, '-')) FROM own_stock_quarters ORDER BY 1`,
+		"2026-06-30 4 400 -", "2026-09-30 5 500 10")
 }
 
 func TestShareCountInTheNewestUnits(t *testing.T) {
@@ -633,6 +778,62 @@ func TestBrokenZipIsDownloadedAgain(t *testing.T) {
 	}
 }
 
+// A run with gaps is stored, and the next one fills them.
+func TestIncompleteImportIsRunAgain(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100), own(bbb, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90), own(bbb, 90)))
+	w.figi.answers[bbb] = `{"error":"refused"}`
+	const imports = `SELECT complete::text FROM own_imports ORDER BY id`
+	run := func(stocks int, gaps string, complete ...string) {
+		t.Helper()
+		w.logs.Reset()
+		if r := w.mustRun(ImportOptions{}); r.Skipped || r.Stocks != stocks {
+			t.Errorf("report = %+v, want %d stocks", r, stocks)
+		}
+		w.want("complete", imports, complete...)
+		if !strings.Contains(w.logs.String(), gaps) {
+			t.Errorf("no %q in the log: %s", gaps, w.logs)
+		}
+	}
+	run(1, "complete=false refused_codes=1 failed_companies=0", "false")
+
+	// Now the code is known, and its company's filings cannot be read.
+	w.figi.answers[bbb] = match("BBB", "Common Stock")
+	w.sec.files["/submissions/CIK0000000002.json"] = serverError
+	run(2, "complete=false refused_codes=0 failed_companies=1", "false", "false")
+
+	delete(w.sec.files, "/submissions/CIK0000000002.json") // 404: no count, and no failure
+	run(2, "complete=true refused_codes=0 failed_companies=0", "false", "false", "true")
+	if r := w.mustRun(ImportOptions{}); !r.Skipped {
+		t.Errorf("report = %+v, want skipped", r)
+	}
+}
+
+func TestZipThatFailsWhileReadIsDeleted(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	whole := w.sec.files[zipDir+fileQ3]
+	for _, table := range []string{"INFOTABLE.tsv", "COVERPAGE.tsv"} {
+		// The checksum in the zip's directory is 30 bytes before the name.
+		broken := []byte(whole)
+		broken[strings.LastIndex(whole, table)-30] ^= 0xff
+		w.sec.files[zipDir+fileQ3] = string(broken)
+		if _, err := w.run(ImportOptions{}); !errors.Is(err, zip.ErrChecksum) {
+			t.Errorf("%s: err = %v, want a checksum error", table, err)
+		}
+		if _, err := os.Stat(filepath.Join(w.dir, fileQ3)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the broken file is still there: %v", table, err)
+		}
+		if _, err := os.Stat(filepath.Join(w.dir, fileQ2)); err != nil {
+			t.Errorf("%s: the good file is gone: %v", table, err)
+		}
+	}
+	w.sec.files[zipDir+fileQ3] = whole
+	w.mustRun(ImportOptions{})
+}
+
 func TestImportRunsAlone(t *testing.T) {
 	w := newWorld(t)
 	var r Report
@@ -645,6 +846,26 @@ func TestImportRunsAlone(t *testing.T) {
 	}
 	if !strings.Contains(w.logs.String(), "another run") {
 		t.Errorf("logs = %s", w.logs)
+	}
+
+	// The pool works, and the lock's own connection finds no server.
+	cfg := w.db.Config()
+	host, port := cfg.ConnConfig.Host, cfg.ConnConfig.Port
+	cfg.ConnConfig.Host, cfg.ConnConfig.Port, cfg.ConnConfig.Fallbacks = "127.0.0.1", 1, nil
+	cfg.BeforeConnect = func(_ context.Context, c *pgx.ConnConfig) error {
+		c.Host, c.Port = host, port
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := NewImporter(pool, w.im.s).Run(t.Context(), ImportOptions{Quarters: 2, Dir: w.dir}); err == nil || r.Skipped {
+		t.Errorf("lock not checked: %+v, %v", r, err)
 	}
 
 	canceled, cancel := context.WithCancel(t.Context())
@@ -681,12 +902,12 @@ func TestChooseFiles(t *testing.T) {
 }
 
 func TestImportOptions(t *testing.T) {
-	for _, o := range []ImportOptions{{Quarters: 1, Dir: "x"}, {Quarters: 13, Dir: "x"}, {Quarters: 8}} {
+	for _, o := range []ImportOptions{{Quarters: 1, Dir: "x"}, {Quarters: 9, Dir: "x"}, {Quarters: 8}} {
 		if o.Validate() == nil {
 			t.Errorf("%+v accepted", o)
 		}
 	}
-	for _, quarters := range []int{2, 12} {
+	for _, quarters := range []int{2, 8} {
 		if err := (ImportOptions{Quarters: quarters, Dir: "x"}).Validate(); err != nil {
 			t.Error(err)
 		}

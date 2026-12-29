@@ -70,7 +70,7 @@ func run(args []string) error {
 	_ = fs.String("hostname", "0.0.0.0", "accepted for Vapor compatibility; always binds all interfaces")
 	fxFrom := fs.String("from", "", "fx-backfill: first day to load, YYYY-MM-DD")
 	fxTo := fs.String("to", "", "fx-backfill: last day to load, YYYY-MM-DD (default today, UTC)")
-	quarters := fs.Int("quarters", 8, "ownership-import: report periods to load, 2 to 12")
+	quarters := fs.Int("quarters", 8, "ownership-import: report periods to load, 2 to 8")
 	dir := fs.String("dir", "", "ownership-import: directory for the downloaded files (required)")
 	force := fs.Bool("force", false, "ownership-import: import even when nothing is new")
 	yes := fs.Bool("yes", false, "accepted for Vapor compatibility; migrations never prompt")

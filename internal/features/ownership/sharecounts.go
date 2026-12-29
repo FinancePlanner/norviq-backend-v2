@@ -186,11 +186,11 @@ func NewShareCounts(db *pgxpool.Pool, s ShareCountsSettings) *ShareCounts {
 // company had none. Each company is saved as it is read, and one read for this
 // period in the last week is left alone, so a stopped run continues where it
 // was. A company that fails is logged and skipped, but too many failed filings
-// are an error.
-func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) error {
+// are an error. failed is how many did; one without a report has not failed.
+func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) (failed int, err error) {
 	rows, err := s.q.Companies(ctx, ciks)
 	if err != nil {
-		return fmt.Errorf("read companies: %w", err)
+		return failed, fmt.Errorf("read companies: %w", err)
 	}
 	stored := make(map[int64]ownershipdb.OwnCompany, len(rows))
 	done := make(map[int64]bool, len(ciks))
@@ -206,7 +206,7 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 		}
 	}
 	if len(pending) == 0 {
-		return nil
+		return failed, nil
 	}
 
 	// The period's quarter first: it wins when both report the same day.
@@ -214,24 +214,24 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 	year, quarter := period.Year(), (int(period.Month())+2)/3
 	for range 2 {
 		if err := s.frame(ctx, year, quarter, bulk); err != nil {
-			return fmt.Errorf("SEC share counts for %dQ%d: %w", year, quarter, err)
+			return failed, fmt.Errorf("SEC share counts for %dQ%d: %w", year, quarter, err)
 		}
 		if quarter--; quarter == 0 {
 			year, quarter = year-1, 4
 		}
 	}
 
-	tried, failed := 0, 0
+	tried := 0
 	for _, cik := range pending {
 		if err := ctx.Err(); err != nil {
-			return err
+			return failed, err
 		}
 		facts, name := bulk[cik], ""
 		if len(facts) == 0 {
 			tried++
 			if facts, name, err = s.filing(ctx, cik); err != nil {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return failed, ctx.Err()
 				}
 				failed++
 				s.s.Log.WarnContext(ctx, "ownership: no share count", "cik", cik, "error", err)
@@ -247,13 +247,13 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 			s.s.Log.WarnContext(ctx, "ownership: share count on an unknown side of a split", "cik", cik)
 		}
 		if err := s.q.UpsertCompany(ctx, row); err != nil {
-			return fmt.Errorf("store company %d: %w", cik, err)
+			return failed, fmt.Errorf("store company %d: %w", cik, err)
 		}
 	}
 	if tried >= minFilingsToJudge && failed*2 > tried {
-		return fmt.Errorf("%d of %d filings could not be read", failed, tried)
+		return failed, fmt.Errorf("%d of %d filings could not be read", failed, tried)
 	}
-	return nil
+	return failed, nil
 }
 
 // row is what to store for a company, from the facts just read and the row

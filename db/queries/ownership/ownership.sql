@@ -31,12 +31,12 @@ ON CONFLICT (cik) DO UPDATE SET
     checked_at = EXCLUDED.checked_at;
 
 -- name: LastImport :one
-SELECT newest_file, periods, rule_version FROM own_imports
+SELECT newest_file, periods, rule_version, complete FROM own_imports
 ORDER BY id DESC LIMIT 1;
 
 -- name: AddImport :exec
-INSERT INTO own_imports (newest_file, periods, rule_version, finished_at)
-VALUES ($1, $2, $3, $4);
+INSERT INTO own_imports (newest_file, periods, rule_version, complete, finished_at)
+VALUES ($1, $2, $3, $4, $5);
 
 -- name: ClearStocks :exec
 DELETE FROM own_stocks;

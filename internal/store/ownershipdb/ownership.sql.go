@@ -11,14 +11,15 @@ import (
 )
 
 const addImport = `-- name: AddImport :exec
-INSERT INTO own_imports (newest_file, periods, rule_version, finished_at)
-VALUES ($1, $2, $3, $4)
+INSERT INTO own_imports (newest_file, periods, rule_version, complete, finished_at)
+VALUES ($1, $2, $3, $4, $5)
 `
 
 type AddImportParams struct {
 	NewestFile  string
 	Periods     []time.Time
 	RuleVersion int32
+	Complete    bool
 	FinishedAt  time.Time
 }
 
@@ -27,6 +28,7 @@ func (q *Queries) AddImport(ctx context.Context, arg AddImportParams) error {
 		arg.NewestFile,
 		arg.Periods,
 		arg.RuleVersion,
+		arg.Complete,
 		arg.FinishedAt,
 	)
 	return err
@@ -103,7 +105,7 @@ func (q *Queries) Companies(ctx context.Context, ciks []int64) ([]OwnCompany, er
 }
 
 const lastImport = `-- name: LastImport :one
-SELECT newest_file, periods, rule_version FROM own_imports
+SELECT newest_file, periods, rule_version, complete FROM own_imports
 ORDER BY id DESC LIMIT 1
 `
 
@@ -111,12 +113,18 @@ type LastImportRow struct {
 	NewestFile  string
 	Periods     []time.Time
 	RuleVersion int32
+	Complete    bool
 }
 
 func (q *Queries) LastImport(ctx context.Context) (LastImportRow, error) {
 	row := q.db.QueryRow(ctx, lastImport)
 	var i LastImportRow
-	err := row.Scan(&i.NewestFile, &i.Periods, &i.RuleVersion)
+	err := row.Scan(
+		&i.NewestFile,
+		&i.Periods,
+		&i.RuleVersion,
+		&i.Complete,
+	)
 	return i, err
 }
 

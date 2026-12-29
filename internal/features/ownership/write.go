@@ -16,7 +16,7 @@ import (
 // reader sees the old numbers or the new ones. Rows are deleted, not
 // truncated, so that nobody waits. periods are newest first.
 func (im *Importer) write(ctx context.Context, d *dataset, stocks []stock, h *history, counts map[int64]outstanding,
-	newestFile string, periods []time.Time,
+	newestFile string, periods []time.Time, complete bool,
 ) error {
 	oldestFirst := slices.Clone(periods)
 	slices.Reverse(oldestFirst)
@@ -94,7 +94,7 @@ func (im *Importer) write(ctx context.Context, d *dataset, stocks []stock, h *hi
 			}
 		}
 		return q.AddImport(ctx, ownershipdb.AddImportParams{
-			NewestFile: newestFile, Periods: oldestFirst, RuleVersion: ruleVersion, FinishedAt: im.s.Now(),
+			NewestFile: newestFile, Periods: oldestFirst, RuleVersion: ruleVersion, Complete: complete, FinishedAt: im.s.Now(),
 		})
 	})
 	if err != nil {

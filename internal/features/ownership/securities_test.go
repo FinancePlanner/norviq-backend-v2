@@ -155,11 +155,11 @@ func TestResolveKinds(t *testing.T) {
 		asked = append(asked, code)
 	}
 	sec := stub.securities(db, SecuritiesSettings{APIKey: figiKey})
-	got, err := sec.Resolve(context.Background(), asked)
+	got, _, err := sec.Resolve(context.Background(), asked)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := sec.Resolve(context.Background(), asked) // from the table
+	stored, _, err := sec.Resolve(context.Background(), asked) // from the table
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestResolveKinds(t *testing.T) {
 
 func TestResolveForeignCode(t *testing.T) {
 	stub := newFigiStub(t)
-	_, err := stub.securities(testutil.DB(t), SecuritiesSettings{}).
+	_, _, err := stub.securities(testutil.DB(t), SecuritiesSettings{}).
 		Resolve(context.Background(), []string{"G0084W101", "67066G104", "G0084W101"})
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestResolveBatchSize(t *testing.T) {
 			t.Errorf("key %q: gap = %v, want %v", key, got, want.gap)
 		}
 		stub := newFigiStub(t)
-		if _, err := stub.securities(testutil.DB(t), SecuritiesSettings{APIKey: key}).
+		if _, _, err := stub.securities(testutil.DB(t), SecuritiesSettings{APIKey: key}).
 			Resolve(context.Background(), codes(101)); err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +223,7 @@ func TestResolveRetriesMisses(t *testing.T) {
 		asked int
 	}{{0, 1}, {24 * time.Hour, 1}, {31 * 24 * time.Hour, 2}} {
 		now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).Add(step.after)
-		got, err := sec.Resolve(context.Background(), []string{"000000001"})
+		got, _, err := sec.Resolve(context.Background(), []string{"000000001"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +248,7 @@ func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
 	resolve := func(after time.Duration) map[string]Security {
 		t.Helper()
 		now = start.Add(after)
-		got, err := sec.Resolve(context.Background(), asked)
+		got, _, err := sec.Resolve(context.Background(), asked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -289,7 +289,7 @@ func TestResolveFillsMissingCIK(t *testing.T) {
 	stub.answers["000000001"] = match("NEW", "Common Stock")
 	sec := stub.securities(db, SecuritiesSettings{})
 	for _, want := range []int64{0, 77} {
-		got, err := sec.Resolve(context.Background(), []string{"000000001"})
+		got, _, err := sec.Resolve(context.Background(), []string{"000000001"})
 		if err != nil || got["000000001"].CIK != want {
 			t.Fatalf("CIK = %d, %v, want %d", got["000000001"].CIK, err, want)
 		}
@@ -315,7 +315,7 @@ func TestResolveResumes(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	sec := stub.securities(db, SecuritiesSettings{APIKey: "", Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	_, err := sec.Resolve(context.Background(), codes(25))
+	_, _, err := sec.Resolve(context.Background(), codes(25))
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -329,7 +329,7 @@ func TestResolveResumes(t *testing.T) {
 		t.Fatalf("stored = %d, %v, want 20", stored, err)
 	}
 	stub.requests, stub.status = nil, nil
-	got, err := sec.Resolve(context.Background(), codes(25))
+	got, _, err := sec.Resolve(context.Background(), codes(25))
 	if err != nil || len(got) != 25 {
 		t.Fatalf("second run: %d, %v", len(got), err)
 	}
@@ -349,11 +349,11 @@ func TestResolveBusy(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	sec := stub.securities(db, SecuritiesSettings{APIKey: figiKey, Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	if _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
 		t.Fatalf("third try: %v after %d requests", err, len(stub.requests))
 	}
 	stub.requests, stub.status = nil, func(int) int { return http.StatusTooManyRequests }
-	_, err := sec.Resolve(context.Background(), []string{"000000002"})
+	_, _, err := sec.Resolve(context.Background(), []string{"000000002"})
 	if err == nil || len(stub.requests) != 3 {
 		t.Fatalf("err = %v after %d requests, want an error after 3", err, len(stub.requests))
 	}
@@ -376,14 +376,14 @@ func TestResolveKeepsStoredCIK(t *testing.T) {
 	stub.answers["000000002"] = match("BRK/B", "Common Stock")
 	stub.answers["000000003"] = match("NVDA", "Common Stock") // no longer known
 	stub.answers["000000004"] = match("NVDA", "Common Stock") // renamed
-	if _, err := sec.Resolve(context.Background(), asked); err != nil {
+	if _, _, err := sec.Resolve(context.Background(), asked); err != nil {
 		t.Fatal(err)
 	}
 	delete(stub.answers, "000000003")
 	stub.answers["000000004"] = match("NEW", "Common Stock")
 	stub.tickers = `{"fields":["cik","ticker"],"data":[[99,"BRK-B"]]}`
 	now = now.Add(181 * 24 * time.Hour)
-	got, err := sec.Resolve(context.Background(), asked)
+	got, _, err := sec.Resolve(context.Background(), asked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,18 +417,18 @@ func TestResolveRetriesServerAndNetworkErrors(t *testing.T) {
 		return 0
 	}
 	sec := stub.securities(db, SecuritiesSettings{})
-	if _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
 		t.Errorf("502 twice: %v after %d requests", err, len(stub.requests))
 	}
 
 	stub.status = nil
 	transport := &failingTransport{next: stub.client.Transport, fails: 2}
 	sec.s.HTTP = &http.Client{Transport: transport}
-	if _, err := sec.Resolve(context.Background(), []string{"000000002"}); err != nil {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000002"}); err != nil {
 		t.Errorf("two network errors: %v", err)
 	}
 	transport.fails = 3
-	if _, err := sec.Resolve(context.Background(), []string{"000000003"}); err == nil || transport.fails != 0 {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000003"}); err == nil || transport.fails != 0 {
 		t.Errorf("three network errors: %v, %d attempts left unused", err, transport.fails)
 	}
 }
@@ -437,7 +437,7 @@ func TestResolveTickerFileFails(t *testing.T) {
 	stub := newFigiStub(t)
 	sec := stub.securities(testutil.DB(t), SecuritiesSettings{})
 	sec.s.TickersURL = stub.url + "/tickers-gone"
-	if _, err := sec.Resolve(context.Background(), []string{"000000001"}); err == nil {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000001"}); err == nil {
 		t.Error("no error")
 	}
 }
@@ -453,7 +453,7 @@ func TestResolveShortAnswer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	stub := &figiStub{url: srv.URL, client: srv.Client()}
-	if _, err := stub.securities(db, SecuritiesSettings{}).Resolve(context.Background(), []string{"000000001"}); err == nil {
+	if _, _, err := stub.securities(db, SecuritiesSettings{}).Resolve(context.Background(), []string{"000000001"}); err == nil {
 		t.Fatal("no error")
 	}
 	var stored int

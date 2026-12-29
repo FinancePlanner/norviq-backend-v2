@@ -31,7 +31,7 @@ const (
 	pageURL  = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"
 
 	minQuarters = 2
-	maxQuarters = 12
+	maxQuarters = 8
 )
 
 // ImportConfig is the environment of the ownership-import command.
@@ -42,7 +42,7 @@ type ImportConfig struct {
 
 // ImportOptions says what to import.
 type ImportOptions struct {
-	// Quarters is how many report periods to load, 2 to 12.
+	// Quarters is how many report periods to load, 2 to 8.
 	Quarters int
 	// Dir holds the downloaded files, about 110 MB for each quarter.
 	Dir string
@@ -63,10 +63,13 @@ func (o ImportOptions) Validate() error {
 
 // Report is what an import did.
 type Report struct {
-	Skipped bool        // nothing new, or another run is busy
-	Periods []time.Time // oldest first
-	Stocks  int
-	Holders int
+	Skipped bool // nothing new, or another run is busy
+	// Complete is false when some codes or companies could not be read. The next
+	// run then tries again.
+	Complete bool
+	Periods  []time.Time // oldest first
+	Stocks   int
+	Holders  int
 	// PeakBytes is the most memory the process took from the system.
 	PeakBytes uint64
 }
@@ -112,8 +115,9 @@ func NewImporter(db *pgxpool.Pool, s ImporterSettings) *Importer {
 }
 
 // Run rebuilds the summaries from the newest files, unless the last import
-// already did. Until its final transaction it changes nothing that is shown.
-// Only one run works at a time; another one is skipped.
+// already did in full. Until its final transaction it changes nothing that is shown.
+// Only one run works at a time; another one is skipped, but a lock that cannot
+// be checked is an error.
 func (im *Importer) Run(ctx context.Context, opts ImportOptions) (Report, error) {
 	if err := opts.Validate(); err != nil {
 		return Report{}, err
@@ -125,21 +129,21 @@ func (im *Importer) Run(ctx context.Context, opts ImportOptions) (Report, error)
 		session.Close(closing)
 	}()
 	var report Report
-	var err error
-	ran := joblock.RunAsLeaderWithSession(ctx, im.db, session, im.s.Log, lockName, func(ctx context.Context) {
-		report, err = im.run(ctx, opts)
+	var runErr error
+	ran, err := joblock.RunExclusive(ctx, session, im.s.Log, lockName, func(ctx context.Context) {
+		report, runErr = im.run(ctx, opts)
 	})
-	if ran {
-		return report, err
-	}
-	if err := ctx.Err(); err != nil {
+	if err != nil {
 		return Report{}, err
+	}
+	if ran {
+		return report, runErr
 	}
 	im.s.Log.InfoContext(ctx, "ownership: import skipped, another run holds the lock")
 	return Report{Skipped: true}, nil
 }
 
-func (im *Importer) run(ctx context.Context, opts ImportOptions) (Report, error) {
+func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report, err error) {
 	started, log := time.Now(), im.s.Log
 	page, err := im.s.SEC.Get(ctx, im.s.PageURL)
 	if err != nil {
@@ -173,6 +177,15 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (Report, error)
 	if err != nil {
 		return Report{}, err
 	}
+	// A file that opens and then cannot be read would fail every later run too.
+	defer func() {
+		var broken *readError
+		if errors.As(err, &broken) {
+			name := links[broken.file].Name
+			log.WarnContext(ctx, "ownership: a 13F file cannot be read, deleting it", "file", name)
+			err = errors.Join(fmt.Errorf("%s: %w", name, err), os.Remove(filepath.Join(opts.Dir, name)))
+		}
+	}()
 	log.InfoContext(ctx, "ownership: reading filings", "files", len(files))
 	d, err := readFilings(ctx, files, periods)
 	if err != nil {
@@ -183,12 +196,13 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (Report, error)
 	}
 	codes := d.widelyHeld()
 	log.InfoContext(ctx, "ownership: matching securities", "count", len(codes))
-	found, err := im.s.Securities.Resolve(ctx, codes)
+	found, refused, err := im.s.Securities.Resolve(ctx, codes)
 	if err != nil {
 		return Report{}, err
 	}
 	stocks, of := d.stocksOf(found)
-	log.InfoContext(ctx, "ownership: comparing quarters", "stocks", len(stocks))
+	joined := d.joinRetired(found, of)
+	log.InfoContext(ctx, "ownership: comparing quarters", "stocks", len(stocks), "joined_codes", joined)
 	h, err := d.history(ctx, stocks, of, log)
 	if err != nil {
 		return Report{}, err
@@ -196,18 +210,19 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (Report, error)
 
 	ciks, splits := companies(stocks, h)
 	log.InfoContext(ctx, "ownership: reading share counts", "companies", len(ciks))
-	if err := im.s.ShareCounts.Refresh(ctx, ciks, periods[0], splits); err != nil {
+	failed, err := im.s.ShareCounts.Refresh(ctx, ciks, periods[0], splits)
+	if err != nil {
 		return Report{}, err
 	}
 	counts, err := im.shareCounts(ctx, ciks, periods[0])
 	if err != nil {
 		return Report{}, err
 	}
-	if err := im.write(ctx, d, stocks, h, counts, links[0].Name, periods); err != nil {
+	if err := im.write(ctx, d, stocks, h, counts, links[0].Name, periods, refused+failed == 0); err != nil {
 		return Report{}, err
 	}
 
-	report := Report{Holders: len(h.holders), Periods: slices.Clone(periods)}
+	report = Report{Complete: refused+failed == 0, Holders: len(h.holders), Periods: slices.Clone(periods)}
 	slices.Reverse(report.Periods)
 	unlisted := 0 // common stocks without a company
 	for s, covered := range h.covered {
@@ -224,6 +239,7 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (Report, error)
 	log.InfoContext(ctx, "ownership: import finished",
 		"from", report.Periods[0].Format(time.DateOnly), "to", periods[0].Format(time.DateOnly), "periods", len(periods),
 		"stocks", report.Stocks, "holders", report.Holders,
+		"complete", report.Complete, "refused_codes", refused, "failed_companies", failed,
 		"companies_without_count", len(ciks)-len(counts), "stocks_without_company", unlisted,
 		"peak_mb", report.PeakBytes>>20, "took", time.Since(started).Round(time.Second))
 	return report, nil
@@ -252,8 +268,8 @@ func chooseFiles(links []thirteenf.Link, n int) (files []thirteenf.Link, periods
 	return nil, nil, fmt.Errorf("the SEC's page has 13F files for %d quarters, want %d", len(files), n)
 }
 
-// done reports whether the last import, whose rows are the ones stored, had the
-// same newest file, rules and number of periods.
+// done reports whether the last import, whose rows are the ones stored, was
+// complete and had the same newest file, rules and number of periods.
 func (im *Importer) done(ctx context.Context, links []thirteenf.Link) (bool, error) {
 	last, err := ownershipdb.New(im.db).LastImport(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -262,7 +278,7 @@ func (im *Importer) done(ctx context.Context, links []thirteenf.Link) (bool, err
 	if err != nil {
 		return false, fmt.Errorf("read the last import: %w", err)
 	}
-	return last.NewestFile == links[0].Name && last.RuleVersion == ruleVersion && len(last.Periods) == len(links), nil
+	return last.Complete && last.NewestFile == links[0].Name && last.RuleVersion == ruleVersion && len(last.Periods) == len(links), nil
 }
 
 // open opens the files, downloading those that are not in dir. One that does

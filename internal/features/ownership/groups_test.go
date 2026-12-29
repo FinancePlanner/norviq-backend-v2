@@ -18,3 +18,11 @@ func TestVanguardIsOneHolder(t *testing.T) {
 		t.Errorf("GroupOf(1730578) = %q, %q, want none", key, name)
 	}
 }
+
+func TestJanusHendersonIsOneHolder(t *testing.T) {
+	for _, cik := range []string{"1274173", "2146052"} {
+		if key, name := GroupOf(cik); key != "janus-henderson" || name != "Janus Henderson" {
+			t.Errorf("GroupOf(%s) = %q, %q", cik, key, name)
+		}
+	}
+}

@@ -34,7 +34,7 @@ type history struct {
 type stockQuarter struct {
 	stock, period int
 	shares        int64
-	price         float64
+	price         float64 // 0 when unknown
 	filers        int
 	change        *Change // nil for the oldest period
 	split         float64
@@ -84,6 +84,9 @@ func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, log *
 				row.split = SplitFactor(then, now, prev.price[s], cur.price[s])
 				change := Compare(then, now, d.hasFiled(p+1), d.hasFiled(p), row.split)
 				row.change = &change
+			}
+			if row.filers < minFilers {
+				row.price = 0 // not to be trusted
 			}
 			if row.filers > 0 {
 				h.quarters = append(h.quarters, row)
@@ -143,12 +146,14 @@ func largest(holdings map[string]int64) []string {
 	return slices.Clone(keys[:min(len(keys), topHolders)])
 }
 
-// sharesOf is what a key held in a period, in the newest units.
+// sharesOf is what a key held in a period, in the newest units. A holding never
+// becomes 0, which would say the key had none.
 func (d *dataset) sharesOf(period int, key uint32, holdings map[string]int64, units float64) int64 {
 	if !d.filed[period][key] {
 		return notReported
 	}
-	return int64(math.Round(float64(holdings[d.keys[key]]) * units))
+	shares := holdings[d.keys[key]]
+	return max(int64(math.Round(float64(shares)*units)), min(shares, 1))
 }
 
 // warnOfMoves logs what looks like a manager that changed its filing company,

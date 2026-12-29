@@ -113,11 +113,12 @@ func NewSecurities(db *pgxpool.Pool, s SecuritiesSettings) *Securities {
 // knows keeps what was stored. Every batch is saved as it arrives, so a stopped
 // run continues where it was. A code OpenFIGI answers with an error is asked
 // again next time, and left out if nothing was stored for it. A stored stock
-// without a company is looked up in the SEC's ticker file again.
-func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]Security, error) {
+// without a company is looked up in the SEC's ticker file again. refused is how
+// many codes were answered with an error.
+func (s *Securities) Resolve(ctx context.Context, cusips []string) (found map[string]Security, refused int, err error) {
 	rows, err := s.q.Securities(ctx, cusips)
 	if err != nil {
-		return nil, fmt.Errorf("read securities: %w", err)
+		return nil, 0, fmt.Errorf("read securities: %w", err)
 	}
 	out := make(map[string]Security, len(cusips))
 	// old holds the matches to ask about again, checked when they were.
@@ -149,12 +150,12 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 		seen[c] = true
 	}
 	if len(missing) == 0 && !unlisted {
-		return out, nil
+		return out, refused, nil
 	}
 
 	ciks, err := s.tickers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("SEC ticker file: %w", err)
+		return nil, 0, fmt.Errorf("SEC ticker file: %w", err)
 	}
 	for _, matches := range []map[string]Security{out, old} {
 		for code, sec := range matches {
@@ -163,21 +164,21 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 			}
 			sec.CIK = ciks[sec.Symbol]
 			if err := s.store(ctx, sec, checked[code]); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			matches[code] = sec
 		}
 	}
-	refused, n := 0, 0
+	n := 0
 	for batch := range slices.Chunk(missing, s.jobs) {
 		if n++; n > 1 {
 			if err := wait(ctx, s.s.Gap); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
 		answers, err := s.ask(ctx, batch)
 		if err != nil {
-			return nil, fmt.Errorf("OpenFIGI batch %d: %w", n, err)
+			return nil, 0, fmt.Errorf("OpenFIGI batch %d: %w", n, err)
 		}
 		for i, a := range answers {
 			before, stored := old[batch[i]]
@@ -199,7 +200,7 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 				sec.CIK = ciks[sec.Symbol]
 			}
 			if err := s.store(ctx, sec, s.s.Now()); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			out[sec.CUSIP] = sec
 		}
@@ -207,7 +208,7 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 	if refused > 0 {
 		s.s.Log.WarnContext(ctx, "ownership: OpenFIGI refused codes", "count", refused)
 	}
-	return out, nil
+	return out, refused, nil
 }
 
 func (s *Securities) store(ctx context.Context, sec Security, checkedAt time.Time) error {

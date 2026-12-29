@@ -117,7 +117,7 @@ func TestShareCountsSplitInQuarter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := sc.Refresh(context.Background(), []int64{7, 8}, day("2026-06-30"), map[int64]float64{7: 10, 8: 10}); err != nil {
+		if _, err := sc.Refresh(context.Background(), []int64{7, 8}, day("2026-06-30"), map[int64]float64{7: 10, 8: 10}); err != nil {
 			t.Fatal(err)
 		}
 		var after float64
@@ -249,7 +249,7 @@ func company(t *testing.T, db *pgxpool.Pool, cik int64) companyRow {
 func TestShareCountsAddClasses(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newSECStub(t, secFiles(t))
-	if err := stub.shareCounts(db, ShareCountsSettings{}).
+	if _, err := stub.shareCounts(db, ShareCountsSettings{}).
 		Refresh(context.Background(), []int64{1652044, 1784570}, day("2026-09-30"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestShareCountsUseBulkFirst(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newSECStub(t, secFiles(t))
 	sc := stub.shareCounts(db, ShareCountsSettings{})
-	if err := sc.Refresh(context.Background(), []int64{1045810, 1045810}, day("2026-09-30"), nil); err != nil {
+	if _, err := sc.Refresh(context.Background(), []int64{1045810, 1045810}, day("2026-09-30"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{framesQ3, framesQ2}; !slices.Equal(stub.asked, want) {
@@ -279,7 +279,7 @@ func TestShareCountsUseBulkFirst(t *testing.T) {
 		t.Errorf("NVDA = %+v, want %+v", got, want)
 	}
 	stub.asked = nil // under 7 days old: nothing to do
-	if err := sc.Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
+	if _, err := sc.Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
 		t.Errorf("second run: %v, asked %v", err, stub.asked)
 	}
 }
@@ -289,7 +289,7 @@ func TestShareCountsQuarterNotOutYet(t *testing.T) {
 	files := secFiles(t)
 	delete(files, framesQ3)
 	stub := newSECStub(t, files)
-	if err := stub.shareCounts(db, ShareCountsSettings{}).
+	if _, err := stub.shareCounts(db, ShareCountsSettings{}).
 		Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestShareCountsSkipOnlySamePeriod(t *testing.T) {
 	sc := stub.shareCounts(db, ShareCountsSettings{})
 	for _, period := range []string{"2026-09-30", "2026-12-31"} {
 		stub.asked = nil
-		if err := sc.Refresh(context.Background(), []int64{1784570}, day(period), nil); err != nil {
+		if _, err := sc.Refresh(context.Background(), []int64{1784570}, day(period), nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(stub.asked) == 0 {
@@ -348,7 +348,7 @@ func TestShareCountsTooManyFailures(t *testing.T) {
 		}
 		stub := newSECStub(t, files)
 		sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.DiscardHandler)})
-		err := sc.Refresh(context.Background(), ciks, day("2026-09-30"), nil)
+		_, err := sc.Refresh(context.Background(), ciks, day("2026-09-30"), nil)
 		if (err != nil) != c.wantError {
 			t.Errorf("%s: err = %v, want error %v", name, err, c.wantError)
 		}
@@ -373,7 +373,7 @@ func TestShareCountsNotFoundIsNoCount(t *testing.T) {
 	for i := range 20 {
 		ciks = append(ciks, int64(100+i))
 	}
-	if err := stub.shareCounts(db, ShareCountsSettings{}).
+	if _, err := stub.shareCounts(db, ShareCountsSettings{}).
 		Refresh(context.Background(), ciks, day("2026-09-30"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestShareCountsNotFoundIsNoCount(t *testing.T) {
 func TestShareCountsBulkFails(t *testing.T) {
 	files := secFiles(t)
 	files[framesQ3] = serverError
-	err := newSECStub(t, files).shareCounts(testutil.DB(t), ShareCountsSettings{}).
+	_, err := newSECStub(t, files).shareCounts(testutil.DB(t), ShareCountsSettings{}).
 		Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil)
 	var status *edgar.StatusError
 	if !errors.As(err, &status) || status.Code != http.StatusInternalServerError {
@@ -406,7 +406,7 @@ func TestShareCountsOddBulkRows(t *testing.T) {
 		`{"cik":8,"entityName":"Typo Inc","end":"2026-09-30","val":1e30},` +
 		`{"cik":1045810,"entityName":"NVIDIA CORP","end":"2026-08-21","val":24100000000}]}`
 	stub := newSECStub(t, files)
-	if err := stub.shareCounts(db, ShareCountsSettings{}).
+	if _, err := stub.shareCounts(db, ShareCountsSettings{}).
 		Refresh(context.Background(), []int64{7, 8, 1045810}, day("2026-09-30"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +439,7 @@ func TestShareCountsSplitAfterPeriod(t *testing.T) {
 	}
 	run := func(period string, shares int64, asOf string, splitAfter float64) {
 		t.Helper()
-		if err := sc.Refresh(context.Background(), []int64{1784570}, day(period), nil); err != nil {
+		if _, err := sc.Refresh(context.Background(), []int64{1784570}, day(period), nil); err != nil {
 			t.Fatal(err)
 		}
 		var gotShares int64
@@ -471,7 +471,7 @@ func TestShareCountsSkipFailingCompany(t *testing.T) {
 	stub := newSECStub(t, files)
 	var logged bytes.Buffer
 	sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	if err := sc.Refresh(context.Background(), []int64{4, 5, 1784570}, day("2026-09-30"), nil); err != nil {
+	if _, err := sc.Refresh(context.Background(), []int64{4, 5, 1784570}, day("2026-09-30"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logged.String(), "cik=4") {
@@ -484,7 +484,7 @@ func TestShareCountsSkipFailingCompany(t *testing.T) {
 		t.Errorf("company without reports = %d", got)
 	}
 	stub.asked = nil // a company without a count is left alone too
-	if err := sc.Refresh(context.Background(), []int64{5}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
+	if _, err := sc.Refresh(context.Background(), []int64{5}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
 		t.Errorf("second run: %v, asked %v", err, stub.asked)
 	}
 }
@@ -502,7 +502,7 @@ func TestShareCountsStop(t *testing.T) {
 		}
 	}
 	sc := stub.shareCounts(db, ShareCountsSettings{})
-	if err := sc.Refresh(ctx, []int64{1784570, 1652044}, day("2026-09-30"), nil); !errors.Is(err, context.Canceled) {
+	if _, err := sc.Refresh(ctx, []int64{1784570, 1652044}, day("2026-09-30"), nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want canceled", err)
 	}
 
@@ -517,7 +517,7 @@ func TestShareCountsStop(t *testing.T) {
 	delete(files, framesQ3)
 	files[framesQ2] = "not json"
 	stub.mu.Unlock()
-	if err := stub.shareCounts(db, ShareCountsSettings{}).
+	if _, err := stub.shareCounts(db, ShareCountsSettings{}).
 		Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err == nil {
 		t.Error("a broken bulk answer gave no error")
 	}

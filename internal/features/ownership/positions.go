@@ -46,17 +46,27 @@ type codeCount struct {
 	last         uint32 // the manager counted last, plus one
 }
 
+// readError says which file could not be read.
+type readError struct {
+	file int
+	err  error
+}
+
+func (e *readError) Error() string { return e.err.Error() }
+func (e *readError) Unwrap() error { return e.err }
+
 // readFilings picks the filings that count for each period.
 func readFilings(ctx context.Context, files []*thirteenf.File, periods []time.Time) (*dataset, error) {
 	var all []thirteenf.Filing
 	fileOf := map[string]int{}
+	upTo := make([]int, len(files)) // all[:upTo[i]] is from file i and newer ones
 	for i, f := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		filings, err := f.Filings()
 		if err != nil {
-			return nil, err
+			return nil, &readError{file: i, err: err}
 		}
 		for j := range filings {
 			if _, seen := fileOf[filings[j].Accession]; !seen {
@@ -64,6 +74,7 @@ func readFilings(ctx context.Context, files []*thirteenf.File, periods []time.Ti
 				all = append(all, filings[j])
 			}
 		}
+		upTo[i] = len(all)
 	}
 
 	d := &dataset{
@@ -72,11 +83,14 @@ func readFilings(ctx context.Context, files []*thirteenf.File, periods []time.Ti
 	}
 	named := []*thirteenf.Filing{} // the filing each key's name is from
 	for p, period := range periods {
-		effective := thirteenf.Effective(all, period)
+		// Only the files read for this period: a stray filing in an older one must
+		// not replace the holdings that are read.
+		own := all[:upTo[p]]
+		effective := thirteenf.Effective(own, period)
 		filed := make([]bool, len(d.keys), len(d.keys)+len(effective))
 		// In file order, not the map's, so that every run numbers them the same.
-		for i := range all {
-			f := &all[i]
+		for i := range own {
+			f := &own[i]
 			if _, ok := effective[f.Accession]; !ok {
 				continue
 			}
@@ -166,7 +180,7 @@ func (d *dataset) rows(ctx context.Context, file int, keep func(filing) bool, fn
 		return err
 	}
 	var current filing
-	return d.files[file].Rows(func(accession string) bool {
+	err := d.files[file].Rows(func(accession string) bool {
 		f, ok := d.filings[accession]
 		current = f
 		return ok && f.file == file && keep(f)
@@ -176,6 +190,10 @@ func (d *dataset) rows(ctx context.Context, file int, keep func(filing) bool, fn
 		}
 		return nil
 	})
+	if err != nil {
+		return &readError{file: file, err: err}
+	}
+	return nil
 }
 
 // widelyHeld lists the codes with at least minFilers filers in some period,
@@ -212,8 +230,9 @@ type stock struct {
 }
 
 // stocksOf groups the codes by symbol, in symbol order. of gives each code's
-// stock, or -1. Name and company come from the code held most now among those of
-// the stock's kind.
+// stock, or -1. The name is that of the code held most now among those of the
+// stock's kind. The company is that code's too, or else the first one found
+// among the others, those of the stock's kind before the rest.
 func (d *dataset) stocksOf(found map[string]Security) (stocks []stock, of []int32) {
 	kinds := []string{KindCommon, KindADR, KindETF} // a symbol under several is the first
 	type match struct {
@@ -247,6 +266,52 @@ func (d *dataset) stocksOf(found map[string]Security) (stocks []stock, of []int3
 		of[matches[i].code] = int32(len(stocks) - 1) //nolint:gosec // G115: see number
 	}
 	return stocks, of
+}
+
+// joinRetired gives a stock back the code it had before a change that OpenFIGI
+// no longer knows, as after a reverse split, and counts the codes joined. It
+// looks for an issuer of which, between two periods, one code's filers left and
+// one common stock's code got its own. Any doubt joins nothing: a second code
+// that left or came, unless it is known to be no stock, such as a warrant.
+func (d *dataset) joinRetired(found map[string]Security, of []int32) int {
+	const issuer = 6 // the first characters of a code name the issuer
+	moved := func(from, to codeCount) bool { return from.filers >= minFilers && to.filers*10 <= from.filers }
+	type candidates struct{ old, new []int }
+	joined := map[int]int32{}
+	for p := range len(d.counts) - 1 {
+		now, then := d.counts[p], d.counts[p+1]
+		byIssuer := map[string]*candidates{}
+		for i, code := range d.codes {
+			left, came := moved(then[i], now[i]), moved(now[i], then[i])
+			sec := found[code]
+			if !left && !came || len(code) < issuer || sec.Kind == KindOther {
+				continue
+			}
+			c := byIssuer[code[:issuer]]
+			if c == nil {
+				c = &candidates{}
+				byIssuer[code[:issuer]] = c
+			}
+			switch {
+			case left:
+				c.old = append(c.old, i)
+			case of[i] >= 0 && sec.Kind == KindCommon:
+				c.new = append(c.new, i)
+			}
+		}
+		for _, c := range byIssuer {
+			if len(c.old) != 1 || len(c.new) != 1 || of[c.old[0]] >= 0 {
+				continue
+			}
+			if _, done := joined[c.old[0]]; !done { // the newest change counts
+				joined[c.old[0]] = of[c.new[0]]
+			}
+		}
+	}
+	for code, stock := range joined {
+		of[code] = stock
+	}
+	return len(joined)
 }
 
 // position is what one manager holds of one unit: a stock, or a code that is

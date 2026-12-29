@@ -14,7 +14,9 @@
 -- reported but did not hold the stock, null when it did not report.
 -- own_stocks.shares_outstanding is in those units too. own_stock_quarters is
 -- as reported at the time; split_factor is the split inside that quarter, and
--- the change columns are null for the oldest period.
+-- the change columns are null for the oldest period, and price is null under 5
+-- filers. own_imports.complete is false when some codes or companies could not
+-- be read, and the next run then tries again.
 --
 -- Goose-only (no Fluent counterpart). New tables only, so no lock on live ones.
 
@@ -86,6 +88,7 @@ CREATE TABLE IF NOT EXISTS public.own_imports (
     newest_file  text NOT NULL,
     periods      date[] NOT NULL,
     rule_version integer NOT NULL,
+    complete     boolean NOT NULL,
     finished_at  timestamptz NOT NULL
 );
 

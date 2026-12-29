@@ -11,6 +11,10 @@ func GroupOf(cik string) (key, name string) {
 	case "102909",
 		"2100119", "2100121", "933478", "1811242", "1680208", "1550100", "947529", "1767306":
 		return "vanguard", "Vanguard"
+	// For Q2 2026 the firm filed through the second, then named Jupiter Topco
+	// LLC and now Janus Henderson Group Holdings; otherwise through the first.
+	case "1274173", "2146052":
+		return "janus-henderson", "Janus Henderson"
 	}
 	return "", ""
 }

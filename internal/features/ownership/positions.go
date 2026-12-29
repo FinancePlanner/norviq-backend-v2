@@ -445,29 +445,42 @@ func (d *dataset) quarter(positions []position, stocks int, books bool) *quarter
 			q.first[next] = start
 		}
 		price := MedianPrice(points)
-		var doubts []doubt
 		if int(unit) < stocks {
 			q.price[unit] = price
-			if doubts = doubtful(positions[start:end], price); len(doubts) > 0 {
-				q.doubts[int(unit)] = doubts
-			}
-		}
-		if books && end-start >= minFilers {
-			for _, p := range positions[start:end] {
-				if !amongDoubts(doubts, p.manager) {
-					q.worth[d.managers[p.manager]] += float64(p.shares) * price
-				}
-			}
-		}
-		if int(unit) < stocks {
 			q.first[stocks] = end
+		} else if books {
+			d.addWorth(q, positions[start:end], price, nil)
 		}
 		start = end
 	}
 	for ; next < stocks; next++ {
 		q.first[next] = q.first[stocks]
 	}
+
+	thousands := d.inThousands(q)
+	for s := range stocks {
+		doubts := doubtful(q.of(s), q.price[s], thousands)
+		if len(doubts) > 0 {
+			q.doubts[s] = doubts
+		}
+		if books {
+			d.addWorth(q, q.of(s), q.price[s], doubts)
+		}
+	}
 	return q
+}
+
+// addWorth adds the positions in one unit to what their keys hold in all, other
+// than the doubtful ones. With few filers the price is not trusted.
+func (d *dataset) addWorth(q *quarter, positions []position, price float64, doubts []doubt) {
+	if len(positions) < minFilers {
+		return
+	}
+	for _, p := range positions {
+		if !amongDoubts(doubts, p.manager) {
+			q.worth[d.managers[p.manager]] += float64(p.shares) * price
+		}
+	}
 }
 
 // of is the stock's positions, one for each manager.

@@ -21,35 +21,77 @@ type doubt struct {
 	confirmed bool
 }
 
+// priceRatio is a position's price over the stock's.
+func (p position) priceRatio(price float64) float64 {
+	return float64(p.value) / float64(p.shares) / price
+}
+
+// thousandth reports whether the value looks as if in thousands, as it once was.
+func thousandth(ratio float64) bool { return ratio >= 0.0007 && ratio <= 0.0014 }
+
 // rightPrice reports whether a position's price over the stock's is one that
-// comes with the right shares. The value may be a thousand times too small or
-// large, as it was once reported in thousands.
-func rightPrice(ratio float64) bool {
+// comes with the right shares. The value can also be in thousands, if that is
+// how the manager reports, or a thousand times too large.
+func rightPrice(ratio float64, thousands bool) bool {
 	switch {
-	case ratio >= minPriceRatio && ratio <= maxPriceRatio, ratio >= 0.0007 && ratio <= 0.0014, ratio >= 700 && ratio <= 1400:
+	case ratio >= minPriceRatio && ratio <= maxPriceRatio, thousands && thousandth(ratio), ratio >= 700 && ratio <= 1400:
 		return true
 	}
 	return false
 }
 
-// doubtful lists the doubtful ones of a stock's positions. price is the stock's.
-// A value equal to the shares is a mistake in the value.
-func doubtful(positions []position, price float64) []doubt {
-	var total int64
-	priced := 0
+// priced reports whether enough of a stock's positions have a value to know the
+// right price.
+func priced(positions []position) bool {
+	n := 0
 	for _, p := range positions {
-		total += p.shares
 		if p.value > 0 {
-			priced++
+			n++
 		}
 	}
-	if priced < minPriced {
+	return n >= minPriced
+}
+
+// inThousands reports, by manager, who gives values in thousands: those who seem
+// to in at least half of their positions. For others a price that small comes
+// from wrong shares.
+func (d *dataset) inThousands(q *quarter) []bool {
+	small, all := make([]int32, len(d.managers)), make([]int32, len(d.managers))
+	for s, price := range q.price {
+		if !priced(q.of(s)) {
+			continue
+		}
+		for _, p := range q.of(s) {
+			if p.value > 0 {
+				all[p.manager]++
+				if thousandth(p.priceRatio(price)) {
+					small[p.manager]++
+				}
+			}
+		}
+	}
+	out := make([]bool, len(d.managers))
+	for m := range out {
+		out[m] = 2*small[m] >= all[m]
+	}
+	return out
+}
+
+// doubtful lists the doubtful ones of a stock's positions. price is the stock's,
+// and thousands is by manager. A value equal to the shares is a mistake in the
+// value.
+func doubtful(positions []position, price float64, thousands []bool) []doubt {
+	if !priced(positions) {
 		return nil
+	}
+	var total int64
+	for _, p := range positions {
+		total += p.shares
 	}
 	var out []doubt
 	for _, p := range positions {
 		if p.value != p.shares && float64(p.shares) >= minDoubtShare*float64(total) &&
-			!rightPrice(float64(p.value)/float64(p.shares)/price) {
+			!rightPrice(p.priceRatio(price), thousands[p.manager]) {
 			out = append(out, doubt{manager: p.manager, shares: p.shares})
 		}
 	}

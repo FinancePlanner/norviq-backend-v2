@@ -99,6 +99,73 @@ func TestDoubtfulHoldings(t *testing.T) {
 	}
 }
 
+// A price a thousand times too small says "value in thousands" only for a manager
+// that does so in at least half of its holdings. Here it is manager 900's, which
+// has up to three stocks. Its AAA is large.
+func TestDoubtfulInThousands(t *testing.T) {
+	const ccc = "000000042"
+	thousands := func(code string, shares int64) held { return held{code: code, shares: shares, value: shares / 100} }
+	for name, c := range map[string]struct {
+		q3, q2              []held
+		ccc                 int // other managers with CCC, 20 if zero
+		history             string
+		doubtful, confirmed int
+	}{
+		"in dollars otherwise": {
+			q3: []held{thousands(aaa, 5000), own(bbb, 100), own(ccc, 100)}, q2: []held{own(aaa, 1)},
+			history: "{1,NULL}", doubtful: 1,
+		},
+		"confirmed": {
+			q3: []held{thousands(aaa, 5000), own(bbb, 100), own(ccc, 100)}, q2: []held{own(aaa, 4000)},
+			history: "{4000,5000}", doubtful: 1, confirmed: 1,
+		},
+		"all in thousands": {
+			q3: []held{thousands(aaa, 5000), thousands(bbb, 5000), thousands(ccc, 100)}, q2: []held{own(aaa, 1)},
+			history: "{1,5000}",
+		},
+		"the only one": {
+			q3: []held{thousands(aaa, 5000)}, q2: []held{own(aaa, 1)},
+			history: "{1,5000}",
+		},
+		"half": {
+			q3: []held{thousands(aaa, 5000), own(bbb, 100)}, q2: []held{own(aaa, 1)},
+			history: "{1,5000}",
+		},
+		"half of those with a value": {
+			q3: []held{thousands(aaa, 5000), own(bbb, 100), {code: ccc, shares: 10}}, q2: []held{own(aaa, 1)},
+			history: "{1,5000}",
+		},
+		"half where the price is known": {
+			q3: []held{thousands(aaa, 5000), own(bbb, 100), own(ccc, 100)}, q2: []held{own(aaa, 1)}, ccc: 8,
+			history: "{1,5000}",
+		},
+		"in thousands only the quarter before": {
+			q3: []held{thousands(aaa, 5000), own(bbb, 100), own(ccc, 100)}, q2: []held{thousands(aaa, 100), thousands(bbb, 100)},
+			history: "{100,NULL}", doubtful: 1,
+		},
+		"a thousand times too large": {
+			q3: []held{{code: aaa, shares: 5000, value: 50_000_000}, own(bbb, 100), own(ccc, 100)}, q2: []held{own(aaa, 1)},
+			history: "{1,5000}",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.figi.answers[ccc] = match("CCC", "Common Stock")
+			others := crowd(20, q3, own(aaa, 100), own(bbb, 100), own(ccc, 100))
+			if c.ccc > 0 {
+				for i := range others[c.ccc:] {
+					others[c.ccc+i].rows = others[c.ccc+i].rows[:2]
+				}
+			}
+			w.publish(fileQ3, others, []filed{hr("900", q3, c.q3...)})
+			w.publish(fileQ2, crowd(20, q2, own(aaa, 100), own(bbb, 100), own(ccc, 100)), []filed{hr("900", q2, c.q2...)})
+			w.mustRun(ImportOptions{})
+			w.wantHistory("900", c.history)
+			w.wantDoubts(c.doubtful, c.confirmed)
+		})
+	}
+}
+
 // TestDoubtfulInAQuarter has the holding of one manager in three quarters.
 // Twenty others keep 100 shares each.
 func TestDoubtfulInAQuarter(t *testing.T) {

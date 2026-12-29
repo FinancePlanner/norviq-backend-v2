@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -358,25 +359,16 @@ func TestSectorExposureAndDividends(t *testing.T) {
 
 	r = h.Do(http.MethodGet, "/v1/portfolio/dividends", h.Token(user), nil)
 	ok(t, r, 200)
-	var d struct {
-		Annual   float64 `json:"annualProjectedIncome"`
-		Upcoming []struct {
-			Symbol         string  `json:"symbol"`
-			AmountPerShare float64 `json:"amountPerShare"`
-		} `json:"upcomingDividends"`
-		Monthly []struct {
-			Month  string  `json:"month"`
-			Amount float64 `json:"amount"`
-		} `json:"monthlyBreakdown"`
-	}
+	// Four rows are held, but there is no dividend source yet: no amount and
+	// no date, and the response says so. Vapor answered 5% of cost on fixed
+	// dates. The arrays stay arrays, because installed apps decode them.
+	var d map[string]any
 	r.JSON(t, &d)
-	perShare := map[string]float64{}
-	for _, u := range d.Upcoming {
-		perShare[u.Symbol] = u.AmountPerShare
+	want := map[string]any{
+		"available": false, "annualProjectedIncome": 0.0,
+		"upcomingDividends": []any{}, "monthlyBreakdown": []any{},
 	}
-	// Row order is Postgres's (Vapor sorted nothing); the zero-share row is skipped.
-	if math.Abs(d.Annual-82.5) > 1e-9 || len(d.Upcoming) != 4 || perShare["jpm"] != 5 || perShare["XLE"] != 4 ||
-		len(d.Monthly) != 4 || d.Monthly[3].Month != "2027-04" || d.Monthly[0].Amount != 20.625 {
+	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("%s", r.Body)
 	}
 }

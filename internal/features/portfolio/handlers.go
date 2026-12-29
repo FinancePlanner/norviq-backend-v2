@@ -103,6 +103,9 @@ type dividendMonthlyBreakdown struct {
 }
 
 type dividendsResponse struct {
+	// Available is false while there is no dividend source: the figures below
+	// are then empty because they are unknown, not because they are zero.
+	Available             bool                       `json:"available"`
 	AnnualProjectedIncome float64                    `json:"annualProjectedIncome"`
 	UpcomingDividends     []dividendProjectedItem    `json:"upcomingDividends"`
 	MonthlyBreakdown      []dividendMonthlyBreakdown `json:"monthlyBreakdown"`
@@ -189,51 +192,20 @@ func ptr[T any](v T) *T { return &v }
 
 // MARK: - dividends
 
+// dividends answers "not available": there is no source of dividend dates and
+// amounts yet. Vapor projected 5% of cost on fixed dates, which clients showed
+// as real income. The other fields keep their shape for installed apps.
 func (h *handlers) dividends(c *echo.Context) error {
 	s, err := auth.Require(c)
 	if err != nil {
 		return err
 	}
-	ctx := c.Request().Context()
-	filter, err := h.resolveFilter(c, s.UserID)
-	if err != nil {
+	if _, err := h.resolveFilter(c, s.UserID); err != nil {
 		return err
 	}
-	stocks, err := filter.Stocks(ctx, h.d.DB)
-	if err != nil {
-		return err
-	}
-	upcoming := []dividendProjectedItem{}
-	annual := 0.0
-	for iSt := range stocks {
-		st := &stocks[iSt]
-		qty := st.Shares
-		if qty <= 0 {
-			continue
-		}
-		// Vapor's placeholder: a flat 5% yield on cost, with fixed dates.
-		projected := float64(float64(st.BuyPrice*0.05) * qty)
-		if projected > 0 {
-			annual += projected
-			upcoming = append(upcoming, dividendProjectedItem{
-				Symbol:         st.Symbol,
-				ExDividendDate: "2026-07-01",
-				PaymentDate:    "2026-07-15",
-				AmountPerShare: projected / qty,
-				ProjectedTotal: projected,
-			})
-		}
-	}
-	q := annual / 4
 	return httpx.OK(c, dividendsResponse{
-		AnnualProjectedIncome: annual,
-		UpcomingDividends:     upcoming,
-		MonthlyBreakdown: []dividendMonthlyBreakdown{
-			{Month: "2026-07", Amount: q},
-			{Month: "2026-10", Amount: q},
-			{Month: "2027-01", Amount: q},
-			{Month: "2027-04", Amount: q},
-		},
+		UpcomingDividends: []dividendProjectedItem{},
+		MonthlyBreakdown:  []dividendMonthlyBreakdown{},
 	})
 }
 

@@ -8216,7 +8216,10 @@ paths:
       operationId: portfolioDividends
       tags: [Portfolio]
       summary: Portfolio projected dividends
-      description: Returns a list of upcoming dividends and projected income based on current holdings.
+      description: >-
+        Upcoming dividends and projected income for the current holdings. There
+        is no dividend source yet, so `available` is false and every figure is
+        empty.
       security:
         - bearerAuth: []
       parameters:
@@ -15676,6 +15679,9 @@ components:
             $ref: '#/components/schemas/StockInsightPeerDTO'
         projectionScenarios:
           type: array
+          description: >-
+            Bear, base and bull, or empty when there is not enough company data
+            to project from.
           items:
             $ref: '#/components/schemas/StockInsightProjectionScenarioDTO'
       required: [generatedAt, symbol, profile, peers, projectionScenarios]
@@ -19428,6 +19434,11 @@ components:
     PortfolioDividendsResponse:
       type: object
       properties:
+        available:
+          type: boolean
+          description: >-
+            False, or absent from an older server: the figures are unknown and
+            must not be shown, not even as zero.
         annualProjectedIncome: { type: number, format: double }
         upcomingDividends:
           type: array

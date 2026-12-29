@@ -99,12 +99,13 @@ Fixes are v2-only; Vapor is archived.
 
 ## Feature notes (not bugs)
 
-- **Dividends** (`/v1/portfolio/dividends`): a flat 5% yield on cost with
-  hardcoded dates. A real version needs a dividend calendar source
+- **Dividends** (`/v1/portfolio/dividends`): Vapor answered a flat 5% yield
+  on cost with hardcoded dates. v2 answers `available: false` and empty
+  figures instead. A real version needs a dividend calendar source
   (per-symbol ex-dividend/payment dates and amounts per share, e.g. the
   market data provider's dividends endpoint, cached like quotes), then
   projects shares held x amount per upcoming payment and sums the monthly
-  breakdown from those. Same response shape.
+  breakdown from those. Same response shape, with `available: true`.
 - **Sector benchmark** (`/v1/portfolio/sector-exposure`):
   `benchmarkWeightPercent` and `overweightPercent` are always null. Needs a
   benchmark-weights source (e.g. S&P 500 sector weights from an ETF

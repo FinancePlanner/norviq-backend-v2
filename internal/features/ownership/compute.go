@@ -31,11 +31,16 @@ func MedianPrice(rows []PricePoint) float64 {
 		return 0
 	}
 	slices.Sort(prices)
-	mid := len(prices) / 2
-	if len(prices)%2 == 1 {
-		return prices[mid]
+	return medianOf(prices)
+}
+
+// medianOf is the median of sorted values, at least one.
+func medianOf(sorted []float64) float64 {
+	mid := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[mid]
 	}
-	return (prices[mid-1] + prices[mid]) / 2
+	return (sorted[mid-1] + sorted[mid]) / 2
 }
 
 // splitRatios are the split sizes looked for, each also reversed (1:k).

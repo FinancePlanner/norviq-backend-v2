@@ -17084,9 +17084,10 @@ components:
           description: >-
             Why there is no percentage of the company: `unequal_classes` (its
             share classes are not worth the same), `units_differ` (an ADR or a
-            fund) or `share_count_missing`. Or `above_100`: lent shares are
-            reported twice, so the percentage can pass 100. Clients must accept
-            values they do not know.
+            fund) or `share_count_missing` (unknown, or so low that institutions
+            would hold more than 150%). Or `above_100`: lent shares are reported
+            twice, so the percentage can pass 100. Clients must accept values
+            they do not know.
         meta:
           $ref: '#/components/schemas/DataMeta'
       required: [symbol, coverage]
@@ -17094,8 +17095,9 @@ components:
       type: object
       description: >-
         What all managers together reported for the newest quarter. The changes
-        compare managers that reported both quarters, and are absent when only
-        one quarter is loaded.
+        compare managers that reported both quarters. They are absent when only
+        one quarter is loaded, and when at most a quarter as many managers held
+        the stock the quarter before, as after a spin-off.
       properties:
         shares: { type: integer, format: int64 }
         percentOfCompany:
@@ -17230,15 +17232,17 @@ components:
             Shares bought or sold since the quarter before. 0 when the state is
             `unchanged`, even when a split leaves a small difference in
             `history`. Absent when the manager did not report one of the two
-            quarters.
+            quarters, and for every holder when the stock itself has no change
+            figures (`institutions.added`).
         state:
           type: string
           description: >-
             `opened`, `added`, `reduced`, `exited`, `unchanged` or
             `did_not_report`, which does not mean it sold. Absent when the
-            manager did not report the quarter before. After a split, a
-            difference of a share or 0.1% is `unchanged`. Clients must accept
-            values they do not know.
+            manager did not report the quarter before, and for every holder
+            when the stock itself has no change figures (`institutions.added`).
+            After a split, a difference of a share or 0.1% is `unchanged`.
+            Clients must accept values they do not know.
         bookPercent:
           type: number
           format: double

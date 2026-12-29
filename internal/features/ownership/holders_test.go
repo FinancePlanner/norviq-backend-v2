@@ -116,6 +116,29 @@ func TestHoldersAfterSplit(t *testing.T) {
 	}
 }
 
+// Without a real quarter before there is nothing to compare a holder with.
+func TestHoldersWithoutChange(t *testing.T) {
+	a := newAPI(t)
+	spun := beta()
+	spun.quarters[1].change = nil
+	seedImport(t, a.Deps.DB, []string{q2, q3}, spun)
+	seedHolders(
+		t, a.Deps.DB,
+		seededHolder{"BETA", "MORE", []any{1, 500}, nil}, seededHolder{"BETA", "NEW", []any{0, 400}, nil},
+		seededHolder{"BETA", "SAME", []any{300, 300}, nil}, seededHolder{"BETA", "GONE", []any{9, 0}, nil},
+		seededHolder{"BETA", "SILENT", []any{8, nil}, nil},
+	)
+	var got holdersDTO
+	body := a.get(stockPath+"BETA/holders", &got)
+	want := []string{"MORE 500 - none", "NEW 400 - none", "SAME 300 - none", "GONE 0 - none", "SILENT none - none"}
+	if lines := linesOfHolders(got.Holders); !slices.Equal(lines, want) {
+		t.Errorf("%v", lines)
+	}
+	if strings.Contains(body, "state") || strings.Contains(body, "changeShares") || !strings.Contains(body, `"shares":1}`) {
+		t.Errorf("%s", body)
+	}
+}
+
 // Shares that do not line up with the periods are never shown under a wrong one.
 func TestHoldersDamaged(t *testing.T) {
 	a := newAPI(t)

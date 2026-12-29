@@ -25,7 +25,7 @@ import (
 const (
 	// ruleVersion must go up when a code change would give other numbers for the
 	// same files: an import with an older one is then not taken as done.
-	ruleVersion = 1
+	ruleVersion = 2
 
 	lockName = "ownership_import"
 	pageURL  = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"
@@ -202,7 +202,11 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 	}
 	stocks, of := d.stocksOf(found)
 	joined := d.joinRetired(found, of)
-	log.InfoContext(ctx, "ownership: comparing quarters", "stocks", len(stocks), "joined_codes", joined)
+	successors, err := d.joinSuccessors(ctx, found, of)
+	if err != nil {
+		return Report{}, err
+	}
+	log.InfoContext(ctx, "ownership: comparing quarters", "stocks", len(stocks), "joined_codes", joined, "joined_successors", successors)
 	h, err := d.history(ctx, stocks, of, log)
 	if err != nil {
 		return Report{}, err
@@ -218,6 +222,8 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 	if err != nil {
 		return Report{}, err
 	}
+	without := len(ciks) - len(counts)
+	unusable := dropImpossible(counts, stocks, h)
 	if err := im.write(ctx, d, stocks, h, counts, links[0].Name, periods, refused+failed == 0); err != nil {
 		return Report{}, err
 	}
@@ -240,7 +246,7 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 		"from", report.Periods[0].Format(time.DateOnly), "to", periods[0].Format(time.DateOnly), "periods", len(periods),
 		"stocks", report.Stocks, "holders", report.Holders,
 		"complete", report.Complete, "refused_codes", refused, "failed_companies", failed,
-		"companies_without_count", len(ciks)-len(counts), "stocks_without_company", unlisted,
+		"companies_without_count", without, "unusable_counts", unusable, "stocks_without_company", unlisted,
 		"peak_mb", report.PeakBytes>>20, "took", time.Since(started).Round(time.Second))
 	return report, nil
 }
@@ -342,4 +348,26 @@ func companies(stocks []stock, h *history) (ciks []int64, splits map[int64]float
 		}
 	}
 	return ciks, splits
+}
+
+// maxHeldPercent is how much of a company institutions can seem to hold. Lent
+// shares are counted twice, so 100% is no limit.
+const maxHeldPercent = 150
+
+// dropImpossible removes the share counts of companies of which institutions
+// hold more in the newest period, all common stocks together, and counts them.
+func dropImpossible(counts map[int64]outstanding, stocks []stock, h *history) int {
+	held := map[int64]int64{}
+	for i := range h.quarters {
+		if q := &h.quarters[i]; q.period == 0 && stocks[q.stock].kind == KindCommon {
+			held[stocks[q.stock].cik] += q.shares
+		}
+	}
+	before := len(counts)
+	for cik, count := range counts {
+		if float64(held[cik])*100 > maxHeldPercent*float64(count.shares) {
+			delete(counts, cik)
+		}
+	}
+	return before - len(counts)
 }

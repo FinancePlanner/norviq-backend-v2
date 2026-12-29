@@ -36,7 +36,7 @@ type stockQuarter struct {
 	shares        int64
 	price         float64 // 0 when unknown
 	filers        int
-	change        *Change // nil for the oldest period
+	change        *Change // nil for the oldest period, and for a new stock
 	split         float64
 }
 
@@ -82,8 +82,12 @@ func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, log *
 			if prev != nil {
 				d.holdings(prev, s, then)
 				row.split = SplitFactor(then, now, prev.price[s], cur.price[s])
-				change := Compare(then, now, d.hasFiled(p+1), d.hasFiled(p), row.split)
-				row.change = &change
+				// A stock with few filers before is new, as after a spin-off, and has no
+				// real quarter to compare with.
+				if !few(len(prev.of(s)), row.filers) {
+					change := Compare(then, now, d.hasFiled(p+1), d.hasFiled(p), row.split)
+					row.change = &change
+				}
 			}
 			if row.filers < minFilers {
 				row.price = 0 // not to be trusted

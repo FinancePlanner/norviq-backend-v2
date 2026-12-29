@@ -300,22 +300,32 @@ func (d *dataset) joinRetired(found map[string]Security, of []int32) int {
 	return len(joined)
 }
 
+// few reports that a number of filers is at most a quarter of another.
+func few[T int | uint32](filers, of T) bool { return filers*4 <= of }
+
+// left reports that a code's filers, at least that many, are nearly all in one
+// of two periods.
+func left(in, out codeCount, least uint32) bool {
+	return in.filers >= least && few(out.filers, in.filers)
+}
+
+// unknown reports that OpenFIGI does not know a code. One it refused, without
+// an older answer, is missing.
+func (d *dataset) unknown(code int, found map[string]Security) bool {
+	sec, known := found[d.codes[code]]
+	return !known || sec.Kind == KindUnknown
+}
+
 // retired finds the old and the new code of one stock among an issuer's codes,
 // from the older and the newer period's counts.
 func (d *dataset) retired(codes []int, older, newer []codeCount, found map[string]Security, of []int32) (before, after int, ok bool) {
-	// moved reports that a code's filers are nearly all in one period.
-	moved := func(in, out codeCount) bool { return in.filers >= minFilers && out.filers*4 <= in.filers }
-	unknown := func(i int) bool { // a refused code without an older answer is missing
-		sec, known := found[d.codes[i]]
-		return !known || sec.Kind == KindUnknown
-	}
 	before, after = -1, -1
 	for _, i := range codes {
-		if !moved(newer[i], older[i]) {
+		if !left(newer[i], older[i], minFilers) {
 			continue
 		}
 		switch {
-		case unknown(i):
+		case d.unknown(i, found):
 			return 0, 0, false
 		case of[i] >= 0 && found[d.codes[i]].Kind == KindCommon:
 			if after >= 0 {
@@ -328,7 +338,7 @@ func (d *dataset) retired(codes []int, older, newer []codeCount, found map[strin
 		return 0, 0, false
 	}
 	for _, i := range codes {
-		if i == after || older[i].filers < minFilers || (!unknown(i) && of[i] != of[after]) {
+		if i == after || older[i].filers < minFilers || (!d.unknown(i, found) && of[i] != of[after]) {
 			continue
 		}
 		if before >= 0 {
@@ -336,7 +346,7 @@ func (d *dataset) retired(codes []int, older, newer []codeCount, found map[strin
 		}
 		before = i
 	}
-	ok = before >= 0 && unknown(before) && moved(older[before], newer[before]) &&
+	ok = before >= 0 && d.unknown(before, found) && left(older[before], newer[before], minFilers) &&
 		older[before].filers > older[after].filers && newer[before].filers < newer[after].filers
 	return before, after, ok
 }

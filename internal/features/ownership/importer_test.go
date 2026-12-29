@@ -297,7 +297,7 @@ func TestImportTwiceIsTheSame(t *testing.T) {
 		}
 	}
 	w.want("imports", `SELECT concat_ws(' ', newest_file, periods, rule_version) FROM own_imports ORDER BY id LIMIT 1`,
-		fileQ3+" {2026-06-30,2026-09-30} 1")
+		fileQ3+" {2026-06-30,2026-09-30} 2")
 	w.want("stocks", `SELECT concat_ws(' ', symbol, name, kind, cik, shares_outstanding, shares_as_of) FROM own_stocks ORDER BY 1`,
 		"AAA N AAA common 1 1000000 2026-10-20", "BBB N BBB common 2")
 	if n := w.downloads(); n != 1 {
@@ -684,6 +684,38 @@ func TestShareCountInTheNewestUnits(t *testing.T) {
 		"AAA 4000000", "BBB 2000000")
 }
 
+// Lent shares are counted twice, but not by more than half. The company's own
+// count is then wrong.
+func TestImpossibleShareCountIsNotUsed(t *testing.T) {
+	const fund = "000000117"
+	for _, c := range []struct {
+		aaa, bbb int64 // the shares of each of 10 managers
+		cikOfBBB int
+		out      string
+		unusable int
+	}{
+		{149_000, 0, 2, "1000000 2026-10-20 t", 0},
+		{150_000, 0, 2, "1000000 2026-10-20 t", 0},
+		{151_000, 0, 2, "- - f", 1},
+		// Two share classes are one company.
+		{100_000, 51_000, 1, "- - f", 1},
+		{100_000, 49_000, 1, "1000000 2026-10-20 t", 0},
+		{100_000, 51_000, 2, "1000000 2026-10-20 t", 0},
+	} {
+		w := newWorld(t)
+		w.figi.tickers = fmt.Sprintf(`{"fields":["cik","ticker"],"data":[[1,"AAA"],[%d,"BBB"],[1,"FUND"]]}`, c.cikOfBBB)
+		w.figi.answers[fund] = match("FUND", "ETP") // its units are not the company's shares
+		w.publish(fileQ3, crowd(10, q3, own(aaa, c.aaa), own(bbb, max(c.bbb, 1)), own(fund, 1_000_000)))
+		w.publish(fileQ2, crowd(10, q2, own(aaa, 900_000), own(bbb, 1), own(fund, 1_000_000)))
+		w.mustRun(ImportOptions{})
+		w.want(fmt.Sprintf("count for %+v", c), `SELECT DISTINCT concat_ws(' ', coalesce(shares_outstanding::text, '-'),
+			coalesce(shares_as_of::text, '-'), source_url IS NOT NULL) FROM own_stocks WHERE kind = 'common' AND cik = 1`, c.out)
+		if want := fmt.Sprintf("unusable_counts=%d", c.unusable); !strings.Contains(w.logs.String(), want) {
+			t.Errorf("%+v: no %q in the log: %s", c, want, w.logs)
+		}
+	}
+}
+
 func TestBookPercentIgnoresOptions(t *testing.T) {
 	w := newWorld(t)
 	const other, rare = "000000083", "000000091" // no stock, and held by one manager only
@@ -744,8 +776,23 @@ func TestQuarterWithoutHolders(t *testing.T) {
 	w.publish(fileQ1, crowd(5, q1, own(aaa, 50)))
 	w.mustRun(ImportOptions{Quarters: 3})
 	w.want("quarters", `SELECT period::text FROM own_stock_quarters ORDER BY 1`, q1, q3)
-	w.wantChange(q3, "- 0 0 5 0 0 1")
+	w.wantChange(q3, "- - - - - - 1")
 	w.wantHistory("101", "{50,0,100}")
+}
+
+// A stock with few filers before is new, as after a spin-off. What it had then
+// says nothing about buying.
+func TestNoChangeForANewStock(t *testing.T) {
+	for before, want := range map[int]string{25: "- - - - - - 1", 26: "9900.00 26 0 0 0 0 1"} {
+		w := newWorld(t)
+		w.publish(fileQ3, crowd(100, q3, own(aaa, 100)))
+		w.publish(fileQ2, crowd(before, q2, own(aaa, 1)))
+		w.publish(fileQ1, crowd(before, q1, own(aaa, 1)))
+		w.mustRun(ImportOptions{Quarters: 3})
+		w.wantChange(q3, want)
+		w.wantChange(q2, "0.00 0 0 0 0 0 1")
+		w.wantHistory("101", "{1,1,100}")
+	}
 }
 
 func TestBigChangesAreLogged(t *testing.T) {

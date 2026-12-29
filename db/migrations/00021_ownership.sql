@@ -13,11 +13,13 @@
 -- periods lists the quarter ends, oldest first, and own_holders.shares has one
 -- element for each, in the newest period's share units: 0 when the manager
 -- reported but did not hold the stock, null when it did not report.
--- own_stocks.shares_outstanding is in those units too. own_stock_quarters is
--- as reported at the time; split_factor is the split inside that quarter, and
--- the change columns are null for the oldest period, and price is null under 5
--- filers. own_imports.complete is false when some codes or companies could not
--- be read, and the next run then tries again.
+-- own_stocks.shares_outstanding is in those units too, and null with its date
+-- and source when institutions would hold more than 150% of it.
+-- own_stock_quarters is as reported at the time; split_factor is the split
+-- inside that quarter. The change columns are null for the oldest period and
+-- when the stock had at most a quarter as many filers in the period before.
+-- price is null under 5 filers. own_imports.complete is false when some codes
+-- or companies could not be read, and the next run then tries again.
 --
 -- Goose-only (no Fluent counterpart). New tables only, so no lock on live ones.
 

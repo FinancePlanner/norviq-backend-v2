@@ -41,15 +41,16 @@ func readHolders(ctx context.Context, q *ownershipdb.Queries, a asked, in *filin
 		return holdersDTO{}, err
 	}
 	out.Symbol, out.Period, out.TotalFilers = symbol, in.newest().Format(time.DateOnly), newest.Filers
-	if out.Holders, err = holdersOf(rows, in, newest.SplitFactor, company); err != nil {
+	if out.Holders, err = holdersOf(rows, in, newest, company); err != nil {
 		return holdersDTO{}, fmt.Errorf("ownership: holders of %s: %w", symbol, err)
 	}
 	return out, nil
 }
 
-// holdersOf turns the stored rows into the list to show, largest first. split
-// is the newest quarter's. Without a company there are no percentages of it.
-func holdersOf(rows []ownershipdb.HoldersOfRow, in *filings, split float64, company *companyDTO) ([]holderDTO, error) {
+// holdersOf turns the stored rows into the list to show, largest first. When the
+// newest quarter has no change figures, the holders have none either. Without a
+// company there are no percentages of it.
+func holdersOf(rows []ownershipdb.HoldersOfRow, in *filings, newest *ownershipdb.OwnStockQuarter, company *companyDTO) ([]holderDTO, error) {
 	type ranked struct {
 		holderDTO
 		now, before int64 // 0 when it did not report
@@ -82,7 +83,9 @@ func holdersOf(rows []ownershipdb.HoldersOfRow, in *filings, split float64, comp
 			book := float64(*r.BookPercent)
 			h.BookPercent = percent(&book)
 		}
-		h.State, h.ChangeShares = moveOf(before, now, split)
+		if newest.Added != nil {
+			h.State, h.ChangeShares = moveOf(before, now, newest.SplitFactor)
+		}
 		list = append(list, ranked{h, max(now, 0), max(before, 0)})
 	}
 	slices.SortStableFunc(list, func(a, b ranked) int {

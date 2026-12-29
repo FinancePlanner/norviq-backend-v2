@@ -10,6 +10,64 @@ import (
 	"time"
 )
 
+const addImport = `-- name: AddImport :exec
+INSERT INTO own_imports (newest_file, periods, rule_version, finished_at)
+VALUES ($1, $2, $3, $4)
+`
+
+type AddImportParams struct {
+	NewestFile  string
+	Periods     []time.Time
+	RuleVersion int32
+	FinishedAt  time.Time
+}
+
+func (q *Queries) AddImport(ctx context.Context, arg AddImportParams) error {
+	_, err := q.db.Exec(ctx, addImport,
+		arg.NewestFile,
+		arg.Periods,
+		arg.RuleVersion,
+		arg.FinishedAt,
+	)
+	return err
+}
+
+const clearHolders = `-- name: ClearHolders :exec
+DELETE FROM own_holders
+`
+
+func (q *Queries) ClearHolders(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearHolders)
+	return err
+}
+
+const clearManagers = `-- name: ClearManagers :exec
+DELETE FROM own_managers
+`
+
+func (q *Queries) ClearManagers(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearManagers)
+	return err
+}
+
+const clearStockQuarters = `-- name: ClearStockQuarters :exec
+DELETE FROM own_stock_quarters
+`
+
+func (q *Queries) ClearStockQuarters(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearStockQuarters)
+	return err
+}
+
+const clearStocks = `-- name: ClearStocks :exec
+DELETE FROM own_stocks
+`
+
+func (q *Queries) ClearStocks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearStocks)
+	return err
+}
+
 const companies = `-- name: Companies :many
 SELECT cik, name, shares_outstanding, shares_as_of, source_url, period, split_after, checked_at FROM own_companies
 WHERE cik = ANY($1::bigint[])
@@ -44,13 +102,31 @@ func (q *Queries) Companies(ctx context.Context, ciks []int64) ([]OwnCompany, er
 	return items, nil
 }
 
+const lastImport = `-- name: LastImport :one
+SELECT newest_file, periods, rule_version FROM own_imports
+ORDER BY id DESC LIMIT 1
+`
+
+type LastImportRow struct {
+	NewestFile  string
+	Periods     []time.Time
+	RuleVersion int32
+}
+
+func (q *Queries) LastImport(ctx context.Context) (LastImportRow, error) {
+	row := q.db.QueryRow(ctx, lastImport)
+	var i LastImportRow
+	err := row.Scan(&i.NewestFile, &i.Periods, &i.RuleVersion)
+	return i, err
+}
+
 const securities = `-- name: Securities :many
 
 SELECT cusip, symbol, name, kind, cik, checked_at FROM own_securities
 WHERE cusip = ANY($1::text[])
 `
 
-// Who Owns?: stock matching and share counts.
+// Who Owns?: stock matching, share counts and the import.
 func (q *Queries) Securities(ctx context.Context, cusips []string) ([]OwnSecurity, error) {
 	rows, err := q.db.Query(ctx, securities, cusips)
 	if err != nil {

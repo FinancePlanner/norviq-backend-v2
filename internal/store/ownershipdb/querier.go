@@ -9,8 +9,14 @@ import (
 )
 
 type Querier interface {
+	AddImport(ctx context.Context, arg AddImportParams) error
+	ClearHolders(ctx context.Context) error
+	ClearManagers(ctx context.Context) error
+	ClearStockQuarters(ctx context.Context) error
+	ClearStocks(ctx context.Context) error
 	Companies(ctx context.Context, ciks []int64) ([]OwnCompany, error)
-	// Who Owns?: stock matching and share counts.
+	LastImport(ctx context.Context) (LastImportRow, error)
+	// Who Owns?: stock matching, share counts and the import.
 	Securities(ctx context.Context, cusips []string) ([]OwnSecurity, error)
 	UpsertCompany(ctx context.Context, arg UpsertCompanyParams) error
 	UpsertSecurity(ctx context.Context, arg UpsertSecurityParams) error

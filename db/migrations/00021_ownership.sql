@@ -4,8 +4,17 @@
 -- adr, etf, other or unknown, and unknown codes are asked about again later.
 -- own_companies holds each company's shares outstanding as reported for
 -- period; dividing by split_after, a split after that period end, gives the
--- period's share units. own_stock_quarters, own_holders and own_managers
--- are the summaries an import rebuilds whole; own_imports records each run.
+-- period's share units.
+--
+-- An import rebuilds own_stocks, own_stock_quarters, own_holders and
+-- own_managers whole and records itself in own_imports, in one transaction.
+-- Routes read only those five. The newest own_imports row describes them:
+-- periods lists the quarter ends, oldest first, and own_holders.shares has one
+-- element for each, in the newest period's share units: 0 when the manager
+-- reported but did not hold the stock, null when it did not report.
+-- own_stocks.shares_outstanding is in those units too. own_stock_quarters is
+-- as reported at the time; split_factor is the split inside that quarter, and
+-- the change columns are null for the oldest period.
 --
 -- Goose-only (no Fluent counterpart). New tables only, so no lock on live ones.
 
@@ -36,6 +45,17 @@ CREATE TABLE IF NOT EXISTS public.own_companies (
     split_after        double precision NOT NULL DEFAULT 1,
     checked_at         timestamptz NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS public.own_stocks (
+    symbol             text PRIMARY KEY,
+    name               text,
+    kind               text NOT NULL,
+    cik                bigint,
+    shares_outstanding bigint,
+    shares_as_of       date,
+    source_url         text
+);
+CREATE INDEX IF NOT EXISTS own_stocks_cik_idx ON public.own_stocks (cik);
 
 CREATE TABLE IF NOT EXISTS public.own_stock_quarters (
     symbol         text,
@@ -73,6 +93,7 @@ CREATE TABLE IF NOT EXISTS public.own_imports (
 DROP TABLE IF EXISTS public.own_imports;
 DROP TABLE IF EXISTS public.own_holders;
 DROP TABLE IF EXISTS public.own_stock_quarters;
+DROP TABLE IF EXISTS public.own_stocks;
 DROP TABLE IF EXISTS public.own_companies;
 DROP TABLE IF EXISTS public.own_managers;
 DROP TABLE IF EXISTS public.own_securities;

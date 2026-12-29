@@ -1,4 +1,4 @@
--- Who Owns?: stock matching and share counts.
+-- Who Owns?: stock matching, share counts and the import.
 
 -- name: Securities :many
 SELECT * FROM own_securities
@@ -29,3 +29,23 @@ ON CONFLICT (cik) DO UPDATE SET
     period = EXCLUDED.period,
     split_after = EXCLUDED.split_after,
     checked_at = EXCLUDED.checked_at;
+
+-- name: LastImport :one
+SELECT newest_file, periods, rule_version FROM own_imports
+ORDER BY id DESC LIMIT 1;
+
+-- name: AddImport :exec
+INSERT INTO own_imports (newest_file, periods, rule_version, finished_at)
+VALUES ($1, $2, $3, $4);
+
+-- name: ClearStocks :exec
+DELETE FROM own_stocks;
+
+-- name: ClearStockQuarters :exec
+DELETE FROM own_stock_quarters;
+
+-- name: ClearHolders :exec
+DELETE FROM own_holders;
+
+-- name: ClearManagers :exec
+DELETE FROM own_managers;

@@ -4,6 +4,7 @@
 //	norviq-api migrate [--yes] | migrate status
 //	norviq-api routes
 //	norviq-api fx-backfill --from YYYY-MM-DD [--to YYYY-MM-DD]
+//	norviq-api ownership-import --dir /work [--quarters 8] [--force]
 //
 // The flags mirror the Vapor binary's so the Helm chart's command and the
 // migrate job's `["migrate", "--yes"]` work unchanged.
@@ -30,8 +31,10 @@ import (
 	"norviq-api/internal/features"
 	"norviq-api/internal/features/assistant"
 	"norviq-api/internal/features/fxrates"
+	"norviq-api/internal/features/ownership"
 	"norviq-api/internal/middleware"
 	"norviq-api/internal/migrate"
+	"norviq-api/internal/platform/edgar"
 	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/platform/metrics"
@@ -67,6 +70,9 @@ func run(args []string) error {
 	_ = fs.String("hostname", "0.0.0.0", "accepted for Vapor compatibility; always binds all interfaces")
 	fxFrom := fs.String("from", "", "fx-backfill: first day to load, YYYY-MM-DD")
 	fxTo := fs.String("to", "", "fx-backfill: last day to load, YYYY-MM-DD (default today, UTC)")
+	quarters := fs.Int("quarters", 8, "ownership-import: report periods to load, 2 to 12")
+	dir := fs.String("dir", "", "ownership-import: directory for the downloaded files (required)")
+	force := fs.Bool("force", false, "ownership-import: import even when nothing is new")
 	yes := fs.Bool("yes", false, "accepted for Vapor compatibility; migrations never prompt")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -78,6 +84,13 @@ func run(args []string) error {
 		var err error
 		if backfillFrom, backfillTo, err = parseBackfillRange(*fxFrom, *fxTo, time.Now()); err != nil {
 			return err
+		}
+	}
+
+	importOptions := ownership.ImportOptions{Quarters: *quarters, Dir: *dir, Force: *force}
+	if cmd == "ownership-import" {
+		if err := importOptions.Validate(); err != nil {
+			return fmt.Errorf("ownership-import: %w", err)
 		}
 	}
 
@@ -108,6 +121,8 @@ func run(args []string) error {
 		return printRoutes(cfg, logger)
 	case "fx-backfill":
 		return runFxBackfill(ctx, cfg, logger, backfillFrom, backfillTo)
+	case "ownership-import":
+		return runOwnershipImport(ctx, cfg, logger, importOptions)
 	}
 	return fmt.Errorf("unknown command %q", cmd)
 }
@@ -381,6 +396,28 @@ func runFxBackfill(ctx context.Context, cfg config.Base, logger *slog.Logger, fr
 	fmt.Printf("inserted=%d failed=%s\n", n, list)
 	if len(failed) > 0 {
 		return fmt.Errorf("fx-backfill: fetch failed for %s", list)
+	}
+	return nil
+}
+
+func runOwnershipImport(ctx context.Context, cfg config.Base, logger *slog.Logger, opts ownership.ImportOptions) error {
+	settings, err := config.Load[ownership.ImportConfig]()
+	if err != nil {
+		return err
+	}
+	pool, err := openDB(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	sec := edgar.New(edgar.Settings{UserAgent: settings.SECUserAgent})
+	_, err = ownership.NewImporter(pool, ownership.ImporterSettings{
+		SEC:        sec,
+		Securities: ownership.NewSecurities(pool, ownership.SecuritiesSettings{APIKey: settings.OpenFIGIKey, SEC: sec, Log: logger}),
+		Log:        logger,
+	}).Run(ctx, opts)
+	if err != nil {
+		return fmt.Errorf("ownership-import: %w", err)
 	}
 	return nil
 }

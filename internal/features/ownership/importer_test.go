@@ -1,0 +1,694 @@
+package ownership
+
+import (
+	"archive/zip"
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"norviq-api/internal/platform/edgar"
+	"norviq-api/internal/platform/edgar/thirteenf"
+	"norviq-api/internal/platform/joblock"
+	"norviq-api/internal/testutil"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// The SEC's file for each quarter, and what its own filings report on.
+const (
+	fileQ3 = "01sep2026-30nov2026_form13f.zip"
+	fileQ2 = "01jun2026-31aug2026_form13f.zip"
+	fileQ1 = "01mar2026-31may2026_form13f.zip"
+	q3     = "2026-09-30"
+	q2     = "2026-06-30"
+	q1     = "2026-03-31"
+
+	aaa    = "000000001"
+	aaaNew = "000000002" // AAA's code after a change
+	bbb    = "000000003"
+	zipDir = "/files/structureddata/data/form-13f-data-sets/"
+)
+
+// filed is one 13F filing. Its type is 13F-HR unless amendment is set.
+type filed struct {
+	cik, name, typ, amendment, period, on string
+	accession                             string // the next free one if empty
+	rows                                  []held
+}
+
+type held struct {
+	code          string
+	shares, value int64
+	option        string
+}
+
+// own is a holding at $10 a share.
+func own(code string, shares int64) held { return held{code: code, shares: shares, value: shares * 10} }
+
+// hr is an original filing, 40 days after the period.
+func hr(cik, period string, rows ...held) filed {
+	return filed{cik: cik, period: period, on: day(period).AddDate(0, 0, 40).Format(time.DateOnly), rows: rows}
+}
+
+// crowd is n managers, numbered from 101, with the same holdings.
+func crowd(n int, period string, rows ...held) []filed {
+	out := make([]filed, n)
+	for i := range out {
+		out[i] = hr(strconv.Itoa(101+i), period, rows...)
+	}
+	return out
+}
+
+var accessions int
+
+func zipOf(t *testing.T, filings []filed) string {
+	t.Helper()
+	tables := map[string]*strings.Builder{}
+	for name, header := range map[string]string{
+		"SUBMISSION.tsv": "ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT\n",
+		"COVERPAGE.tsv":  "ACCESSION_NUMBER\tAMENDMENTTYPE\tFILINGMANAGER_NAME\n",
+		"INFOTABLE.tsv":  "ACCESSION_NUMBER\tNAMEOFISSUER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n",
+	} {
+		tables[name] = &strings.Builder{}
+		tables[name].WriteString(header)
+	}
+	for i := range filings {
+		f := &filings[i]
+		accessions++
+		accession := cmp.Or(f.accession, fmt.Sprintf("0000000000-26-%06d", accessions))
+		typ := f.typ
+		if typ == "" {
+			typ = "13F-HR"
+			if f.amendment != "" {
+				typ = "13F-HR/A"
+			}
+		}
+		name := f.name
+		if name == "" {
+			name = "MANAGER " + f.cik
+		}
+		const secDate = "02-Jan-2006"
+		fmt.Fprintf(tables["SUBMISSION.tsv"], "%s\t%s\t%s\t%010s\t%s\n",
+			accession, day(f.on).Format(secDate), typ, f.cik, day(f.period).Format(secDate))
+		fmt.Fprintf(tables["COVERPAGE.tsv"], "%s\t%s\t%s\n", accession, f.amendment, name)
+		for _, r := range f.rows {
+			fmt.Fprintf(tables["INFOTABLE.tsv"], "%s\tISSUER\t%s\t%d\t%d\tSH\t%s\n", accession, r.code, r.value, r.shares, r.option)
+		}
+	}
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for name, table := range tables {
+		e, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Write([]byte(table.String())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// toStub sends every request to the stub, as links always name the SEC's host.
+type toStub struct {
+	base *url.URL
+	next http.RoundTripper
+}
+
+func (s toStub) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host = s.base.Scheme, s.base.Host
+	return s.next.RoundTrip(r)
+}
+
+// world is an importer with a stub SEC and a stub OpenFIGI, which know AAA
+// (company 1, 1,000,000 shares) and BBB (company 2).
+type world struct {
+	t    *testing.T
+	db   *pgxpool.Pool
+	sec  *secStub
+	figi *figiStub
+	im   *Importer
+	dir  string
+	logs *bytes.Buffer
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	w := &world{t: t, db: testutil.DB(t), figi: newFigiStub(t), dir: t.TempDir(), logs: &bytes.Buffer{}}
+	w.figi.answers[aaa] = match("AAA", "Common Stock")
+	w.figi.answers[aaaNew] = match("AAA", "Common Stock")
+	w.figi.answers[bbb] = match("BBB", "Common Stock")
+	w.figi.tickers = `{"fields":["cik","ticker"],"data":[[1,"AAA"],[2,"BBB"]]}`
+	w.sec = newSECStub(t, map[string]string{
+		framesQ3: `{"data":[{"cik":1,"entityName":"A Inc","end":"2026-10-20","val":1000000}]}`,
+	})
+	base, err := url.Parse(w.sec.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(w.logs, nil))
+	now := func() time.Time { return day("2026-12-20") }
+	w.im = NewImporter(w.db, ImporterSettings{
+		SEC: edgar.New(edgar.Settings{
+			HTTP:   &http.Client{Transport: toStub{base: base, next: w.sec.http.Transport}},
+			MinGap: time.Nanosecond, RetryWait: time.Nanosecond,
+		}),
+		PageURL:     w.sec.url + "/page",
+		Securities:  w.figi.securities(w.db, SecuritiesSettings{Now: now, Log: log}),
+		ShareCounts: w.sec.shareCounts(w.db, ShareCountsSettings{Now: now, Log: log}),
+		Now:         now,
+		Log:         log,
+	})
+	return w
+}
+
+// publish puts a file on the SEC's page.
+func (w *world) publish(name string, filings ...[]filed) {
+	w.t.Helper()
+	w.sec.files[zipDir+name] = zipOf(w.t, slices.Concat(filings...))
+	w.sec.files["/page"] += `<a href="` + zipDir + name + `">13F</a>`
+}
+
+func (w *world) run(opts ImportOptions) (Report, error) {
+	if opts.Dir == "" {
+		opts.Dir = w.dir
+	}
+	if opts.Quarters == 0 {
+		opts.Quarters = 2
+	}
+	return w.im.Run(w.t.Context(), opts)
+}
+
+func (w *world) mustRun(opts ImportOptions) Report {
+	w.t.Helper()
+	r, err := w.run(opts)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return r
+}
+
+// downloads counts the requests for the file of the third quarter.
+func (w *world) downloads() int {
+	n := 0
+	for _, p := range w.sec.asked {
+		if p == zipDir+fileQ3 {
+			n++
+		}
+	}
+	return n
+}
+
+// lines is the result of a query that returns one text column.
+func (w *world) lines(query string) []string {
+	w.t.Helper()
+	rows, err := w.db.Query(context.Background(), query)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var s *string
+		if err := rows.Scan(&s); err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, deref(s))
+	}
+	if err := rows.Err(); err != nil {
+		w.t.Fatal(err)
+	}
+	return out
+}
+
+func (w *world) want(what, query string, want ...string) {
+	w.t.Helper()
+	if got := w.lines(query); !slices.Equal(got, want) {
+		w.t.Errorf("%s:\n got %q\nwant %q", what, got, want)
+	}
+}
+
+// wantHistory checks a holder's shares of AAA, oldest period first.
+func (w *world) wantHistory(manager, want string) {
+	w.t.Helper()
+	w.want("AAA held by "+manager,
+		`SELECT shares::text FROM own_holders WHERE symbol = 'AAA' AND manager_id = '`+manager+`'`, want)
+}
+
+// wantChange checks AAA's change columns for a quarter: percent, added, reduced,
+// opened, exited, did not report, split.
+func (w *world) wantChange(period, want string) {
+	w.t.Helper()
+	w.want("AAA change to "+period, `SELECT concat_ws(' ', coalesce(round(change_percent::numeric, 2)::text, '-'),
+		coalesce(added::text, '-'), coalesce(reduced::text, '-'), coalesce(opened::text, '-'),
+		coalesce(exited::text, '-'), coalesce(did_not_report::text, '-'), split_factor)
+		FROM own_stock_quarters WHERE symbol = 'AAA' AND period = '`+period+`'`, want)
+}
+
+func (w *world) dump() map[string][]string {
+	w.t.Helper()
+	out := map[string][]string{}
+	for _, table := range []string{"own_securities", "own_companies", "own_stocks", "own_stock_quarters", "own_holders", "own_managers"} {
+		out[table] = w.lines(`SELECT x::text FROM ` + table + ` x ORDER BY 1`)
+	}
+	return out
+}
+
+func TestImportTwiceIsTheSame(t *testing.T) {
+	w := newWorld(t)
+	q3Filings, q2Filings := crowd(60, q3, own(aaa, 100), own(bbb, 7), own("000000009", 3)), crowd(55, q2, own(aaa, 90), own(bbb, 7))
+	for i := range q3Filings {
+		// Many equal holdings: which 50 are kept must not depend on chance.
+		q3Filings[i].rows = append(q3Filings[i].rows, held{code: "000000008", shares: int64(i + 1), value: int64(i*13 + 5)})
+	}
+	w.publish(fileQ3, q3Filings)
+	w.publish(fileQ2, q2Filings)
+	r := w.mustRun(ImportOptions{})
+	if r.Skipped || r.Stocks != 2 || r.Holders < 100 || r.PeakBytes == 0 ||
+		!slices.EqualFunc(r.Periods, []time.Time{day(q2), day(q3)}, time.Time.Equal) {
+		t.Errorf("report = %+v", r)
+	}
+	first := w.dump()
+	for range 3 {
+		w.mustRun(ImportOptions{Force: true})
+		if again := w.dump(); !reflect.DeepEqual(first, again) {
+			t.Fatalf("a second run changed the rows:\n%v\n%v", first, again)
+		}
+	}
+	w.want("imports", `SELECT concat_ws(' ', newest_file, periods, rule_version) FROM own_imports ORDER BY id LIMIT 1`,
+		fileQ3+" {2026-06-30,2026-09-30} 1")
+	w.want("stocks", `SELECT concat_ws(' ', symbol, name, kind, cik, shares_outstanding, shares_as_of) FROM own_stocks ORDER BY 1`,
+		"AAA N AAA common 1 1000000 2026-10-20", "BBB N BBB common 2")
+	if n := w.downloads(); n != 1 {
+		t.Errorf("a finished zip was downloaded %d times", n)
+	}
+}
+
+func TestImportSkipsWhenNothingNew(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	w.publish(fileQ1, crowd(5, q1, own(aaa, 80)))
+	w.mustRun(ImportOptions{})
+
+	empty := t.TempDir()
+	w.sec.asked = nil
+	if r := w.mustRun(ImportOptions{Dir: empty}); !r.Skipped {
+		t.Errorf("report = %+v, want skipped", r)
+	}
+	if !slices.Equal(w.sec.asked, []string{"/page"}) {
+		t.Errorf("asked the SEC for %q", w.sec.asked)
+	}
+	// Another number of periods is another result, and only the last run counts.
+	for _, quarters := range []int{3, 2} {
+		if r := w.mustRun(ImportOptions{Quarters: quarters}); r.Skipped || len(r.Periods) != quarters {
+			t.Errorf("%d quarters: report = %+v", quarters, r)
+		}
+	}
+	if _, err := w.db.Exec(t.Context(), `UPDATE own_imports SET rule_version = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if r := w.mustRun(ImportOptions{}); r.Skipped {
+		t.Error("skipped although the rules changed")
+	}
+}
+
+func TestImportFailureKeepsOldNumbers(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	w.publish(fileQ1, crowd(5, q1, own(aaa, 80)))
+	w.mustRun(ImportOptions{})
+	before := w.dump()
+
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	whole := w.sec.files[zipDir+fileQ3]
+	w.sec.files[zipDir+fileQ3] = busy
+	var status *edgar.StatusError
+	if _, err := w.run(ImportOptions{}); !errors.As(err, &status) || status.Code != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want the 503", err)
+	}
+	if n := w.downloads(); n != 4 {
+		t.Errorf("tried %d times", n)
+	}
+	// Nor does a run that fails after matching the codes and before the write.
+	w.sec.files[zipDir+fileQ3] = whole
+	w.sec.files[framesQ3] = serverError
+	if _, err := w.run(ImportOptions{}); err == nil {
+		t.Fatal("no share counts, and no error")
+	}
+	after := w.dump()
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("a failed run changed the rows:\n%v\n%v", before, after)
+	}
+	w.want("imports", `SELECT newest_file FROM own_imports`, fileQ2)
+
+	// The next run finds the SEC well again and starts where this one stopped.
+	delete(w.sec.files, framesQ3)
+	if r := w.mustRun(ImportOptions{}); r.Skipped {
+		t.Error("the run after a failed one was skipped")
+	}
+	w.want("newest", `SELECT newest_file FROM own_imports ORDER BY id DESC LIMIT 1`, fileQ3)
+	w.want("shares", `SELECT shares::text FROM own_stock_quarters ORDER BY period`, "450", "500")
+	if n := w.downloads(); n != 5 {
+		t.Errorf("asked for the file %d times, want the 4 busy answers and one download", n)
+	}
+}
+
+func TestLateFilingLandsInItsQuarter(t *testing.T) {
+	w := newWorld(t)
+	late := hr("900", q2, own(aaa, 1000))
+	late.on = "2026-10-15"
+	more := hr("101", q2, own(aaa, 5))
+	more.amendment, more.on = "NEW HOLDINGS", "2026-10-15"
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)), []filed{late, more})
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	w.mustRun(ImportOptions{})
+	w.want("quarters", `SELECT concat_ws(' ', period, shares, price, filers) FROM own_stock_quarters ORDER BY period`,
+		"2026-06-30 1455 10 6", "2026-09-30 500 10 5")
+	w.wantHistory("900", "{1000,NULL}")
+	w.wantHistory("101", "{95,100}")
+	w.wantChange(q3, "9.89 5 0 0 0 1 1")
+	w.wantChange(q2, "- - - - - - 1")
+}
+
+func TestFilingInTwoFilesCountsOnce(t *testing.T) {
+	w := newWorld(t)
+	twice := hr("900", q2, own(aaa, 1000))
+	twice.accession = "0000000900-26-000001"
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)), []filed{twice})
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)), []filed{twice})
+	w.mustRun(ImportOptions{})
+	w.wantHistory("900", "{1000,NULL}")
+}
+
+func TestUnfinishedQuarterIsHidden(t *testing.T) {
+	w := newWorld(t)
+	early := crowd(5, "2026-12-31", own(aaa, 777))
+	older := crowd(5, q1, own(aaa, 555))
+	for i := range early {
+		early[i].on, older[i].on = "2026-11-30", "2026-11-30"
+	}
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)), early, older)
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	r := w.mustRun(ImportOptions{})
+	if len(r.Periods) != 2 {
+		t.Errorf("periods = %v", r.Periods)
+	}
+	w.want("quarters", `SELECT concat_ws(' ', period, shares) FROM own_stock_quarters ORDER BY period`,
+		"2026-06-30 450", "2026-09-30 500")
+	w.wantHistory("101", "{90,100}")
+}
+
+func TestTopFiftyKeepsLeavers(t *testing.T) {
+	w := newWorld(t)
+	seller := hr("901", q3, own(bbb, 1))
+	notice := hr("902", q3)
+	notice.typ = "13F-NT"
+	w.publish(fileQ3, crowd(60, q3, own(aaa, 100), own(bbb, 1)), []filed{seller, notice, hr("903", q3, own(aaa, 1))})
+	w.publish(fileQ2, crowd(60, q2, own(aaa, 100)),
+		[]filed{hr("901", q2, own(aaa, 5000)), hr("902", q2, own(aaa, 4000)), hr("903", q2, own(aaa, 1))})
+	w.mustRun(ImportOptions{})
+	w.wantHistory("901", "{5000,0}")
+	w.wantHistory("902", "{4000,NULL}")
+	w.want("leavers' books", `SELECT concat_ws(' ', manager_id, book_percent) FROM own_holders
+		WHERE manager_id IN ('901', '902') ORDER BY 1`, "901 0", "902")
+	// The 50 of now, and of the 50 before, those not among them.
+	w.want("holders", `SELECT count(*)::text FROM own_holders WHERE symbol = 'AAA'`, "52")
+	w.want("the smallest", `SELECT manager_id FROM own_holders WHERE manager_id = '903'`)
+	w.want("unnamed holders", `SELECT manager_id FROM own_holders h
+		WHERE NOT EXISTS (SELECT 1 FROM own_managers m WHERE m.id = h.manager_id)`)
+	w.want("managers without holdings", `SELECT id FROM own_managers m
+		WHERE NOT EXISTS (SELECT 1 FROM own_holders h WHERE m.id = h.manager_id)`)
+}
+
+func TestTwoCodesOneSymbol(t *testing.T) {
+	w := newWorld(t)
+	both := hr("900", q3, own(aaa, 30), own(aaaNew, 12))
+	both.name = "CAF\xe9 CAPITAL" // Postgres takes only valid UTF-8
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)), []filed{both},
+		[]filed{hr("910", q3, own(aaaNew, 1)), hr("911", q3, own(aaaNew, 1)), hr("912", q3, own(aaaNew, 1)), hr("913", q3, own(aaaNew, 1))})
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 100)))
+	r := w.mustRun(ImportOptions{})
+	if r.Stocks != 1 {
+		t.Errorf("stocks = %d", r.Stocks)
+	}
+	w.want("newest", `SELECT concat_ws(' ', symbol, shares, filers) FROM own_stock_quarters WHERE period = '2026-09-30'`, "AAA 546 10")
+	w.wantHistory("900", "{NULL,42}")
+	w.want("book", `SELECT book_percent::text FROM own_holders WHERE manager_id = '900'`, "100")
+	w.want("name", `SELECT name FROM own_managers WHERE id = '900'`, "CAF CAPITAL")
+}
+
+func TestCodeChangeIsNotAnExit(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(6, q3, own(aaaNew, 110)))
+	w.publish(fileQ2, crowd(6, q2, own(aaa, 100)))
+	w.mustRun(ImportOptions{})
+	w.wantChange(q3, "10.00 6 0 0 0 0 1")
+	w.wantHistory("101", "{100,110}")
+}
+
+// A reverse split usually comes with a new code. Nobody bought or sold.
+func TestCodeChangeWithAReverseSplit(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(12, q3, held{code: aaaNew, shares: 100, value: 4000}))
+	w.publish(fileQ2, crowd(12, q2, own(aaa, 400)))
+	w.mustRun(ImportOptions{})
+	w.wantChange(q3, "0.00 0 0 0 0 0 0.25")
+	w.wantHistory("101", "{100,100}")
+}
+
+func TestVanguardsMoveIsNotAnExit(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 100)), []filed{
+		{cik: "2100119", name: "VANGUARD CAPITAL MGMT", period: q2, on: "2026-08-10", rows: []held{own(aaa, 700)}},
+		{cik: "2100121", name: "VANGUARD PORTFOLIO MGMT", period: q2, on: "2026-08-10", rows: []held{own(aaa, 350)}},
+	})
+	w.publish(fileQ1, crowd(5, q1, own(aaa, 100)), []filed{
+		{cik: "102909", name: "VANGUARD GROUP INC", period: q1, on: "2026-05-10", rows: []held{own(aaa, 1000)}},
+	})
+	w.mustRun(ImportOptions{})
+	w.wantChange(q2, "3.33 1 0 0 0 0 1")
+	w.wantHistory("vanguard", "{1000,1050}")
+	w.want("name", `SELECT name FROM own_managers WHERE id = 'vanguard'`, "Vanguard")
+	// The number of filers counts filings' managers, not groups.
+	w.want("filers", `SELECT filers::text FROM own_stock_quarters ORDER BY period`, "6", "7")
+	if strings.Contains(w.logs.String(), "level=WARN") {
+		t.Errorf("logs = %s", w.logs)
+	}
+}
+
+// 4:1 in the older quarter and 2:1 in the newest.
+func TestSplitPutsHistoryInNewUnits(t *testing.T) {
+	w := newWorld(t)
+	at := func(price, shares int64) held { return held{code: aaa, shares: shares, value: shares * price} }
+	w.publish(fileQ3, crowd(12, q3, at(5, 800)), []filed{hr("901", q3, at(5, 960))})
+	w.publish(fileQ2, crowd(12, q2, at(10, 400)), []filed{hr("900", q2, at(10, 8000)), hr("901", q2, at(10, 400))})
+	w.publish(fileQ1, crowd(12, q1, at(40, 100)), []filed{hr("900", q1, at(40, 2000)), hr("901", q1, at(40, 100))})
+	w.mustRun(ImportOptions{Quarters: 3})
+	w.wantHistory("101", "{800,800,800}")
+	w.wantHistory("901", "{800,800,960}")
+	w.wantHistory("900", "{16000,16000,NULL}")
+	w.wantChange(q2, "0.00 0 0 0 0 0 4")
+	w.wantChange(q3, "1.54 1 0 0 0 1 2")
+	w.want("as reported", `SELECT concat_ws(' ', shares, price) FROM own_stock_quarters ORDER BY period`,
+		"3300 40", "13200 10", "10560 5")
+}
+
+func TestShareCountInTheNewestUnits(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(12, q3, held{code: aaa, shares: 400, value: 4000}, own(bbb, 5)))
+	w.publish(fileQ2, crowd(12, q2, held{code: aaa, shares: 100, value: 4000}, own(bbb, 5)))
+	// Counted before the split of the newest quarter.
+	w.sec.files[framesQ3] = `{"data":[{"cik":1,"entityName":"A Inc","end":"2026-06-20","val":1000000},
+		{"cik":2,"entityName":"B Inc","end":"2026-10-20","val":2000000}]}`
+	w.mustRun(ImportOptions{})
+	w.want("shares outstanding", `SELECT concat_ws(' ', symbol, shares_outstanding) FROM own_stocks ORDER BY 1`,
+		"AAA 4000000", "BBB 2000000")
+}
+
+func TestBookPercentIgnoresOptions(t *testing.T) {
+	w := newWorld(t)
+	const other, rare = "000000008", "000000009" // no stock, and held by one manager only
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100), held{code: other, shares: 10, value: 300}), []filed{hr("900", q3,
+		// The value is in thousands by mistake; the median price is $10.
+		held{code: aaa, shares: 100, value: 1},
+		held{code: aaa, shares: 100_000, value: 1_000_000, option: "Call"},
+		held{code: bbb, shares: 100_000, value: 1_000_000, option: "Put"},
+		held{code: other, shares: 100, value: 3000},
+		own(rare, 5000),
+		own(bbb, 5000), // a stock with five filers last quarter only
+	)})
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 100), own(bbb, 1)))
+	w.mustRun(ImportOptions{})
+	w.want("book", `SELECT book_percent::text FROM own_holders WHERE manager_id = '900'`, "25")
+	w.wantHistory("900", "{NULL,100}")
+}
+
+func TestOnlyCoveredKindsBecomeStocks(t *testing.T) {
+	w := newWorld(t)
+	kinds := map[string]string{
+		"000000011": match("ADR", "ADR"), "000000012": match("ETF", "ETP"), "000000013": match("WAR", "Equity WRT"),
+		// One symbol under two kinds is common.
+		"000000014": match("MIX", "ADR"), "000000015": match("MIX", "Common Stock"),
+		"000000016": `{"error":"refused"}`, "000000017": "",
+	}
+	w.figi.tickers = `{"fields":["cik","ticker"],"data":[[1,"AAA"],[2,"BBB"],[3,"MIX"],[1,"ADR"]]}`
+	rows := []held{own(aaa, 100)}
+	for code, answer := range kinds {
+		w.figi.answers[code] = answer
+		rows = append(rows, own(code, 10))
+	}
+	slices.SortFunc(rows, func(a, b held) int { return strings.Compare(a.code, b.code) })
+	w.publish(fileQ3, crowd(5, q3, rows...), []filed{hr("900", q3, own(aaa, 1), own(bbb, 1))})
+	w.publish(fileQ2, crowd(4, q2, rows...), crowd(5, q2, own(bbb, 1)))
+	w.mustRun(ImportOptions{})
+	// BBB had five filers last quarter and has one now.
+	// An ADR has other units than its company's share count.
+	w.want("stocks", `SELECT concat_ws(' ', symbol, kind, cik, shares_outstanding) FROM own_stocks ORDER BY 1`,
+		"AAA common 1 1000000", "ADR adr 1", "ETF etf", "MIX common 3")
+	w.want("quarters", `SELECT DISTINCT symbol FROM own_stock_quarters ORDER BY 1`, "AAA", "ADR", "ETF", "MIX")
+	w.want("holders", `SELECT DISTINCT symbol FROM own_holders ORDER BY 1`, "AAA", "ADR", "ETF", "MIX")
+	if sent := w.figi.sent(); sent[0] != aaa || !slices.Contains(sent, bbb) {
+		t.Errorf("asked OpenFIGI for %q, want the most held first", sent)
+	}
+	if got := w.logs.String(); strings.Contains(got, "0000000") {
+		t.Errorf("a security code in the log: %s", got)
+	}
+	if want := "companies_without_count=1"; !strings.Contains(w.logs.String(), want) {
+		t.Errorf("no %s in the log: %s", want, w.logs)
+	}
+}
+
+func TestQuarterWithoutHolders(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(bbb, 100)))
+	w.publish(fileQ1, crowd(5, q1, own(aaa, 50)))
+	w.mustRun(ImportOptions{Quarters: 3})
+	w.want("quarters", `SELECT period::text FROM own_stock_quarters ORDER BY 1`, q1, q3)
+	w.wantChange(q3, "- 0 0 5 0 0 1")
+	w.wantHistory("101", "{50,0,100}")
+}
+
+func TestBigChangesAreLogged(t *testing.T) {
+	w := newWorld(t)
+	const big = 6_000_000_000 // $60B
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)), []filed{
+		{cik: "900", name: "ARRIVES LLC", period: q3, on: "2026-11-10", rows: []held{own(aaa, big)}},
+		{cik: "902", name: "SMALL LLC", period: q3, on: "2026-11-10", rows: []held{own(aaa, 5)}},
+		{cik: "2100119", period: q3, on: "2026-11-10", rows: []held{own(aaa, 700)}},
+	})
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 100)), []filed{
+		{cik: "901", name: "LEAVES LLC", period: q2, on: "2026-08-10", rows: []held{own(aaa, big)}},
+		{cik: "2100119", period: q2, on: "2026-08-10", rows: []held{own(aaa, 700)}},
+		{cik: "2100121", period: q2, on: "2026-08-10", rows: []held{own(aaa, 300)}},
+	})
+	w.mustRun(ImportOptions{})
+	logs := w.logs.String()
+	for _, want := range []string{"ARRIVES LLC", "LEAVES LLC", "manager=Vanguard"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("no %q in the log", want)
+		}
+	}
+	if strings.Contains(logs, "SMALL LLC") {
+		t.Errorf("a small manager was logged: %s", logs)
+	}
+}
+
+func TestBrokenZipIsDownloadedAgain(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90)))
+	if err := os.WriteFile(filepath.Join(w.dir, fileQ3), []byte("not a zip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.mustRun(ImportOptions{})
+	if n := w.downloads(); n != 1 {
+		t.Errorf("downloaded %d times", n)
+	}
+
+	w.sec.files[zipDir+fileQ3], w.sec.asked = "still not a zip", nil
+	if _, err := w.run(ImportOptions{Dir: filepath.Join(t.TempDir(), "new"), Force: true}); err == nil {
+		t.Error("a file that never opens is no error")
+	}
+	if n := w.downloads(); n != 2 {
+		t.Errorf("downloaded %d times, want 2", n)
+	}
+}
+
+func TestImportRunsAlone(t *testing.T) {
+	w := newWorld(t)
+	var r Report
+	var err error
+	joblock.RunAsLeader(t.Context(), w.db, slog.New(slog.DiscardHandler), "ownership_import", func(context.Context) {
+		r, err = w.run(ImportOptions{})
+	})
+	if err != nil || !r.Skipped || len(w.sec.asked) != 0 {
+		t.Errorf("report = %+v, %v after asking for %q", r, err, w.sec.asked)
+	}
+	if !strings.Contains(w.logs.String(), "another run") {
+		t.Errorf("logs = %s", w.logs)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if r, err := w.im.Run(canceled, ImportOptions{Quarters: 2, Dir: w.dir}); !errors.Is(err, context.Canceled) || r.Skipped {
+		t.Errorf("canceled: %+v, %v", r, err)
+	}
+}
+
+func TestChooseFiles(t *testing.T) {
+	links := func(names ...string) (out []thirteenf.Link) {
+		for _, n := range names {
+			out = append(out, thirteenf.Link{Name: n})
+		}
+		return out
+	}
+	files, periods, err := chooseFiles(links(fileQ3, fileQ2, fileQ1), 2)
+	if err != nil || !slices.Equal(files, links(fileQ3, fileQ2)) ||
+		!slices.EqualFunc(periods, []time.Time{day(q3), day(q2)}, time.Time.Equal) {
+		t.Errorf("chooseFiles = %v %v %v", files, periods, err)
+	}
+	const q4 = "01dec2025-28feb2026_form13f.zip"
+	if _, periods, err := chooseFiles(links(fileQ1, q4), 2); err != nil || !periods[1].Equal(day("2025-12-31")) {
+		t.Errorf("over the new year: %v %v", periods, err)
+	}
+	for name, l := range map[string][]thirteenf.Link{
+		"too few files": links(fileQ3),
+		"a gap":         links(fileQ3, fileQ1),
+	} {
+		if _, _, err := chooseFiles(l, 2); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestImportOptions(t *testing.T) {
+	for _, o := range []ImportOptions{{Quarters: 1, Dir: "x"}, {Quarters: 13, Dir: "x"}, {Quarters: 8}} {
+		if o.Validate() == nil {
+			t.Errorf("%+v accepted", o)
+		}
+	}
+	for _, quarters := range []int{2, 12} {
+		if err := (ImportOptions{Quarters: quarters, Dir: "x"}).Validate(); err != nil {
+			t.Error(err)
+		}
+	}
+}

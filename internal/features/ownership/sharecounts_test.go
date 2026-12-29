@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -148,8 +149,11 @@ func TestFilingCountOneClassless(t *testing.T) {
 	}
 }
 
-// serverError as a file's body makes the stub answer 500.
-const serverError = "500"
+// serverError and busy as a file's body make the stub answer 500 and 503.
+const (
+	serverError = "500"
+	busy        = "503"
+)
 
 // secStub answers like data.sec.gov and the EDGAR archive.
 type secStub struct {
@@ -168,8 +172,9 @@ func newSECStub(t *testing.T, files map[string]string) *secStub {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.asked = append(s.asked, r.URL.Path)
-		if s.files[r.URL.Path] == serverError {
-			w.WriteHeader(http.StatusInternalServerError)
+		if body := s.files[r.URL.Path]; body == serverError || body == busy {
+			code, _ := strconv.Atoi(body)
+			w.WriteHeader(code)
 			return
 		}
 		if s.onAsk != nil {

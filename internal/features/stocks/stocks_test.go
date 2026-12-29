@@ -2,6 +2,7 @@ package stocks_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"reflect"
@@ -32,7 +33,14 @@ func (f *fakeMarket) Analysis(_ context.Context, symbol string, _ marketdata.Ana
 	f.analyzed = append(f.analyzed, symbol)
 	f.mu.Unlock()
 	price, mcap, shares := 100.0, 1e9, 1e7
-	return marketdata.StockAnalysisMetricsResponse{Symbol: symbol, CurrentPrice: &price, MarketCap: &mcap, SharesOutstanding: &shares}, nil
+	res := marketdata.StockAnalysisMetricsResponse{Symbol: symbol, CurrentPrice: &price, MarketCap: &mcap, SharesOutstanding: &shares}
+	// Only AAPL has reported revenue, so only it can be projected.
+	if symbol == "AAPL" {
+		res.YearlyProjections = []marketdata.YearlyProjectionResponse{
+			{Year: 2027, Revenue: 110e6, RevenueGrowth: 0.1, NetIncome: 22e6, NetIncomeGrowth: 0.1, NetMargin: 0.2, EPS: 2.2},
+		}
+	}
+	return res, nil
 }
 
 func (f *fakeMarket) Profile(_ context.Context, symbol string) (marketdata.CompanyProfileResponse, error) {
@@ -762,6 +770,27 @@ func TestStockInsightsDeterministicAndExcludesPrimary(t *testing.T) {
 	// The legacy route reserves "symbol" itself, and the trie never backtracks.
 	if r := e.app.Do("GET", "/v1/stocks/symbol/insights", token, nil); r.Status != 404 {
 		t.Fatalf("%d", r.Status)
+	}
+}
+
+// Vapor filled this gap with revenue = 22% of market value and drew bear, base
+// and bull prices from it. The list is empty, not null: installed iPhones
+// decode a required array and show "unavailable".
+func TestStockInsightsWithoutRevenueHasNoProjections(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.premiumUser(t, "insightsnorev")
+	r := e.app.Do("GET", "/v1/stocks/symbol/NOVA/insights", token, nil)
+	var out struct {
+		Profile             map[string]any  `json:"profile"`
+		ProjectionScenarios json.RawMessage `json:"projectionScenarios"`
+	}
+	r.JSON(t, &out)
+	if r.Status != 200 || string(out.ProjectionScenarios) != "[]" {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	// What is known still comes through.
+	if out.Profile["currentPrice"] != 100.0 || out.Profile["marketCap"] != 1e9 {
+		t.Fatalf("%+v", out.Profile)
 	}
 }
 

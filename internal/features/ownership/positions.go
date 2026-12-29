@@ -365,8 +365,10 @@ type quarter struct {
 	first     []int     // stock s has positions[first[s]:first[s+1]]
 	price     []float64 // of each stock, 0 when unknown
 	// worth is the value of each key's positions in units with a trusted price.
-	// It is nil for a quarter loaded without books.
-	worth []float64
+	// It is nil for a quarter loaded without books. Doubtful positions are not
+	// in it unless confirmed.
+	worth  []float64
+	doubts map[int][]doubt // by stock
 }
 
 // load reads a period's positions in the stocks, and with books also those in
@@ -426,7 +428,7 @@ func merge(positions []position) []position {
 
 // quarter finds where each stock is, and the prices.
 func (d *dataset) quarter(positions []position, stocks int, books bool) *quarter {
-	q := &quarter{positions: positions, first: make([]int, stocks+1), price: make([]float64, stocks)}
+	q := &quarter{positions: positions, first: make([]int, stocks+1), price: make([]float64, stocks), doubts: map[int][]doubt{}}
 	if books {
 		q.worth = make([]float64, len(d.keys))
 	}
@@ -443,12 +445,18 @@ func (d *dataset) quarter(positions []position, stocks int, books bool) *quarter
 			q.first[next] = start
 		}
 		price := MedianPrice(points)
+		var doubts []doubt
 		if int(unit) < stocks {
 			q.price[unit] = price
+			if doubts = doubtful(positions[start:end], price); len(doubts) > 0 {
+				q.doubts[int(unit)] = doubts
+			}
 		}
 		if books && end-start >= minFilers {
 			for _, p := range positions[start:end] {
-				q.worth[d.managers[p.manager]] += float64(p.shares) * price
+				if !amongDoubts(doubts, p.manager) {
+					q.worth[d.managers[p.manager]] += float64(p.shares) * price
+				}
 			}
 		}
 		if int(unit) < stocks {
@@ -475,7 +483,7 @@ func (d *dataset) holdings(q *quarter, stock int, into map[string]int64) {
 	}
 }
 
-// hasFiled reports which keys filed for a period.
-func (d *dataset) hasFiled(period int) func(key string) bool {
-	return func(key string) bool { return d.filed[period][d.keyAt[key]] }
+// hasFiled reports which keys filed for a period, other than those in except.
+func (d *dataset) hasFiled(period int, except []string) func(key string) bool {
+	return func(key string) bool { return d.filed[period][d.keyAt[key]] && !slices.Contains(except, key) }
 }

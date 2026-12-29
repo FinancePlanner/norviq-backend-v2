@@ -13,7 +13,11 @@
 -- filers from an unknown symbol. The newest own_imports row describes the five:
 -- periods lists the quarter ends, oldest first, and own_holders.shares has one
 -- element for each, in the newest period's share units: 0 when the manager
--- reported but did not hold the stock, null when it did not report.
+-- reported but did not hold the stock, null when it did not report or reported
+-- a number that cannot be right: 1% or more of all the stock's shares, with a
+-- value that does not match, and nothing like it in the quarters beside it.
+-- Such a holding is in no number of own_stock_quarters either, except that
+-- did_not_report counts it.
 -- own_stocks.shares_outstanding is in those units too, and null with its date
 -- and source when institutions would hold more than 150% of it.
 -- own_stock_quarters is as reported at the time; split_factor is the split

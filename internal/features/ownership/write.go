@@ -118,12 +118,11 @@ func oldestFirstShares(shares []int64) []*int64 {
 	return out
 }
 
-func book(percent *float64) *float32 {
-	if percent == nil {
+func book(percent float32) *float32 {
+	if percent < 0 {
 		return nil
 	}
-	v := float32(*percent)
-	return &v
+	return &percent
 }
 
 // outstanding is a company's shares outstanding in the newest period's units.

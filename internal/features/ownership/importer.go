@@ -247,7 +247,8 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 		"from", report.Periods[0].Format(time.DateOnly), "to", periods[0].Format(time.DateOnly), "periods", len(periods),
 		"stocks", report.Stocks, "holders", report.Holders,
 		"complete", report.Complete, "refused_codes", refused, "failed_companies", unread.Failed, "malformed_reports", unread.Malformed,
-		"companies_without_count", without, "unusable_counts", unusable, "stocks_without_company", unlisted,
+		"companies_without_count", without, "unusable_counts", unusable,
+		"doubtful_positions", h.doubtful, "confirmed_positions", h.confirmed, "stocks_without_company", unlisted,
 		"peak_mb", report.PeakBytes>>20, "took", time.Since(started).Round(time.Second))
 	return report, nil
 }

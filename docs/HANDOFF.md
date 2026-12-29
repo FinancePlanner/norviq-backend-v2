@@ -28,7 +28,7 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 - [x] Comparing quarters: `internal/features/ownership/compute.go`, `groups.go`
 - [x] Tables, stock matching, share counts: migration `00021`, `securities.go`, `sharecounts.go`
 - [x] Import command, written: `norviq-api ownership-import --dir DIR --quarters 8`
-- [ ] Import command, reviewed by someone who did not write it
+- [x] Import command, reviewed by someone who did not write it
 - [ ] Real import of 2 quarters on a laptop, compared with sec.gov for NVDA, CRWV, BETA, GOOGL and BRK.B
 - [ ] `DataMeta`, the shared source line type: `internal/platform/datameta` (plan Task 7)
 - [ ] Routes under `/v1/ownership`, with the flag and OpenAPI (plan Task 8)
@@ -43,9 +43,9 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 
 ### Known problems to settle before merging
 
-- [ ] A reverse split with a new security code: if OpenFIGI no longer knows the old code, the stock shows a huge false rise (Marqeta, Hospitality Properties).
-- [ ] Janus Henderson (CIK 1274173) appears while Jupiter Topco (2146052) vanishes, with about the same total. If it is one firm, `groups.go` needs it. SG Americas (1313360) also vanished.
-- [ ] `--quarters 12` fails: two older SEC files map to the same quarter. 8 is what production needs.
+- [x] A reverse split with a new security code showed a huge false rise (Marqeta, Hospitality Properties). `joinRetired` in `positions.go` now joins the old code, for common stocks only. Check `joined_codes` in the log of a real run.
+- [x] Janus Henderson filed one quarter as Jupiter Topco; `groups.go` joins them. SG Americas (1313360) had not filed for September 2026, so it shows as "did not report".
+- [x] `--quarters` goes up to 8. Two older SEC files map to the same quarter, so 12 failed.
 - [ ] Table size after repeated runs: about half of `own_holders` was dead rows.
 
 ### What the numbers should be
@@ -61,4 +61,4 @@ For 30 September 2026: BETA 231 filers, 143,731,459 shares, 61.2% of 234,963,092
 - A share count can come from before or after a split. `own_companies` keeps the raw count and `split_after`. When the two cannot be told apart there is no percentage.
 - The SEC allows 10 requests a second for one address and blocks clients that do not name themselves. The client keeps to 2 a second; do not lower `MinGap`.
 - Never return or log a CUSIP code.
-- Without an OpenFIGI key the first matching takes most of an hour. A stopped run continues where it was.
+- Without an OpenFIGI key the first matching takes most of an hour. A stopped run continues where it was, and a run with gaps is stored but tried again next time (`own_imports.complete`).

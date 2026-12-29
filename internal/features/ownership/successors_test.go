@@ -170,6 +170,7 @@ func TestSuccessorGivesAStockOnePast(t *testing.T) {
 	if got := w.logs.String(); !strings.Contains(got, "joined_successors=1") {
 		t.Errorf("logs = %s", got)
 	}
+	w.want("filers", `SELECT filers::text FROM own_stock_quarters ORDER BY period`, "50", "250")
 }
 
 // The new shares can be worth any part of the old ones. The price here stays the

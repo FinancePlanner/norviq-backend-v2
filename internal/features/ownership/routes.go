@@ -1,6 +1,7 @@
 package ownership
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/url"
@@ -178,10 +179,13 @@ func (f filings) meta(now time.Time) datameta.Meta {
 	}
 }
 
-// asked is a symbol a caller or a user's list named.
+// asked is a symbol a caller or a user's list named. An answer about a covered
+// stock says symbol, any other one says written: asking for that again then
+// gives the same answer.
 type asked struct {
-	symbol string // the way it is stored
-	abroad bool   // it was written with an exchange
+	symbol  string // the way it is stored
+	written string // trimmed and in upper case
+	abroad  bool   // written with an exchange
 }
 
 func pathSymbol(c *echo.Context) (asked, error) {
@@ -198,21 +202,21 @@ func pathSymbol(c *echo.Context) (asked, error) {
 
 // usableSymbol reads a symbol. ok is false when it cannot be one.
 func usableSymbol(raw string) (a asked, ok bool) {
-	symbol := symbolOf(strings.TrimSpace(raw))
+	written := strings.ToUpper(strings.TrimSpace(raw))
+	symbol := symbolOf(written)
 	odd := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' }
-	return asked{symbol, listedAbroad(raw)}, symbol != "" && len(symbol) <= maxSymbol && !strings.ContainsFunc(symbol, odd)
+	return asked{symbol, written, listedAbroad(written)}, symbol != "" && len(symbol) <= maxSymbol && !strings.ContainsFunc(symbol, odd)
 }
 
-// listedAbroad reports whether a symbol, as it was written, names an exchange:
+// listedAbroad reports whether a symbol as it was written names an exchange:
 // every suffix after a dot does, but for the share classes A and B. BTC-USD and
 // BAC-PL do not.
-func listedAbroad(raw string) bool {
-	raw = strings.ToUpper(strings.TrimSpace(raw))
-	dot := strings.LastIndexByte(raw, '.')
+func listedAbroad(written string) bool {
+	dot := strings.LastIndexByte(written, '.')
 	if dot <= 0 {
 		return false
 	}
-	suffix := raw[dot+1:]
+	suffix := written[dot+1:]
 	return suffix != "" && suffix != "A" && suffix != "B"
 }
 
@@ -263,8 +267,8 @@ func lookUp(ctx context.Context, q *ownershipdb.Queries, symbols []asked, in *fi
 	return covered, coverage, nil
 }
 
-// symbolsOf lists what a user holds and watches, each symbol once, in order. One
-// written both with an exchange and without counts as with.
+// symbolsOf lists what a user holds and watches, each symbol once, in order. Of
+// several spellings of one it keeps one, with an exchange if there is such.
 // Symbols that no US stock can have, such as those of indexes, are left out.
 func symbolsOf(ctx context.Context, q *ownershipdb.Queries, user uuid.UUID, held, watched bool) ([]asked, error) {
 	var raw []string
@@ -288,13 +292,13 @@ func symbolsOf(ctx context.Context, q *ownershipdb.Queries, user uuid.UUID, held
 		}
 	}
 	slices.SortFunc(out, func(a, b asked) int {
-		if c := strings.Compare(a.symbol, b.symbol); c != 0 || a.abroad == b.abroad {
-			return c
+		if a.symbol == b.symbol && a.abroad != b.abroad {
+			if a.abroad {
+				return -1
+			}
+			return 1
 		}
-		if a.abroad {
-			return -1
-		}
-		return 1
+		return cmp.Or(strings.Compare(a.symbol, b.symbol), strings.Compare(a.written, b.written))
 	})
 	out = slices.CompactFunc(out, func(a, b asked) bool { return a.symbol == b.symbol })
 	return out[:min(len(out), maxYours)], nil
@@ -316,13 +320,15 @@ func yours(ctx context.Context, q *ownershipdb.Queries, symbols []asked, in *fil
 		}
 	}
 	out := make([]stockLine, len(symbols))
-	for i, s := range namesOf(symbols) {
-		change := changes[s]
-		out[i] = stockLine{
-			Symbol: s, Name: covered[s].Name, Coverage: coverage[s],
-			ChangePercent: percent(change.ChangePercent), Added: change.Added, Reduced: change.Reduced,
+	for i, s := range symbols {
+		out[i] = stockLine{Symbol: s.written, Coverage: coverage[s.symbol]}
+		if stock, ok := covered[s.symbol]; ok {
+			change := changes[s.symbol]
+			out[i].Symbol, out[i].Name = s.symbol, stock.Name
+			out[i].ChangePercent, out[i].Added, out[i].Reduced = percent(change.ChangePercent), change.Added, change.Reduced
 		}
 	}
+	slices.SortFunc(out, func(a, b stockLine) int { return strings.Compare(a.Symbol, b.Symbol) })
 	return out, nil
 }
 

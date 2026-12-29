@@ -304,13 +304,12 @@ func TestStockNotCovered(t *testing.T) {
 	a := newAPI(t)
 	check := func(when, symbol, want string) {
 		t.Helper()
-		shown := strings.ReplaceAll(symbol, "-", ".")
 		body := a.get(stockPath+symbol, &stockDTO{})
-		if exact := `{"symbol":"` + shown + `","coverage":"` + want + `"}`; body != exact {
+		if exact := `{"symbol":"` + symbol + `","coverage":"` + want + `"}`; body != exact {
 			t.Errorf("%s: %s, want %s", when, body, exact)
 		}
 		body = a.get(stockPath+symbol+"/holders", &holdersDTO{})
-		if exact := `{"symbol":"` + shown + `","coverage":"` + want + `","holders":[]}`; body != exact {
+		if exact := `{"symbol":"` + symbol + `","coverage":"` + want + `","holders":[]}`; body != exact {
 			t.Errorf("%s: %s, want %s", when, body, exact)
 		}
 	}
@@ -507,7 +506,7 @@ func TestOverviewYours(t *testing.T) {
 
 	var got overviewDTO
 	body := a.get(overviewPath, &got)
-	want := "AAPL pending, BETA pending, BRK.B pending, BTC.USD pending, FEW pending, MC.PA region_not_covered, SAP.DE region_not_covered, ZZZZ pending"
+	want := "AAPL pending, BETA pending, BRK-B pending, BTC-USD pending, FEW pending, MC.PA region_not_covered, SAP.DE region_not_covered, ZZZZ pending"
 	if got.Status != "pending" || linesOf(got.Yours) != want || strings.Contains(body, "meta") ||
 		!strings.Contains(body, `"added":[],"reduced":[]`) {
 		t.Errorf("pending: %s", body)
@@ -516,7 +515,7 @@ func TestOverviewYours(t *testing.T) {
 	seedImport(t, a.Deps.DB, []string{q2, q3}, beta(), two("BRK.B", 1067983, 1000, 200, 100))
 	got = overviewDTO{}
 	body = a.get(overviewPath, &got)
-	want = "AAPL unknown_symbol, BETA covered 25.6, BRK.B covered -50, BTC.USD unknown_symbol, FEW too_few_filers, " +
+	want = "AAPL unknown_symbol, BETA covered 25.6, BRK.B covered -50, BTC-USD unknown_symbol, FEW too_few_filers, " +
 		"MC.PA region_not_covered, SAP.DE region_not_covered, ZZZZ unknown_symbol"
 	if got.Status != "ready" || linesOf(got.Yours) != want || got.Meta == nil || got.Meta.AsOf != q3 {
 		t.Fatalf("ready: %s", body)
@@ -524,6 +523,33 @@ func TestOverviewYours(t *testing.T) {
 	if b := got.Yours[1]; b.Name == nil || *b.Name != "BETA Inc" || show(b.Added) != "3" || show(b.Reduced) != "2" {
 		t.Errorf("BETA: %+v", b)
 	}
+}
+
+// Opening a line gives the reason the line gave.
+func TestOverviewYoursAgreesWithStock(t *testing.T) {
+	a := newAPI(t)
+	a.hold(a.user, "stock", "BRK-B", "btc-usd", "MC.PA", " BAC-PL ")
+	a.watch(a.user, "active", "BRK.B", "BAC-PL", "BAC.C", "ZZZZ")
+	agree := func(want string) {
+		t.Helper()
+		var got overviewDTO
+		a.get(overviewPath, &got)
+		if s := linesOf(got.Yours); s != want {
+			t.Errorf("yours = %s, want %s", s, want)
+		}
+		for _, l := range got.Yours {
+			if s := a.stock(l.Symbol); s.Symbol != l.Symbol || s.Coverage != l.Coverage {
+				t.Errorf("%s %s in yours, %s %s on its own", l.Symbol, l.Coverage, s.Symbol, s.Coverage)
+			}
+			var h holdersDTO
+			if a.get(stockPath+l.Symbol+"/holders", &h); h.Symbol != l.Symbol || h.Coverage != l.Coverage {
+				t.Errorf("%s %s in yours, holders say %s %s", l.Symbol, l.Coverage, h.Symbol, h.Coverage)
+			}
+		}
+	}
+	agree("BAC-PL pending, BAC.C region_not_covered, BRK-B pending, BTC-USD pending, MC.PA region_not_covered, ZZZZ pending")
+	seedImport(t, a.Deps.DB, []string{q2, q3}, two("BRK.B", 1067983, 1000, 200, 100))
+	agree("BAC-PL unknown_symbol, BAC.C region_not_covered, BRK.B covered -50, BTC-USD unknown_symbol, MC.PA region_not_covered, ZZZZ unknown_symbol")
 }
 
 // Only open positions in active, actual portfolios.

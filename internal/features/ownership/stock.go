@@ -21,7 +21,7 @@ func readStock(ctx context.Context, q *ownershipdb.Queries, a asked, in *filings
 		return stockDTO{}, err
 	}
 	symbol := a.symbol
-	out := stockDTO{Symbol: symbol, Coverage: coverage[symbol]}
+	out := stockDTO{Symbol: a.written, Coverage: coverage[symbol]}
 	stock, ok := covered[symbol]
 	if !ok || in == nil {
 		return out, nil
@@ -56,7 +56,8 @@ func readStock(ctx context.Context, q *ownershipdb.Queries, a asked, in *filings
 			out.Note = noteAbove100
 		}
 	}
-	out.Name, out.Period, out.Institutions, out.Company = stock.Name, in.newest().Format(time.DateOnly), institutions, company
+	out.Symbol, out.Name = symbol, stock.Name
+	out.Period, out.Institutions, out.Company = in.newest().Format(time.DateOnly), institutions, company
 	return out, nil
 }
 

@@ -19,7 +19,7 @@ func readHolders(ctx context.Context, q *ownershipdb.Queries, a asked, in *filin
 		return holdersDTO{}, err
 	}
 	symbol := a.symbol
-	out := holdersDTO{Symbol: symbol, Coverage: coverage[symbol], Holders: []holderDTO{}}
+	out := holdersDTO{Symbol: a.written, Coverage: coverage[symbol], Holders: []holderDTO{}}
 	stock, ok := covered[symbol]
 	if !ok || in == nil {
 		return out, nil
@@ -40,7 +40,7 @@ func readHolders(ctx context.Context, q *ownershipdb.Queries, a asked, in *filin
 	if err != nil {
 		return holdersDTO{}, err
 	}
-	out.Period, out.TotalFilers = in.newest().Format(time.DateOnly), newest.Filers
+	out.Symbol, out.Period, out.TotalFilers = symbol, in.newest().Format(time.DateOnly), newest.Filers
 	if out.Holders, err = holdersOf(rows, in, newest.SplitFactor, company); err != nil {
 		return holdersDTO{}, fmt.Errorf("ownership: holders of %s: %w", symbol, err)
 	}

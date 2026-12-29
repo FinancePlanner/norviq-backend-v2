@@ -11518,7 +11518,9 @@ components:
       schema: { type: string, maxLength: 20 }
       description: >-
         Letters, digits and dots, in any case. A share class may be written
-        `BRK.B`, `BRK-B` or, percent-encoded, `BRK%2FB`; the answer says `BRK.B`.
+        `BRK.B`, `BRK-B` or, percent-encoded, `BRK%2FB`; when the stock is
+        covered, the answer says `BRK.B`. Any other suffix after a dot names an
+        exchange (`MC.PA`); after a dash it does not (`BTC-USD`).
     MacroCountryParam:
       name: country
       in: query
@@ -17027,7 +17029,10 @@ components:
       properties:
         symbol:
           type: string
-          description: In our spelling, with a dot before a share class.
+          description: >-
+            A covered stock in our spelling, with a dot before a share class
+            (`BRK.B`). Any other symbol as it was asked or saved, in upper case
+            (`BTC-USD`). Asking for it again gives the same `coverage`.
         name: { type: string }
         coverage:
           $ref: '#/components/schemas/OwnershipCoverage'
@@ -17050,7 +17055,10 @@ components:
       properties:
         symbol:
           type: string
-          description: In our spelling, with a dot before a share class.
+          description: >-
+            A covered stock in our spelling, with a dot before a share class
+            (`BRK.B`). Any other symbol as it was asked or saved, in upper case
+            (`BTC-USD`). Asking for it again gives the same `coverage`.
         name: { type: string }
         coverage:
           $ref: '#/components/schemas/OwnershipCoverage'
@@ -17176,7 +17184,10 @@ components:
       properties:
         symbol:
           type: string
-          description: In our spelling, with a dot before a share class.
+          description: >-
+            A covered stock in our spelling, with a dot before a share class
+            (`BRK.B`). Any other symbol as it was asked or saved, in upper case
+            (`BTC-USD`). Asking for it again gives the same `coverage`.
         coverage:
           $ref: '#/components/schemas/OwnershipCoverage'
         period:

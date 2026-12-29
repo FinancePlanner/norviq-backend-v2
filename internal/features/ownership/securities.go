@@ -1,0 +1,331 @@
+package ownership
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"norviq-api/internal/platform/edgar"
+	"norviq-api/internal/store/ownershipdb"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// The kinds a security is stored under.
+const (
+	KindCommon  = "common"
+	KindADR     = "adr"
+	KindETF     = "etf"
+	KindOther   = "other"
+	KindUnknown = "unknown" // OpenFIGI does not know the code
+)
+
+// Security is the stock behind a 13F security code. Symbol is empty when the
+// code is unknown, and CIK is 0 when the SEC lists no company for the symbol.
+type Security struct {
+	CUSIP, Symbol, Name, Kind string
+	CIK                       int64
+}
+
+const (
+	figiURL    = "https://api.openfigi.com/v3/mapping"
+	tickersURL = "https://www.sec.gov/files/company_tickers_exchange.json"
+	// OpenFIGI allows more jobs a request, and more requests, with a key.
+	figiJobs      = 10
+	figiGap       = 2500 * time.Millisecond
+	figiKeyedJobs = 100
+	figiKeyedGap  = 300 * time.Millisecond
+	// Waits of 20 and 40 seconds outlast OpenFIGI's one minute window.
+	figiRetryWait = 20 * time.Second
+	figiMaxWait   = 5 * time.Minute
+	figiAttempts  = 3
+	// A code OpenFIGI did not know may be listed later.
+	askAgainAfter = 30 * 24 * time.Hour
+)
+
+// SecuritiesSettings configures Securities. Zero values take the live services.
+type SecuritiesSettings struct {
+	APIKey     string // OpenFIGI's; optional
+	FigiURL    string
+	TickersURL string
+	HTTP       *http.Client // for OpenFIGI
+	SEC        *edgar.Client
+	// Gap is the wait between OpenFIGI requests, RetryWait the first one after
+	// a busy answer that names no wait.
+	Gap, RetryWait time.Duration
+	Now            func() time.Time
+	Log            *slog.Logger
+}
+
+// Securities matches 13F security codes to stocks and remembers the answers.
+// Codes never appear in its errors or log lines.
+type Securities struct {
+	q    *ownershipdb.Queries
+	s    SecuritiesSettings
+	jobs int
+}
+
+// NewSecurities builds a Securities on db.
+func NewSecurities(db *pgxpool.Pool, s SecuritiesSettings) *Securities {
+	jobs, gap := figiJobs, figiGap
+	if s.APIKey != "" {
+		jobs, gap = figiKeyedJobs, figiKeyedGap
+	}
+	if s.FigiURL == "" {
+		s.FigiURL = figiURL
+	}
+	if s.TickersURL == "" {
+		s.TickersURL = tickersURL
+	}
+	if s.HTTP == nil {
+		s.HTTP = &http.Client{Timeout: 30 * time.Second}
+	}
+	if s.SEC == nil {
+		s.SEC = edgar.New(edgar.Settings{})
+	}
+	if s.Gap == 0 {
+		s.Gap = gap
+	}
+	if s.RetryWait == 0 {
+		s.RetryWait = figiRetryWait
+	}
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if s.Log == nil {
+		s.Log = slog.Default()
+	}
+	return &Securities{q: ownershipdb.New(db), s: s, jobs: jobs}
+}
+
+// Resolve returns the stock behind each code, asking OpenFIGI, in the order
+// given, about those not stored yet. Every batch is saved as it arrives, so a
+// stopped run continues where it was. A code OpenFIGI answers with an error is
+// left out and asked again next time.
+func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]Security, error) {
+	rows, err := s.q.Securities(ctx, cusips)
+	if err != nil {
+		return nil, fmt.Errorf("read securities: %w", err)
+	}
+	out := make(map[string]Security, len(cusips))
+	stale := s.s.Now().Add(-askAgainAfter)
+	for i := range rows {
+		r := &rows[i]
+		if deref(r.Kind) == KindUnknown && r.CheckedAt.Before(stale) {
+			continue
+		}
+		out[r.Cusip] = Security{CUSIP: r.Cusip, Symbol: deref(r.Symbol), Name: deref(r.Name), Kind: deref(r.Kind), CIK: deref(r.Cik)}
+	}
+	var missing []string
+	seen := make(map[string]bool, len(cusips))
+	for _, c := range cusips {
+		if _, ok := out[c]; !ok && !seen[c] {
+			missing = append(missing, c)
+		}
+		seen[c] = true
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+
+	ciks, err := s.tickers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("SEC ticker file: %w", err)
+	}
+	refused, n := 0, 0
+	for batch := range slices.Chunk(missing, s.jobs) {
+		if n++; n > 1 {
+			if err := wait(ctx, s.s.Gap); err != nil {
+				return nil, err
+			}
+		}
+		answers, err := s.ask(ctx, batch)
+		if err != nil {
+			return nil, fmt.Errorf("OpenFIGI batch %d: %w", n, err)
+		}
+		for i, a := range answers {
+			if a.Error != "" {
+				refused++
+				continue
+			}
+			sec := a.security(batch[i])
+			sec.CIK = ciks[sec.Symbol]
+			if err := s.q.UpsertSecurity(ctx, ownershipdb.UpsertSecurityParams{
+				Cusip: sec.CUSIP, Symbol: ref(sec.Symbol), Name: ref(sec.Name), Kind: &sec.Kind,
+				Cik: ref(sec.CIK), CheckedAt: s.s.Now(),
+			}); err != nil {
+				return nil, fmt.Errorf("store security: %w", err)
+			}
+			out[sec.CUSIP] = sec
+		}
+	}
+	if refused > 0 {
+		s.s.Log.WarnContext(ctx, "ownership: OpenFIGI refused codes", "count", refused)
+	}
+	return out, nil
+}
+
+type figiJob struct {
+	IDType   string `json:"idType"`
+	IDValue  string `json:"idValue"`
+	ExchCode string `json:"exchCode"`
+}
+
+type figiAnswer struct {
+	Data []struct {
+		Ticker       string `json:"ticker"`
+		Name         string `json:"name"`
+		SecurityType string `json:"securityType"`
+	} `json:"data"`
+	Error string `json:"error"`
+}
+
+// security is the first match that has a ticker, or an unknown code.
+func (a figiAnswer) security(cusip string) Security {
+	for _, m := range a.Data {
+		if m.Ticker == "" {
+			continue
+		}
+		kind := KindOther
+		switch m.SecurityType {
+		case "Common Stock", "REIT", "MLP", "NY Reg Shrs":
+			kind = KindCommon
+		case "ADR":
+			kind = KindADR
+		case "ETP":
+			kind = KindETF
+		}
+		return Security{CUSIP: cusip, Symbol: symbolOf(m.Ticker), Name: m.Name, Kind: kind}
+	}
+	return Security{CUSIP: cusip, Kind: KindUnknown}
+}
+
+// symbolOf writes a ticker the way it is stored: BRK/B and BRK-B are BRK.B.
+func symbolOf(ticker string) string {
+	return strings.NewReplacer("/", ".", "-", ".").Replace(strings.ToUpper(ticker))
+}
+
+// ask sends one batch, waiting out a busy answer.
+func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, error) {
+	jobs := make([]figiJob, len(cusips))
+	for i, c := range cusips {
+		jobs[i] = figiJob{IDType: "ID_CUSIP", IDValue: c, ExchCode: "US"}
+		// A code that starts with a letter is a foreign issuer's CINS.
+		if c != "" && (c[0] < '0' || c[0] > '9') {
+			jobs[i].IDType = "ID_CINS"
+		}
+	}
+	body, err := json.Marshal(jobs)
+	if err != nil {
+		return nil, err
+	}
+	backoff := s.s.RetryWait
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.s.FigiURL, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if s.s.APIKey != "" {
+			req.Header.Set("X-OPENFIGI-APIKEY", s.s.APIKey)
+		}
+		resp, err := s.s.HTTP.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			var answers []figiAnswer
+			err = json.NewDecoder(resp.Body).Decode(&answers)
+			_ = resp.Body.Close()
+			if err != nil {
+				return nil, err
+			}
+			if len(answers) != len(jobs) {
+				return nil, fmt.Errorf("%d answers for %d jobs", len(answers), len(jobs))
+			}
+			return answers, nil
+		}
+		// The body may repeat the codes, so only the status is reported.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusTooManyRequests || attempt == figiAttempts {
+			return nil, fmt.Errorf("status %d", resp.StatusCode)
+		}
+		pause := backoff
+		for _, name := range []string{"Retry-After", "ratelimit-reset"} {
+			if n, err := strconv.Atoi(resp.Header.Get(name)); err == nil && n > 0 {
+				pause = min(time.Duration(n)*time.Second, figiMaxWait)
+				break
+			}
+		}
+		if err := wait(ctx, pause); err != nil {
+			return nil, err
+		}
+		backoff *= 2
+	}
+}
+
+// tickers maps each symbol in the SEC's ticker file to its company.
+func (s *Securities) tickers(ctx context.Context) (map[string]int64, error) {
+	body, err := s.s.SEC.Get(ctx, s.s.TickersURL)
+	if err != nil {
+		return nil, err
+	}
+	var file struct {
+		Fields []string `json:"fields"`
+		Data   [][]any  `json:"data"`
+	}
+	if err := json.Unmarshal(body, &file); err != nil {
+		return nil, err
+	}
+	cik, ticker := slices.Index(file.Fields, "cik"), slices.Index(file.Fields, "ticker")
+	out := make(map[string]int64, len(file.Data))
+	for _, row := range file.Data {
+		if cik < 0 || ticker < 0 || max(cik, ticker) >= len(row) {
+			continue
+		}
+		number, _ := row[cik].(float64)
+		symbol, _ := row[ticker].(string)
+		if symbol = symbolOf(symbol); symbol != "" && number > 0 && out[symbol] == 0 {
+			out[symbol] = int64(number)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no tickers in the file")
+	}
+	return out, nil
+}
+
+func wait(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// deref is the value of a nullable column, or its zero value.
+func deref[T any](p *T) (v T) {
+	if p != nil {
+		v = *p
+	}
+	return v
+}
+
+// ref stores a zero value as null.
+func ref[T comparable](v T) *T {
+	var zero T
+	if v == zero {
+		return nil
+	}
+	return &v
+}

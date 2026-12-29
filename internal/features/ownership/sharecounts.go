@@ -1,0 +1,412 @@
+package ownership
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"norviq-api/internal/platform/edgar"
+	"norviq-api/internal/store/ownershipdb"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// CountFact is one reported number of shares outstanding, on the day it was
+// counted, with the company's name and where a person can read it.
+type CountFact struct {
+	Shares          int64
+	AsOf            time.Time
+	Name, SourceURL string
+}
+
+// PickCount chooses the count nearest to the end of a period and returns it in
+// that day's share units. splitInQuarter is SplitFactor's result for the
+// period's quarter. A count dated after the period that jumped by a split ratio,
+// with no split seen in the quarter, is divided back. ok is false when there is
+// no count. Of two facts for one day the first is used.
+func PickCount(facts []CountFact, period time.Time, splitInQuarter float64) (shares int64, asOf time.Time, ok bool) {
+	var nearest, before *CountFact // before is the newest on or before period
+	for i := range facts {
+		f := &facts[i]
+		if f.Shares <= 0 {
+			continue
+		}
+		if !f.AsOf.After(period) && (before == nil || f.AsOf.After(before.AsOf)) {
+			before = f
+		}
+		if nearest == nil {
+			nearest = f
+			continue
+		}
+		d, best := f.AsOf.Sub(period).Abs(), nearest.AsOf.Sub(period).Abs()
+		if d < best || (d == best && f.AsOf.Before(nearest.AsOf)) {
+			nearest = f
+		}
+	}
+	if nearest == nil {
+		return 0, time.Time{}, false
+	}
+	shares = nearest.Shares
+	if splitInQuarter == 1 && nearest.AsOf.After(period) && before != nil {
+		if k, split := splitBetween(before.Shares, shares); split {
+			shares = int64(math.Round(float64(shares) / k))
+		}
+	}
+	return shares, nearest.AsOf, true
+}
+
+// splitBetween reports the split ratio that turns before into after.
+func splitBetween(before, after int64) (float64, bool) {
+	moved := float64(after) / float64(before)
+	for _, ratio := range splitRatios {
+		for _, k := range [...]float64{ratio, 1 / ratio} {
+			if math.Abs(moved-k) <= splitTolerance*k {
+				return k, true
+			}
+		}
+	}
+	return 0, false
+}
+
+const (
+	framesURL      = "https://data.sec.gov/api/xbrl/frames/dei/EntityCommonStockSharesOutstanding/shares"
+	submissionsURL = "https://data.sec.gov/submissions"
+	archivesURL    = "https://www.sec.gov/Archives/edgar/data"
+	// The pages a person can open, whatever the addresses read from.
+	companyPage  = "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=%010d&type=10-Q"
+	documentPage = archivesURL + "/%d/%s/%s"
+	// A count read this recently is not read again.
+	countFresh = 7 * 24 * time.Hour
+)
+
+// ShareCountsSettings configures ShareCounts. Zero values take the live
+// addresses.
+type ShareCountsSettings struct {
+	SEC                                    *edgar.Client
+	FramesURL, SubmissionsURL, ArchivesURL string
+	Now                                    func() time.Time
+	Log                                    *slog.Logger
+}
+
+// ShareCounts keeps each company's shares outstanding, all classes together.
+type ShareCounts struct {
+	q *ownershipdb.Queries
+	s ShareCountsSettings
+}
+
+// NewShareCounts builds a ShareCounts on db.
+func NewShareCounts(db *pgxpool.Pool, s ShareCountsSettings) *ShareCounts {
+	if s.SEC == nil {
+		s.SEC = edgar.New(edgar.Settings{})
+	}
+	if s.FramesURL == "" {
+		s.FramesURL = framesURL
+	}
+	if s.SubmissionsURL == "" {
+		s.SubmissionsURL = submissionsURL
+	}
+	if s.ArchivesURL == "" {
+		s.ArchivesURL = archivesURL
+	}
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if s.Log == nil {
+		s.Log = slog.Default()
+	}
+	return &ShareCounts{q: ownershipdb.New(db), s: s}
+}
+
+// Refresh stores the shares outstanding of each company at the end of period.
+// splits holds the split factor seen inside the period's quarter; a missing
+// company had none. Each company is saved as it is read, and one read in the
+// last week is left alone, so a stopped run continues where it was. A company
+// that fails is logged and skipped.
+func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) error {
+	rows, err := s.q.Companies(ctx, ciks)
+	if err != nil {
+		return fmt.Errorf("read companies: %w", err)
+	}
+	stored := make(map[int64]ownershipdb.OwnCompany, len(rows))
+	done := make(map[int64]bool, len(ciks))
+	for i := range rows {
+		stored[rows[i].Cik] = rows[i]
+		done[rows[i].Cik] = rows[i].SharesOutstanding != nil && s.s.Now().Sub(rows[i].CheckedAt) < countFresh
+	}
+	var pending []int64
+	for _, cik := range ciks {
+		if cik > 0 && !done[cik] {
+			pending = append(pending, cik)
+			done[cik] = true
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	// The period's quarter first: it wins when both report the same day.
+	bulk := map[int64][]CountFact{}
+	year, quarter := period.Year(), (int(period.Month())+2)/3
+	for range 2 {
+		if err := s.frame(ctx, year, quarter, bulk); err != nil {
+			return fmt.Errorf("SEC share counts for %dQ%d: %w", year, quarter, err)
+		}
+		if quarter--; quarter == 0 {
+			year, quarter = year-1, 4
+		}
+	}
+
+	for _, cik := range pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		facts, name := bulk[cik], ""
+		if len(facts) == 0 {
+			if facts, name, err = s.filing(ctx, cik); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				s.s.Log.WarnContext(ctx, "ownership: no share count", "cik", cik, "error", err)
+				continue
+			}
+		}
+		split := 1.0
+		if k, ok := splits[cik]; ok {
+			split = k
+		}
+		if err := s.q.UpsertCompany(ctx, s.row(cik, name, facts, stored[cik], period, split)); err != nil {
+			return fmt.Errorf("store company %d: %w", cik, err)
+		}
+	}
+	return nil
+}
+
+// row is what to store for a company, from the facts just read and the row
+// stored before, whose count is already in period units.
+func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownershipdb.OwnCompany,
+	period time.Time, split float64,
+) ownershipdb.UpsertCompanyParams {
+	if old.SharesOutstanding != nil && old.SharesAsOf != nil {
+		// Last, so that a fresh fact for the same day wins.
+		facts = append(slices.Clip(facts), CountFact{
+			Shares: *old.SharesOutstanding, AsOf: *old.SharesAsOf,
+			Name: deref(old.Name), SourceURL: deref(old.SourceUrl),
+		})
+	}
+	out := ownershipdb.UpsertCompanyParams{Cik: cik, Name: ref(name), CheckedAt: s.s.Now()}
+	shares, asOf, ok := PickCount(facts, period, split)
+	if !ok {
+		return out
+	}
+	// An earlier run may have divided a later split out of this same count, with
+	// an older count this run no longer has.
+	if split == 1 && asOf.After(period) && old.SharesOutstanding != nil && old.SharesAsOf != nil &&
+		asOf.Equal(*old.SharesAsOf) && *old.SharesOutstanding > 0 {
+		if _, divided := splitBetween(*old.SharesOutstanding, shares); divided {
+			shares = *old.SharesOutstanding
+		}
+	}
+	from := facts[slices.IndexFunc(facts, func(f CountFact) bool { return f.Shares > 0 && f.AsOf.Equal(asOf) })]
+	out.Name, out.SourceUrl = ref(from.Name), ref(from.SourceURL)
+	out.SharesOutstanding, out.SharesAsOf = &shares, &asOf
+	return out
+}
+
+// frame adds one quarter of the SEC's bulk counts to facts. A quarter the SEC
+// has not published yet has none.
+func (s *ShareCounts) frame(ctx context.Context, year, quarter int, facts map[int64][]CountFact) error {
+	body, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/CY%dQ%dI.json", s.s.FramesURL, year, quarter))
+	var status *edgar.StatusError
+	if errors.As(err, &status) && status.Code == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var answer struct {
+		Data []struct {
+			Cik        int64  `json:"cik"`
+			EntityName string `json:"entityName"`
+			End        string `json:"end"`
+			Val        int64  `json:"val"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return err
+	}
+	for _, d := range answer.Data {
+		end, err := time.Parse(time.DateOnly, d.End)
+		if err != nil || d.Val <= 0 {
+			continue
+		}
+		facts[d.Cik] = append(facts[d.Cik], CountFact{
+			Shares: d.Val, AsOf: end, Name: d.EntityName, SourceURL: fmt.Sprintf(companyPage, d.Cik),
+		})
+	}
+	return nil
+}
+
+// filing reads the count from a company's newest periodic report. A company
+// with no such report, or a report without the count, has no facts.
+func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact, name string, err error) {
+	body, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/CIK%010d.json", s.s.SubmissionsURL, cik))
+	if err != nil {
+		return nil, "", err
+	}
+	var sub struct {
+		Name    string `json:"name"`
+		Filings struct {
+			Recent struct {
+				Form      []string `json:"form"`
+				Accession []string `json:"accessionNumber"`
+				Document  []string `json:"primaryDocument"`
+			} `json:"recent"`
+		} `json:"filings"`
+	}
+	if err := json.Unmarshal(body, &sub); err != nil {
+		return nil, "", err
+	}
+	r := sub.Filings.Recent
+	i := slices.IndexFunc(r.Form, func(form string) bool {
+		return form == "10-Q" || form == "10-K" || form == "20-F" || form == "40-F"
+	})
+	if i < 0 || i >= len(r.Accession) || i >= len(r.Document) {
+		return nil, sub.Name, nil
+	}
+	stem, ok := strings.CutSuffix(r.Document[i], ".htm")
+	if !ok {
+		return nil, sub.Name, nil
+	}
+	folder := strings.ReplaceAll(r.Accession[i], "-", "")
+	// The data of an inline XBRL document, with exact numbers.
+	instance, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/%d/%s/%s_htm.xml", s.s.ArchivesURL, cik, folder, stem))
+	if err != nil {
+		return nil, "", err
+	}
+	count, ok, err := filingCount(instance, cik)
+	if err != nil || !ok {
+		return nil, sub.Name, err
+	}
+	count.Name, count.SourceURL = sub.Name, fmt.Sprintf(documentPage, cik, folder, r.Document[i])
+	return []CountFact{count}, sub.Name, nil
+}
+
+type xbrlContext struct {
+	ID     string `xml:"id,attr"`
+	Entity struct {
+		Identifier string `xml:"identifier"`
+		// Segment says which part of the company a figure is for.
+		Segment *struct {
+			Members []struct {
+				Dimension string `xml:"dimension,attr"`
+				Value     string `xml:",chardata"`
+			} `xml:"explicitMember"`
+			Typed []struct{} `xml:"typedMember"`
+		} `xml:"segment"`
+	} `xml:"entity"`
+	Instant  string    `xml:"period>instant"`
+	Scenario *struct{} `xml:"scenario"`
+}
+
+type xbrlFact struct {
+	Context string `xml:"contextRef,attr"`
+	Value   string `xml:",chardata"`
+}
+
+// filingCount reads a filing's shares outstanding: the figure without a share
+// class if there is one, else the classes added up, each at the newest date.
+// Figures for another company or along another axis are left out.
+func filingCount(instance []byte, cik int64) (CountFact, bool, error) {
+	contexts := map[string]xbrlContext{}
+	var facts []xbrlFact
+	dec := xml.NewDecoder(bytes.NewReader(instance))
+	dec.CharsetReader = func(charset string, r io.Reader) (io.Reader, error) {
+		if strings.EqualFold(charset, "us-ascii") || strings.EqualFold(charset, "ascii") {
+			return r, nil
+		}
+		return nil, fmt.Errorf("unsupported charset %q", charset)
+	}
+	for {
+		token, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return CountFact{}, false, err
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch {
+		case start.Name.Local == "context":
+			var c xbrlContext
+			if err := dec.DecodeElement(&c, &start); err != nil {
+				return CountFact{}, false, err
+			}
+			contexts[c.ID] = c
+		case start.Name.Local == "EntityCommonStockSharesOutstanding" &&
+			strings.HasPrefix(start.Name.Space, "http://xbrl.sec.gov/dei/"):
+			var f xbrlFact
+			if err := dec.DecodeElement(&f, &start); err != nil {
+				return CountFact{}, false, err
+			}
+			facts = append(facts, f)
+		}
+	}
+
+	// Contexts may follow the facts that name them.
+	var whole CountFact
+	classes := map[string]CountFact{}
+	for _, f := range facts {
+		c, known := contexts[f.Context]
+		value, err := strconv.ParseFloat(strings.TrimSpace(f.Value), 64)
+		if !known || err != nil || value < 1 || value > 1e15 || c.Scenario != nil {
+			continue // a nil or empty fact does not parse
+		}
+		if id, err := strconv.ParseInt(strings.TrimSpace(c.Entity.Identifier), 10, 64); err != nil || id != cik {
+			continue
+		}
+		instant, err := time.Parse(time.DateOnly, strings.TrimSpace(c.Instant))
+		if err != nil {
+			continue
+		}
+		count := CountFact{Shares: int64(math.Round(value)), AsOf: instant}
+		switch segment := c.Entity.Segment; {
+		case segment == nil:
+			if instant.After(whole.AsOf) {
+				whole = count
+			}
+		case len(segment.Members) == 1 && len(segment.Typed) == 0 &&
+			strings.HasSuffix(":"+segment.Members[0].Dimension, ":StatementClassOfStockAxis"):
+			class := strings.TrimSpace(segment.Members[0].Value)
+			if instant.After(classes[class].AsOf) {
+				classes[class] = count
+			}
+		}
+	}
+	if whole.Shares > 0 {
+		return whole, true, nil
+	}
+	var sum CountFact
+	for _, c := range classes {
+		if c.AsOf.After(sum.AsOf) {
+			sum = CountFact{AsOf: c.AsOf}
+		}
+		if c.AsOf.Equal(sum.AsOf) {
+			sum.Shares += c.Shares
+		}
+	}
+	return sum, sum.Shares > 0, nil
+}

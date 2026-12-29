@@ -1,0 +1,304 @@
+package ownership
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"norviq-api/internal/platform/edgar"
+	"norviq-api/internal/testutil"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func day(s string) time.Time {
+	d, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+func fact(shares int64, asOf string) CountFact { return CountFact{Shares: shares, AsOf: day(asOf)} }
+
+func TestPickCountNearestToPeriod(t *testing.T) {
+	got, asOf, ok := PickCount([]CountFact{fact(100, "2026-07-30"), fact(110, "2026-10-30")}, day("2026-09-30"), 1)
+	if !ok || got != 110 || !asOf.Equal(day("2026-10-30")) {
+		t.Errorf("PickCount = %d %v %v, want the 30 Oct count", got, asOf, ok)
+	}
+}
+
+func TestPickCountUndoesLaterSplit(t *testing.T) {
+	const m = 1_000_000
+	for name, c := range map[string]struct {
+		facts []CountFact
+		split float64
+		want  int64
+	}{
+		"split after the period":     {[]CountFact{fact(100*m, "2026-07-30"), fact(400*m, "2026-10-30")}, 1, 100 * m},
+		"split in the quarter":       {[]CountFact{fact(100*m, "2026-07-30"), fact(400*m, "2026-10-30")}, 4, 400 * m},
+		"reverse split after":        {[]CountFact{fact(400*m, "2026-07-30"), fact(100*m, "2026-10-30")}, 1, 400 * m},
+		"newest earlier count rules": {[]CountFact{fact(400*m, "2026-07-30"), fact(100*m, "2026-04-30"), fact(401*m, "2026-10-30")}, 1, 401 * m},
+		"not a split ratio":          {[]CountFact{fact(100*m, "2026-07-30"), fact(130*m, "2026-10-30")}, 1, 130 * m},
+		"nothing to compare with":    {[]CountFact{fact(400*m, "2026-10-30")}, 1, 400 * m},
+		"a tie goes to the earlier":  {[]CountFact{fact(7, "2026-10-10"), fact(5, "2026-09-20")}, 1, 5},
+		"first fact of a date wins":  {[]CountFact{fact(5, "2026-10-10"), fact(7, "2026-10-10")}, 1, 5},
+	} {
+		if got, _, ok := PickCount(c.facts, day("2026-09-30"), c.split); !ok || got != c.want {
+			t.Errorf("%s: PickCount = %d %v, want %d", name, got, ok, c.want)
+		}
+	}
+	if _, _, ok := PickCount([]CountFact{fact(0, "2026-10-10")}, day("2026-09-30"), 1); ok {
+		t.Error("a zero count was picked")
+	}
+}
+
+func TestFilingCountOneClassless(t *testing.T) {
+	doc := `<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:d="http://xbrl.org/2006/xbrldi">
+<context id="p"><entity><identifier>0000000007</identifier></entity><period><instant>2026-10-30</instant></period></context>
+<context id="a"><entity><identifier>0000000007</identifier><segment><d:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</d:explicitMember></segment></entity><period><instant>2026-10-30</instant></period></context>
+<dei:EntityCommonStockSharesOutstanding contextRef="a">40</dei:EntityCommonStockSharesOutstanding>
+<dei:EntityCommonStockSharesOutstanding contextRef="p">100</dei:EntityCommonStockSharesOutstanding></xbrl>`
+	got, ok, err := filingCount([]byte(doc), 7)
+	if err != nil || !ok || got.Shares != 100 || !got.AsOf.Equal(day("2026-10-30")) {
+		t.Errorf("filingCount = %+v %v %v, want the fact without a class", got, ok, err)
+	}
+}
+
+// secStub answers like data.sec.gov and the EDGAR archive.
+type secStub struct {
+	mu    sync.Mutex
+	files map[string]string // path to body; others answer 404
+	asked []string
+	onAsk func(path string)
+	url   string
+	http  *http.Client
+}
+
+func newSECStub(t *testing.T, files map[string]string) *secStub {
+	t.Helper()
+	s := &secStub{files: files}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.asked = append(s.asked, r.URL.Path)
+		if s.onAsk != nil {
+			s.onAsk(r.URL.Path)
+		}
+		body, ok := s.files[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	s.url, s.http = srv.URL, srv.Client()
+	return s
+}
+
+func (s *secStub) shareCounts(db *pgxpool.Pool, set ShareCountsSettings) *ShareCounts {
+	set.SEC = edgar.New(edgar.Settings{HTTP: s.http, MinGap: time.Nanosecond})
+	set.FramesURL, set.SubmissionsURL, set.ArchivesURL = s.url+"/frames", s.url+"/submissions", s.url+"/archive"
+	return NewShareCounts(db, set)
+}
+
+func testdata(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const (
+	framesQ3 = "/frames/CY2026Q3I.json"
+	framesQ2 = "/frames/CY2026Q2I.json"
+	betaDoc  = "/archive/1784570/000162828026069152/bta-20260930_htm.xml"
+)
+
+// secFiles has NVIDIA in the bulk answers, and BETA and Alphabet only in their
+// filings.
+func secFiles(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		framesQ3: `{"data":[{"accn":"a","cik":1045810,"entityName":"NVIDIA CORP","end":"2026-08-21","val":24100000000}]}`,
+		framesQ2: `{"data":[{"accn":"b","cik":1045810,"entityName":"NVIDIA CORP","end":"2026-05-22","val":24200000000}]}`,
+
+		"/submissions/CIK0001784570.json": testdata(t, "beta_submissions.json"),
+		betaDoc:                           testdata(t, "beta_htm.xml"),
+		"/submissions/CIK0001652044.json": `{"name":"Alphabet Inc.","filings":{"recent":{"form":["10-Q"],` +
+			`"accessionNumber":["0001652044-26-000071"],"primaryDocument":["goog-20260630.htm"],"filingDate":["2026-07-23"]}}}`,
+		"/archive/1652044/000165204426000071/goog-20260630_htm.xml": testdata(t, "goog_htm.xml"),
+	}
+}
+
+type companyRow struct {
+	Name, Source string
+	Shares       int64
+	AsOf         string
+}
+
+func company(t *testing.T, db *pgxpool.Pool, cik int64) companyRow {
+	t.Helper()
+	var r companyRow
+	if err := db.QueryRow(context.Background(), `SELECT coalesce(name,''), coalesce(source_url,''),
+		coalesce(shares_outstanding,0), coalesce(shares_as_of::text,'') FROM own_companies WHERE cik = $1`, cik).
+		Scan(&r.Name, &r.Source, &r.Shares, &r.AsOf); err != nil {
+		t.Fatalf("company %d: %v", cik, err)
+	}
+	return r
+}
+
+func TestShareCountsAddClasses(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newSECStub(t, secFiles(t))
+	if err := stub.shareCounts(db, ShareCountsSettings{}).
+		Refresh(context.Background(), []int64{1652044, 1784570}, day("2026-09-30"), nil); err != nil {
+		t.Fatal(err)
+	}
+	want := companyRow{"Alphabet Inc.", "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000071/goog-20260630.htm", 12_230_000_000, "2026-07-15"}
+	if got := company(t, db, 1652044); got != want {
+		t.Errorf("GOOGL = %+v, want %+v", got, want)
+	}
+	// The 10-Q, not the newer 10-Q/A.
+	want = companyRow{"BETA TECHNOLOGIES, INC.", "https://www.sec.gov/Archives/edgar/data/1784570/000162828026069152/bta-20260930.htm", 234_963_092, "2026-10-30"}
+	if got := company(t, db, 1784570); got != want {
+		t.Errorf("BETA = %+v, want %+v", got, want)
+	}
+}
+
+func TestShareCountsUseBulkFirst(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newSECStub(t, secFiles(t))
+	sc := stub.shareCounts(db, ShareCountsSettings{})
+	if err := sc.Refresh(context.Background(), []int64{1045810, 1045810}, day("2026-09-30"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{framesQ3, framesQ2}; !slices.Equal(stub.asked, want) {
+		t.Errorf("asked %v, want only %v", stub.asked, want)
+	}
+	want := companyRow{"NVIDIA CORP", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001045810&type=10-Q", 24_100_000_000, "2026-08-21"}
+	if got := company(t, db, 1045810); got != want {
+		t.Errorf("NVDA = %+v, want %+v", got, want)
+	}
+	stub.asked = nil // under 7 days old: nothing to do
+	if err := sc.Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
+		t.Errorf("second run: %v, asked %v", err, stub.asked)
+	}
+}
+
+func TestShareCountsQuarterNotOutYet(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	delete(files, framesQ3)
+	stub := newSECStub(t, files)
+	if err := stub.shareCounts(db, ShareCountsSettings{}).
+		Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := company(t, db, 1045810).Shares; got != 24_200_000_000 {
+		t.Errorf("shares = %d", got)
+	}
+}
+
+// A split after the period end stays divided out however often the import runs,
+// and counts from the quarter it happened in.
+func TestShareCountsKeepSplitDividedOut(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newSECStub(t, secFiles(t))
+	now := day("2026-11-15")
+	sc := stub.shareCounts(db, ShareCountsSettings{Now: func() time.Time { return now }})
+	if _, err := db.Exec(context.Background(), `INSERT INTO own_companies
+		(cik, shares_outstanding, shares_as_of, checked_at) VALUES (1784570, 58740773, '2026-08-01', '2026-08-15')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []struct {
+		period string
+		splits map[int64]float64
+		want   int64
+	}{
+		{"2026-09-30", nil, 58_740_773},
+		{"2026-09-30", nil, 58_740_773},
+		{"2026-12-31", map[int64]float64{1784570: 4}, 234_963_092},
+	} {
+		if err := sc.Refresh(context.Background(), []int64{1784570}, day(run.period), run.splits); err != nil {
+			t.Fatal(err)
+		}
+		if got := company(t, db, 1784570).Shares; got != run.want {
+			t.Errorf("%s: shares = %d, want %d", run.period, got, run.want)
+		}
+		now = now.AddDate(0, 0, 8)
+	}
+}
+
+func TestShareCountsSkipFailingCompany(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	files["/submissions/CIK0000000005.json"] = `{"name":"No reports","filings":{"recent":{"form":["4"],` +
+		`"accessionNumber":["x"],"primaryDocument":["x.xml"],"filingDate":["2026-01-01"]}}}`
+	stub := newSECStub(t, files)
+	var logged bytes.Buffer
+	sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	if err := sc.Refresh(context.Background(), []int64{4, 5, 1784570}, day("2026-09-30"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "cik=4") {
+		t.Errorf("log = %q", logged.String())
+	}
+	if got := company(t, db, 1784570).Shares; got != 234_963_092 {
+		t.Errorf("BETA = %d", got)
+	}
+	if got := company(t, db, 5).Shares; got != 0 {
+		t.Errorf("company without reports = %d", got)
+	}
+	stub.asked = nil // a company without a count is looked at again
+	if err := sc.Refresh(context.Background(), []int64{5}, day("2026-09-30"), nil); err != nil || len(stub.asked) == 0 {
+		t.Errorf("second run: %v, asked %v", err, stub.asked)
+	}
+}
+
+func TestShareCountsStop(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	stub := newSECStub(t, files)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Canceled while the first company is being read.
+	stub.onAsk = func(path string) {
+		if strings.HasPrefix(path, "/submissions/") {
+			cancel()
+		}
+	}
+	sc := stub.shareCounts(db, ShareCountsSettings{})
+	if err := sc.Refresh(ctx, []int64{1784570, 1652044}, day("2026-09-30"), nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want canceled", err)
+	}
+
+	stub.mu.Lock()
+	if len(stub.asked) != 3 { // two bulk answers and one company
+		t.Errorf("asked %v after the cancel", stub.asked)
+	}
+	stub.mu.Unlock()
+	// The canceled request may still be in the handler.
+	stub.mu.Lock()
+	stub.onAsk = nil
+	delete(files, framesQ3)
+	files[framesQ2] = "not json"
+	stub.mu.Unlock()
+	if err := stub.shareCounts(db, ShareCountsSettings{}).
+		Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil); err == nil {
+		t.Error("a broken bulk answer gave no error")
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"norviq-api/internal/auth"
 	"norviq-api/internal/config"
 	"norviq-api/internal/features/market"
+	"norviq-api/internal/platform/edgar"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/server"
@@ -165,7 +166,7 @@ func NewIngestion(db *pgxpool.Pool, logger *slog.Logger, fmp *marketdata.FMP, us
 	q := pilotsdb.New(db)
 	resolver := &CusipResolver{Post: HTTPPoster(client, orDefault(ep.OpenFIGI, DefaultOpenFIGIURL)), Pause: pause}
 	funds := &EdgarSource{
-		Get: HTTPGetter(client, userAgent),
+		Get: edgar.New(edgar.Settings{UserAgent: userAgent, HTTP: client}).Get,
 		Resolve: func(ctx context.Context, cusips []string) (map[string]string, error) {
 			return resolver.Resolve(ctx, q, cusips)
 		},

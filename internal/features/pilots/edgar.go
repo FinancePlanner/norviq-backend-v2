@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"norviq-api/internal/platform/edgar"
 	"norviq-api/internal/store/pilotsdb"
 )
 
@@ -23,7 +24,7 @@ const (
 	DefaultEdgarArchiveURL = "https://www.sec.gov"
 	DefaultOpenFIGIURL     = "https://api.openfigi.com/v3/mapping"
 	// DefaultSECUserAgent is the SEC_EDGAR_USER_AGENT fallback.
-	DefaultSECUserAgent = "Norviq ops@norviq.org"
+	DefaultSECUserAgent = edgar.DefaultUserAgent
 )
 
 // FilingRef is EDGARFilingRef.
@@ -419,33 +420,6 @@ func (r *CusipResolver) Resolve(ctx context.Context, q *pilotsdb.Queries, cusips
 		}
 	}
 	return out, nil
-}
-
-// HTTPGetter is the live EDGAR `get`: the descriptive User-Agent EDGAR
-// requires, a 30 s timeout, and any non-200 an error.
-func HTTPGetter(client *http.Client, userAgent string) Getter {
-	return func(ctx context.Context, url string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("User-Agent", userAgent)
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("EDGAR returned %d for %s", resp.StatusCode, url)
-		}
-		return body, nil
-	}
 }
 
 // HTTPPoster is the live OpenFIGI `post`.

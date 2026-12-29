@@ -17,7 +17,7 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 
 > Written 2026-12-29. Branch `feat/who-owns-institutions`. Check `git log` for what changed since.
 
-**Goal:** fill our own tables from the SEC's quarterly 13F files, and serve who holds a stock and how that changed over 8 quarters. The feature is free for everyone and sits behind `OWNERSHIP_ENABLED`, which does not exist until the routes do.
+**Goal:** fill our own tables from the SEC's quarterly 13F files, and serve who holds a stock and how that changed over 8 quarters. The feature is free for everyone and sits behind `OWNERSHIP_ENABLED`, which is off by default.
 
 **Plan:** `superpowers/plans/2026-12-29-who-owns-s0-s1-institutions.md` in the docs repository. Start at `superpowers/plans/who-owns/README.md`.
 
@@ -30,8 +30,9 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 - [x] Import command, written: `norviq-api ownership-import --dir DIR --quarters 8`
 - [x] Import command, reviewed by someone who did not write it
 - [ ] Real import of 2 quarters on a laptop, compared with sec.gov for NVDA, CRWV, BETA, GOOGL and BRK.B
-- [ ] `DataMeta`, the shared source line type: `internal/platform/datameta` (plan Task 7)
-- [ ] Routes under `/v1/ownership`, with the flag and OpenAPI (plan Task 8)
+- [x] `DataMeta`, the shared source line type: `internal/platform/datameta` (plan Task 7)
+- [x] Routes under `/v1/ownership`, with the flag and OpenAPI, written (plan Task 8)
+- [ ] Routes, reviewed
 - [ ] Review of the whole branch
 - [ ] Scheduled job in the cluster, staging first (plan Task 9, needs the owner's yes)
 
@@ -39,7 +40,7 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 
 - Every package has tests with stub servers and small samples of real filings, run with `-race`.
 - The reader ran on the real July to September 2026 file: 4,075,530 share rows, and BETA with 231 holders and 143,731,459 shares.
-- **Not done:** a full import against the live SEC and OpenFIGI, anything on staging, any route.
+- **Not done:** a full import against the live SEC and OpenFIGI, anything on staging, the routes on real numbers.
 
 ### Known problems to settle before merging
 

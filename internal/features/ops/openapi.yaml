@@ -15585,6 +15585,9 @@ components:
             $ref: '#/components/schemas/StockInsightPeerDTO'
         projectionScenarios:
           type: array
+          description: >-
+            Bear, base and bull, or empty when there is not enough company data
+            to project from.
           items:
             $ref: '#/components/schemas/StockInsightProjectionScenarioDTO'
       required: [generatedAt, symbol, profile, peers, projectionScenarios]

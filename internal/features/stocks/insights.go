@@ -128,7 +128,7 @@ func (h *handlers) insights(c *echo.Context, symbol string, userID uuid.UUID) (S
 	currentPrice := math.Max(0, deref(primary.CurrentPrice, 0))
 	marketCap := math.Max(0, firstOf(primary.MarketCap, profileMarketCap(profile)))
 	shares := math.Max(0, firstOf(primary.SharesOutstanding, profileShares(profile)))
-	scenarios := makeProjectionScenarios(primary, currentPrice, marketCap, shares, time.Now())
+	scenarios := makeProjectionScenarios(primary)
 
 	peerSymbols, err := h.prioritizedPeerSymbols(ctx, userID, normalized)
 	if err != nil {
@@ -285,12 +285,14 @@ func comparisonMetrics(m marketdata.StockAnalysisMetricsResponse) map[string]flo
 	return out
 }
 
-// makeProjectionScenarios is StockServiceImpl.makeProjectionScenarios.
-func makeProjectionScenarios(m marketdata.StockAnalysisMetricsResponse, fallbackPrice, fallbackCap, fallbackShares float64, now time.Time) []StockInsightScenario {
+// makeProjectionScenarios is StockServiceImpl.makeProjectionScenarios, except
+// that without revenue, a price or a share count it returns no scenario. Vapor
+// assumed revenue was 22% of market value and projected prices from that.
+func makeProjectionScenarios(m marketdata.StockAnalysisMetricsResponse) []StockInsightScenario {
 	base := m.YearlyProjections
 	if len(base) == 0 || m.CurrentPrice == nil || *m.CurrentPrice <= 0 || m.MarketCap == nil || *m.MarketCap <= 0 ||
 		m.SharesOutstanding == nil || *m.SharesOutstanding <= 0 {
-		return fallbackProjectionScenarios(fallbackPrice, fallbackCap, fallbackShares, now)
+		return []StockInsightScenario{} // clients decode a required array
 	}
 	currentPrice, sharesOutstanding := *m.CurrentPrice, *m.SharesOutstanding
 	baseYear := base[0].Year - 1
@@ -351,47 +353,6 @@ func makeProjectionScenarios(m marketdata.StockAnalysisMetricsResponse, fallback
 		}
 		_ = runningNetIncome
 		out = append(out, StockInsightScenario{Kind: cfg.kind, Years: years})
-	}
-	return out
-}
-
-// fallbackProjectionScenarios is StockServiceImpl.fallbackProjectionScenarios.
-// The start year is the server's local calendar year, as Calendar's was.
-func fallbackProjectionScenarios(currentPrice, marketCap, sharesOutstanding float64, now time.Time) []StockInsightScenario {
-	basePrice := math.Max(currentPrice, 1)
-	baseShares := math.Max(sharesOutstanding, 1)
-	baseRevenue := math.Max(marketCap*0.22, 1_000_000)
-	baseNetIncome := baseRevenue * 0.12
-	startYear := now.Year()
-	configs := []struct {
-		kind                  string
-		growth, peLow, peHigh float64
-	}{
-		{"bear", 0.03, 12, 15},
-		{"base", 0.07, 16, 20},
-		{"bull", 0.11, 20, 25},
-	}
-	out := make([]StockInsightScenario, 0, 3)
-	for _, s := range configs {
-		years := make([]StockInsightProjection, 0, 4)
-		revenue, netIncome := baseRevenue, baseNetIncome
-		for offset := 1; offset <= 4; offset++ {
-			revenue *= 1 + s.growth
-			netIncome *= 1 + s.growth + 0.01
-			margin := math.Min(math.Max(netIncome/revenue, 0.06), 0.35)
-			eps := netIncome / baseShares
-			low, high := eps*s.peLow, eps*s.peHigh
-			yearsForward := float64(offset)
-			cagrLow := math.Pow(low/basePrice, 1.0/yearsForward) - 1
-			cagrHigh := math.Pow(high/basePrice, 1.0/yearsForward) - 1
-			years = append(years, StockInsightProjection{
-				Year: startYear + offset, Revenue: revenue, RevenueGrowth: s.growth,
-				NetIncome: netIncome, NetIncomeGrowth: s.growth + 0.01, NetMargin: margin,
-				EPS: eps, PELowEstimate: s.peLow, PEHighEstimate: s.peHigh,
-				SharePriceLow: low, SharePriceHigh: high, CAGRLow: &cagrLow, CAGRHigh: &cagrHigh,
-			})
-		}
-		out = append(out, StockInsightScenario{Kind: s.kind, Years: years})
 	}
 	return out
 }

@@ -117,12 +117,28 @@ func NewSecurities(db *pgxpool.Pool, s SecuritiesSettings) *Securities {
 // again next time, and left out if nothing was stored for it. A stored stock
 // without a company is looked up in the SEC's ticker file again. refused is how
 // many codes were answered with an error.
+//
+// A code with a wrong check digit is a typing mistake in a filing. It comes back
+// as no stock, and is neither asked about, which would be refused every time,
+// nor stored.
 func (s *Securities) Resolve(ctx context.Context, cusips []string) (found map[string]Security, refused int, err error) {
+	out := make(map[string]Security, len(cusips))
+	valid := make([]string, 0, len(cusips))
+	for _, c := range cusips {
+		if validCode(c) {
+			valid = append(valid, c)
+		} else {
+			out[c] = Security{CUSIP: c, Kind: KindOther}
+		}
+	}
+	if len(out) > 0 {
+		s.s.Log.InfoContext(ctx, "ownership: codes with a wrong check digit", "count", len(out))
+	}
+	cusips = valid
 	rows, err := s.q.Securities(ctx, cusips)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read securities: %w", err)
 	}
-	out := make(map[string]Security, len(cusips))
 	// old holds the matches to ask about again, checked when they were.
 	old := map[string]Security{}
 	checked := map[string]time.Time{}
@@ -211,6 +227,44 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (found map[st
 		s.s.Log.WarnContext(ctx, "ownership: OpenFIGI refused codes", "count", refused)
 	}
 	return out, refused, nil
+}
+
+// validCode reports whether code is nine characters and the last one is the
+// check digit of the others.
+func validCode(code string) bool {
+	if len(code) != 9 {
+		return false
+	}
+	digit, ok := checkDigit(code[:8])
+	return ok && code[8] == digit
+}
+
+// checkDigit is the ninth character of a CUSIP or CINS code, from its first
+// eight. ok is false when one of them cannot be in a code.
+func checkDigit(eight string) (digit byte, ok bool) {
+	sum := 0
+	for i := range len(eight) {
+		var v int
+		switch c := eight[i]; {
+		case c >= '0' && c <= '9':
+			v = int(c - '0')
+		case c >= 'A' && c <= 'Z':
+			v = int(c-'A') + 10
+		case c == '*':
+			v = 36
+		case c == '@':
+			v = 37
+		case c == '#':
+			v = 38
+		default:
+			return 0, false
+		}
+		if i%2 == 1 {
+			v *= 2
+		}
+		sum += v/10 + v%10
+	}
+	return "0123456789"[(10-sum%10)%10], true
 }
 
 func (s *Securities) store(ctx context.Context, sec Security, checkedAt time.Time) error {

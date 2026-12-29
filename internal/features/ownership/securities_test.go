@@ -136,7 +136,9 @@ func match(ticker, securityType string) string {
 func codes(n int) []string {
 	out := make([]string, n)
 	for i := range out {
-		out[i] = strconv.Itoa(100000000 + i)
+		eight := strconv.Itoa(10000000 + i)
+		digit, _ := checkDigit(eight)
+		out[i] = eight + string(digit)
 	}
 	return out
 }
@@ -149,19 +151,19 @@ func TestResolveKinds(t *testing.T) {
 		answer, symbol, kind string
 		cik                  int64
 	}{
-		"000000001": {match("NVDA", "Common Stock"), "NVDA", "common", 1045810},
-		"000000002": {match("BRK/B", "Common Stock"), "BRK.B", "common", 1067983},
-		"000000003": {match("o", "REIT"), "O", "common", 0},
-		"000000004": {match("ET", "MLP"), "ET", "common", 0},
-		"000000005": {match("ASML", "NY Reg Shrs"), "ASML", "common", 0},
-		"000000006": {match("TSM", "ADR"), "TSM", "adr", 0},
-		"000000007": {match("SPY", "ETP"), "SPY", "etf", 0},
-		"000000008": {match("BAC-PL", "PUBLIC"), "BAC.PL", "other", 0},
-		"000000009": {match("XYZ/WS", "Equity WRT"), "XYZ.WS", "other", 0},
+		"000000018": {match("NVDA", "Common Stock"), "NVDA", "common", 1045810},
+		"000000026": {match("BRK/B", "Common Stock"), "BRK.B", "common", 1067983},
+		"000000034": {match("o", "REIT"), "O", "common", 0},
+		"000000042": {match("ET", "MLP"), "ET", "common", 0},
+		"000000059": {match("ASML", "NY Reg Shrs"), "ASML", "common", 0},
+		"000000067": {match("TSM", "ADR"), "TSM", "adr", 0},
+		"000000075": {match("SPY", "ETP"), "SPY", "etf", 0},
+		"000000083": {match("BAC-PL", "PUBLIC"), "BAC.PL", "other", 0},
+		"000000091": {match("XYZ/WS", "Equity WRT"), "XYZ.WS", "other", 0},
 		// The first match with a ticker wins.
-		"000000010": {`{"data":[{"name":"none","securityType":"ETP"},` +
+		"000000109": {`{"data":[{"name":"none","securityType":"ETP"},` +
 			`{"ticker":"NVDA","name":"N NVDA","securityType":"Common Stock"}]}`, "NVDA", "common", 1045810},
-		"000000011": {"", "", "unknown", 0},
+		"000000117": {"", "", "unknown", 0},
 	} {
 		stub.answers[code] = c.answer
 		s := Security{CUSIP: code, Symbol: c.symbol, Kind: c.kind, CIK: c.cik}
@@ -170,10 +172,10 @@ func TestResolveKinds(t *testing.T) {
 		}
 		want[code] = s
 	}
-	stub.answers["000000002"] = `{"data":[{"ticker":"BRK/B","name":"N BRK.B","securityType":"Common Stock"}]}`
-	stub.answers["000000003"] = `{"data":[{"ticker":"o","name":"N O","securityType":"REIT"}]}`
-	stub.answers["000000008"] = `{"data":[{"ticker":"BAC-PL","name":"N BAC.PL","securityType":"PUBLIC"}]}`
-	stub.answers["000000009"] = `{"data":[{"ticker":"XYZ/WS","name":"N XYZ.WS","securityType":"Equity WRT"}]}`
+	stub.answers["000000026"] = `{"data":[{"ticker":"BRK/B","name":"N BRK.B","securityType":"Common Stock"}]}`
+	stub.answers["000000034"] = `{"data":[{"ticker":"o","name":"N O","securityType":"REIT"}]}`
+	stub.answers["000000083"] = `{"data":[{"ticker":"BAC-PL","name":"N BAC.PL","securityType":"PUBLIC"}]}`
+	stub.answers["000000091"] = `{"data":[{"ticker":"XYZ/WS","name":"N XYZ.WS","securityType":"Equity WRT"}]}`
 	asked := []string{}
 	for code := range want {
 		asked = append(asked, code)
@@ -247,12 +249,12 @@ func TestResolveRetriesMisses(t *testing.T) {
 		asked int
 	}{{0, 1}, {24 * time.Hour, 1}, {31 * 24 * time.Hour, 2}} {
 		now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).Add(step.after)
-		got, _, err := sec.Resolve(context.Background(), []string{"000000001"})
+		got, _, err := sec.Resolve(context.Background(), []string{"000000018"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got["000000001"].Kind != "unknown" || len(stub.sent()) != step.asked {
-			t.Errorf("after %v: %+v, asked %d times, want %d", step.after, got["000000001"], len(stub.sent()), step.asked)
+		if got["000000018"].Kind != "unknown" || len(stub.sent()) != step.asked {
+			t.Errorf("after %v: %+v, asked %d times, want %d", step.after, got["000000018"], len(stub.sent()), step.asked)
 		}
 	}
 }
@@ -265,10 +267,10 @@ func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
 	sec := stub.securities(db, SecuritiesSettings{
 		Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler),
 	})
-	asked := []string{"000000001", "000000002", "000000003"}
-	stub.answers["000000001"] = match("OLD", "Common Stock")
-	stub.answers["000000002"] = match("GONE", "ADR")
-	stub.answers["000000003"] = match("ODD", "ETP")
+	asked := []string{"000000018", "000000026", "000000034"}
+	stub.answers["000000018"] = match("OLD", "Common Stock")
+	stub.answers["000000026"] = match("GONE", "ADR")
+	stub.answers["000000034"] = match("ODD", "ETP")
 	resolve := func(after time.Duration) map[string]Security {
 		t.Helper()
 		now = start.Add(after)
@@ -284,15 +286,15 @@ func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
 		t.Fatalf("asked %d times within 180 days, want 3", len(stub.sent()))
 	}
 
-	stub.answers["000000001"] = match("NVDA", "Common Stock") // renamed
-	delete(stub.answers, "000000002")                         // not known any more
-	stub.answers["000000003"] = `{"error":"try later"}`
+	stub.answers["000000018"] = match("NVDA", "Common Stock") // renamed
+	delete(stub.answers, "000000026")                         // not known any more
+	stub.answers["000000034"] = `{"error":"try later"}`
 	stub.tickers = `{"fields":["cik","ticker"],"data":[[1045810,"NVDA"],[88,"ODD"]]}`
 	got := resolve(181 * 24 * time.Hour)
 	for code, want := range map[string]Security{
-		"000000001": {CUSIP: "000000001", Symbol: "NVDA", Name: "N NVDA", Kind: "common", CIK: 1045810},
-		"000000002": {CUSIP: "000000002", Symbol: "GONE", Name: "N GONE", Kind: "adr"},
-		"000000003": {CUSIP: "000000003", Symbol: "ODD", Name: "N ODD", Kind: "etf", CIK: 88},
+		"000000018": {CUSIP: "000000018", Symbol: "NVDA", Name: "N NVDA", Kind: "common", CIK: 1045810},
+		"000000026": {CUSIP: "000000026", Symbol: "GONE", Name: "N GONE", Kind: "adr"},
+		"000000034": {CUSIP: "000000034", Symbol: "ODD", Name: "N ODD", Kind: "etf", CIK: 88},
 	} {
 		if got[code] != want {
 			t.Errorf("%s = %+v, want %+v", code, got[code], want)
@@ -302,7 +304,7 @@ func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
 	// refused one is asked next time.
 	stub.requests = nil
 	resolve(182 * 24 * time.Hour)
-	if !slices.Equal(stub.sent(), []string{"000000003"}) {
+	if !slices.Equal(stub.sent(), []string{"000000034"}) {
 		t.Errorf("next day asked %v", stub.sent())
 	}
 }
@@ -310,12 +312,12 @@ func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
 func TestResolveFillsMissingCIK(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newFigiStub(t)
-	stub.answers["000000001"] = match("NEW", "Common Stock")
+	stub.answers["000000018"] = match("NEW", "Common Stock")
 	sec := stub.securities(db, SecuritiesSettings{})
 	for _, want := range []int64{0, 77} {
-		got, _, err := sec.Resolve(context.Background(), []string{"000000001"})
-		if err != nil || got["000000001"].CIK != want {
-			t.Fatalf("CIK = %d, %v, want %d", got["000000001"].CIK, err, want)
+		got, _, err := sec.Resolve(context.Background(), []string{"000000018"})
+		if err != nil || got["000000018"].CIK != want {
+			t.Fatalf("CIK = %d, %v, want %d", got["000000018"].CIK, err, want)
 		}
 		stub.tickers = `{"fields":["cik","ticker"],"data":[[77,"NEW"]]}` // now listed
 	}
@@ -373,15 +375,15 @@ func TestResolveBusy(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	sec := stub.securities(db, SecuritiesSettings{APIKey: figiKey, Log: slog.New(slog.NewTextHandler(&logged, nil))})
-	if _, _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000018"}); err != nil || len(stub.requests) != 3 {
 		t.Fatalf("third try: %v after %d requests", err, len(stub.requests))
 	}
 	stub.requests, stub.status = nil, func(int) int { return http.StatusTooManyRequests }
-	_, _, err := sec.Resolve(context.Background(), []string{"000000002"})
+	_, _, err := sec.Resolve(context.Background(), []string{"000000026"})
 	if err == nil || len(stub.requests) != 6 {
 		t.Fatalf("err = %v after %d requests, want an error after 6", err, len(stub.requests))
 	}
-	for _, secret := range []string{figiKey, "000000002"} {
+	for _, secret := range []string{figiKey, "000000026"} {
 		if strings.Contains(err.Error()+logged.String(), secret) {
 			t.Errorf("%q is in the error or the log", secret)
 		}
@@ -395,23 +397,23 @@ func TestResolveKeepsStoredCIK(t *testing.T) {
 	stub := newFigiStub(t)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	sec := stub.securities(db, SecuritiesSettings{Now: func() time.Time { return now }})
-	asked := []string{"000000001", "000000002", "000000003", "000000004"}
-	stub.answers["000000001"] = match("NVDA", "Common Stock") // same symbol, gone from the file
-	stub.answers["000000002"] = match("BRK/B", "Common Stock")
-	stub.answers["000000003"] = match("NVDA", "Common Stock") // no longer known
-	stub.answers["000000004"] = match("NVDA", "Common Stock") // renamed
+	asked := []string{"000000018", "000000026", "000000034", "000000042"}
+	stub.answers["000000018"] = match("NVDA", "Common Stock") // same symbol, gone from the file
+	stub.answers["000000026"] = match("BRK/B", "Common Stock")
+	stub.answers["000000034"] = match("NVDA", "Common Stock") // no longer known
+	stub.answers["000000042"] = match("NVDA", "Common Stock") // renamed
 	if _, _, err := sec.Resolve(context.Background(), asked); err != nil {
 		t.Fatal(err)
 	}
-	delete(stub.answers, "000000003")
-	stub.answers["000000004"] = match("NEW", "Common Stock")
+	delete(stub.answers, "000000034")
+	stub.answers["000000042"] = match("NEW", "Common Stock")
 	stub.tickers = `{"fields":["cik","ticker"],"data":[[99,"BRK-B"]]}`
 	now = now.Add(181 * 24 * time.Hour)
 	got, _, err := sec.Resolve(context.Background(), asked)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for code, want := range map[string]int64{"000000001": 1045810, "000000002": 1067983, "000000003": 1045810, "000000004": 0} {
+	for code, want := range map[string]int64{"000000018": 1045810, "000000026": 1067983, "000000034": 1045810, "000000042": 0} {
 		if got[code].CIK != want {
 			t.Errorf("%s: CIK = %d, want %d", code, got[code].CIK, want)
 		}
@@ -451,7 +453,7 @@ func TestResolveRetriesServerAndNetworkErrors(t *testing.T) {
 	}
 
 	stub.answer(func(int) int { return http.StatusBadRequest })
-	if _, _, err := sec.Resolve(context.Background(), []string{"000000009"}); err == nil || len(stub.sent()) != 1 {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000091"}); err == nil || len(stub.sent()) != 1 {
 		t.Errorf("400: %v after %d requests, want an error after 1", err, len(stub.sent()))
 	}
 }
@@ -469,7 +471,7 @@ func TestOpenFIGIWaits(t *testing.T) {
 			at = append(at, time.Since(start))
 			return nil, errors.New("connection reset")
 		})}})
-		if _, err := sec.ask(t.Context(), []string{"000000001"}); err == nil {
+		if _, err := sec.ask(t.Context(), []string{"000000018"}); err == nil {
 			t.Error("no error")
 		}
 		// 20, 40, 80 and 160 seconds, and then not 320 but the 5 minutes allowed.
@@ -481,17 +483,68 @@ func TestOpenFIGIWaits(t *testing.T) {
 		at, start = nil, time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		if _, err := sec.ask(ctx, []string{"000000001"}); !errors.Is(err, context.DeadlineExceeded) || len(at) != 2 || time.Since(start) != 30*time.Second {
+		if _, err := sec.ask(ctx, []string{"000000018"}); !errors.Is(err, context.DeadlineExceeded) || len(at) != 2 || time.Since(start) != 30*time.Second {
 			t.Errorf("canceled: %v after %d requests and %v", err, len(at), time.Since(start))
 		}
 	})
+}
+
+func TestCheckDigit(t *testing.T) {
+	for _, code := range []string{"086921103", "67066G104", "57142B203", "G4R20B107", "G0084W101"} {
+		if !validCode(code) {
+			t.Errorf("%s: a real code is refused", code)
+		}
+		for i := range code {
+			if code[i] > '9' {
+				continue
+			}
+			wrong := []byte(code)
+			wrong[i] = '0' + (code[i]-'0'+1)%10
+			if validCode(string(wrong)) {
+				t.Errorf("%s: accepted with digit %d changed", code, i+1)
+			}
+		}
+	}
+	// The three signs count 36, 37 and 38.
+	for _, code := range []string{"*00000001", "0@0000009", "00#000009"} {
+		if !validCode(code) {
+			t.Errorf("%s is refused", code)
+		}
+	}
+	for _, code := range []string{"", "08692110", "0869211030", "08692110A", "67066g104", "0869 1103", "08692\xc3\xa903"} {
+		if validCode(code) {
+			t.Errorf("%q is accepted", code)
+		}
+	}
+}
+
+func TestResolveNeverAsksAboutABadCode(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newFigiStub(t)
+	var logged bytes.Buffer
+	sec := stub.securities(db, SecuritiesSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	const good, bad = "67066G104", "67066G105"
+	got, refused, err := sec.Resolve(context.Background(), []string{bad, good, bad})
+	if err != nil || refused != 0 || got[bad] != (Security{CUSIP: bad, Kind: KindOther}) || len(got) != 2 {
+		t.Errorf("got %+v, %d refused, %v", got, refused, err)
+	}
+	if !slices.Equal(stub.sent(), []string{good}) {
+		t.Errorf("asked for %q", stub.sent())
+	}
+	var stored int
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM own_securities`).Scan(&stored); err != nil || stored != 1 {
+		t.Errorf("stored = %d, %v, want 1", stored, err)
+	}
+	if log := logged.String(); !strings.Contains(log, "count=1") || strings.Contains(log, bad) {
+		t.Errorf("log = %s", log)
+	}
 }
 
 func TestResolveTickerFileFails(t *testing.T) {
 	stub := newFigiStub(t)
 	sec := stub.securities(testutil.DB(t), SecuritiesSettings{})
 	sec.s.TickersURL = stub.url + "/tickers-gone"
-	if _, _, err := sec.Resolve(context.Background(), []string{"000000001"}); err == nil {
+	if _, _, err := sec.Resolve(context.Background(), []string{"000000018"}); err == nil {
 		t.Error("no error")
 	}
 }
@@ -507,7 +560,7 @@ func TestResolveShortAnswer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	stub := &figiStub{url: srv.URL, client: srv.Client()}
-	if _, _, err := stub.securities(db, SecuritiesSettings{}).Resolve(context.Background(), []string{"000000001"}); err == nil {
+	if _, _, err := stub.securities(db, SecuritiesSettings{}).Resolve(context.Background(), []string{"000000018"}); err == nil {
 		t.Fatal("no error")
 	}
 	var stored int

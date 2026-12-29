@@ -37,9 +37,9 @@ const (
 	q2     = "2026-06-30"
 	q1     = "2026-03-31"
 
-	aaa    = "000000001"
-	aaaNew = "000000002" // AAA's code after a change
-	bbb    = "000000003"
+	aaa    = "000000018"
+	aaaNew = "000000026" // AAA's code after a change
+	bbb    = "000000034"
 
 	oldCode = "57142B104" // of one issuer; OpenFIGI no longer knows it
 	newCode = "57142B203"
@@ -277,10 +277,10 @@ func (w *world) dump() map[string][]string {
 
 func TestImportTwiceIsTheSame(t *testing.T) {
 	w := newWorld(t)
-	q3Filings, q2Filings := crowd(60, q3, own(aaa, 100), own(bbb, 7), own("000000009", 3)), crowd(55, q2, own(aaa, 90), own(bbb, 7))
+	q3Filings, q2Filings := crowd(60, q3, own(aaa, 100), own(bbb, 7), own("000000091", 3)), crowd(55, q2, own(aaa, 90), own(bbb, 7))
 	for i := range q3Filings {
 		// Many equal holdings: which 50 are kept must not depend on chance.
-		q3Filings[i].rows = append(q3Filings[i].rows, held{code: "000000008", shares: int64(i + 1), value: int64(i*13 + 5)})
+		q3Filings[i].rows = append(q3Filings[i].rows, held{code: "000000083", shares: int64(i + 1), value: int64(i*13 + 5)})
 	}
 	w.publish(fileQ3, q3Filings)
 	w.publish(fileQ2, q2Filings)
@@ -563,7 +563,7 @@ func TestJoinRule(t *testing.T) {
 		"the old is another stock":   {[]code{{oldCode, second, 90, 0}, {newCode, common, 0, 90}}, false},
 		"the old is known":           {[]code{{oldCode, common, 90, 0}, {newCode, common, 0, 90}}, false},
 		"the new is an ADR":          {[]code{{oldCode, unknown, 90, 0}, {newCode, match("AAA", "ADR"), 0, 90}}, false},
-		"another issuer":             {[]code{{"57142C104", unknown, 90, 0}, {newCode, common, 0, 90}}, false},
+		"another issuer":             {[]code{{"57142C102", unknown, 90, 0}, {newCode, common, 0, 90}}, false},
 
 		"unknown warrant, old common known":   {[]code{{oldCode, common, 100, 12}, {other, unknown, 50, 0}, {newCode, common, 0, 90}}, false},
 		"unknown warrant, old common unknown": {[]code{{oldCode, unknown, 100, 12}, {other, unknown, 50, 0}, {newCode, common, 0, 90}}, false},
@@ -686,7 +686,7 @@ func TestShareCountInTheNewestUnits(t *testing.T) {
 
 func TestBookPercentIgnoresOptions(t *testing.T) {
 	w := newWorld(t)
-	const other, rare = "000000008", "000000009" // no stock, and held by one manager only
+	const other, rare = "000000083", "000000091" // no stock, and held by one manager only
 	w.publish(fileQ3, crowd(5, q3, own(aaa, 100), held{code: other, shares: 10, value: 300}), []filed{hr("900", q3,
 		// The value is in thousands by mistake; the median price is $10.
 		held{code: aaa, shares: 100, value: 1},
@@ -705,10 +705,10 @@ func TestBookPercentIgnoresOptions(t *testing.T) {
 func TestOnlyCoveredKindsBecomeStocks(t *testing.T) {
 	w := newWorld(t)
 	kinds := map[string]string{
-		"000000011": match("ADR", "ADR"), "000000012": match("ETF", "ETP"), "000000013": match("WAR", "Equity WRT"),
+		"000000117": match("ADR", "ADR"), "000000125": match("ETF", "ETP"), "000000133": match("WAR", "Equity WRT"),
 		// One symbol under two kinds is common.
-		"000000014": match("MIX", "ADR"), "000000015": match("MIX", "Common Stock"),
-		"000000016": `{"error":"refused"}`, "000000017": "",
+		"000000141": match("MIX", "ADR"), "000000158": match("MIX", "Common Stock"),
+		"000000166": `{"error":"refused"}`, "000000174": "",
 	}
 	w.figi.tickers = `{"fields":["cik","ticker"],"data":[[1,"AAA"],[2,"BBB"],[3,"MIX"],[1,"ADR"]]}`
 	rows := []held{own(aaa, 100)}
@@ -823,6 +823,27 @@ func TestIncompleteImportIsRunAgain(t *testing.T) {
 	run(2, "complete=true refused_codes=0 failed_companies=0", "false", "false", "true")
 	if r := w.mustRun(ImportOptions{}); !r.Skipped {
 		t.Errorf("report = %+v, want skipped", r)
+	}
+}
+
+// A typing mistake in filings must not make every import incomplete.
+func TestBadCodeLeavesTheImportComplete(t *testing.T) {
+	const bad = "57142B204"
+	w := newWorld(t)
+	w.figi.answers[bad] = `{"error":"Invalid idValue format."}`
+	w.figi.answers[newCode] = match("AAA", "Common Stock")
+	// It neither joins the stock nor blocks the code that does.
+	w.publish(fileQ3, crowd(12, q3, at(newCode, 40, 100)))
+	w.publish(fileQ2, crowd(12, q2, at(oldCode, 10, 400), at(bad, 10, 5)))
+	if r := w.mustRun(ImportOptions{}); !r.Complete || r.Stocks != 1 {
+		t.Errorf("report = %+v, want one stock and complete", r)
+	}
+	w.wantChange(q3, "0.00 0 0 0 0 0 0.25")
+	if r := w.mustRun(ImportOptions{}); !r.Skipped {
+		t.Errorf("report = %+v, want skipped", r)
+	}
+	if got := w.logs.String(); !strings.Contains(got, "joined_codes=1") || strings.Contains(got, bad) {
+		t.Errorf("logs = %s", got)
 	}
 }
 

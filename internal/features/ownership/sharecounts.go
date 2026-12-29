@@ -30,12 +30,13 @@ type CountFact struct {
 	Name, SourceURL string
 }
 
-// PickCount chooses the count nearest to the end of a period and returns it in
-// that day's share units. splitInQuarter is SplitFactor's result for the
-// period's quarter. A count dated after the period that jumped by a split ratio,
-// with no split seen in the quarter, is divided back. ok is false when there is
-// no count. Of two facts for one day the first is used.
-func PickCount(facts []CountFact, period time.Time, splitInQuarter float64) (shares int64, asOf time.Time, ok bool) {
+// PickCount chooses the count nearest to the end of a period, as reported.
+// splitInQuarter is SplitFactor's result for the period's quarter. splitAfter
+// divides shares into the period's share units: it is not 1 when the count is
+// dated after the period and jumped by a split ratio with no split seen in the
+// quarter. ok is false when there is no count. Of two facts for one day the
+// first is used.
+func PickCount(facts []CountFact, period time.Time, splitInQuarter float64) (shares int64, asOf time.Time, splitAfter float64, ok bool) {
 	var nearest, before *CountFact // before is the newest on or before period
 	for i := range facts {
 		f := &facts[i]
@@ -55,28 +56,31 @@ func PickCount(facts []CountFact, period time.Time, splitInQuarter float64) (sha
 		}
 	}
 	if nearest == nil {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 1, false
 	}
-	shares = nearest.Shares
+	splitAfter = 1
 	if splitInQuarter == 1 && nearest.AsOf.After(period) && before != nil {
-		if k, split := splitBetween(before.Shares, shares); split {
-			shares = int64(math.Round(float64(shares) / k))
-		}
+		splitAfter = laterSplit(before.Shares, nearest.Shares)
 	}
-	return shares, nearest.AsOf, true
+	return nearest.Shares, nearest.AsOf, splitAfter, true
 }
 
-// splitBetween reports the split ratio that turns before into after.
-func splitBetween(before, after int64) (float64, bool) {
+// laterSplit is the split ratio that turns before into after, or 1. Unlike
+// SplitFactor, which also sees what holders did, it has only the two counts, so
+// it leaves out 3:2 and 2:3: a company can issue or buy back that much.
+func laterSplit(before, after int64) float64 {
 	moved := float64(after) / float64(before)
 	for _, ratio := range splitRatios {
+		if ratio == 1.5 {
+			continue
+		}
 		for _, k := range [...]float64{ratio, 1 / ratio} {
 			if math.Abs(moved-k) <= splitTolerance*k {
-				return k, true
+				return k
 			}
 		}
 	}
-	return 0, false
+	return 1
 }
 
 const (
@@ -88,6 +92,9 @@ const (
 	documentPage = archivesURL + "/%d/%s/%s"
 	// A count read this recently is not read again.
 	countFresh = 7 * 24 * time.Hour
+	// With this many filings tried and more than half failed, the SEC or the
+	// reading of it is broken.
+	minFilingsToJudge = 20
 )
 
 // ShareCountsSettings configures ShareCounts. Zero values take the live
@@ -130,9 +137,10 @@ func NewShareCounts(db *pgxpool.Pool, s ShareCountsSettings) *ShareCounts {
 
 // Refresh stores the shares outstanding of each company at the end of period.
 // splits holds the split factor seen inside the period's quarter; a missing
-// company had none. Each company is saved as it is read, and one read in the
-// last week is left alone, so a stopped run continues where it was. A company
-// that fails is logged and skipped.
+// company had none. Each company is saved as it is read, and one read for this
+// period in the last week is left alone, so a stopped run continues where it
+// was. A company that fails is logged and skipped, but too many failed filings
+// are an error.
 func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) error {
 	rows, err := s.q.Companies(ctx, ciks)
 	if err != nil {
@@ -142,7 +150,8 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 	done := make(map[int64]bool, len(ciks))
 	for i := range rows {
 		stored[rows[i].Cik] = rows[i]
-		done[rows[i].Cik] = rows[i].SharesOutstanding != nil && s.s.Now().Sub(rows[i].CheckedAt) < countFresh
+		done[rows[i].Cik] = rows[i].SharesOutstanding != nil && sameDay(rows[i].Period, period) &&
+			s.s.Now().Sub(rows[i].CheckedAt) < countFresh
 	}
 	var pending []int64
 	for _, cik := range ciks {
@@ -167,16 +176,19 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 		}
 	}
 
+	tried, failed := 0, 0
 	for _, cik := range pending {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		facts, name := bulk[cik], ""
 		if len(facts) == 0 {
+			tried++
 			if facts, name, err = s.filing(ctx, cik); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				failed++
 				s.s.Log.WarnContext(ctx, "ownership: no share count", "cik", cik, "error", err)
 				continue
 			}
@@ -189,11 +201,14 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 			return fmt.Errorf("store company %d: %w", cik, err)
 		}
 	}
+	if tried >= minFilingsToJudge && failed*2 > tried {
+		return fmt.Errorf("%d of %d filings could not be read", failed, tried)
+	}
 	return nil
 }
 
 // row is what to store for a company, from the facts just read and the row
-// stored before, whose count is already in period units.
+// stored before.
 func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownershipdb.OwnCompany,
 	period time.Time, split float64,
 ) ownershipdb.UpsertCompanyParams {
@@ -204,23 +219,26 @@ func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownersh
 			Name: deref(old.Name), SourceURL: deref(old.SourceUrl),
 		})
 	}
-	out := ownershipdb.UpsertCompanyParams{Cik: cik, Name: ref(name), CheckedAt: s.s.Now()}
-	shares, asOf, ok := PickCount(facts, period, split)
+	out := ownershipdb.UpsertCompanyParams{
+		Cik: cik, Name: ref(name), Period: &period, SplitAfter: 1, CheckedAt: s.s.Now(),
+	}
+	shares, asOf, splitAfter, ok := PickCount(facts, period, split)
 	if !ok {
 		return out
 	}
-	// An earlier run may have divided a later split out of this same count, with
-	// an older count this run no longer has.
-	if split == 1 && asOf.After(period) && old.SharesOutstanding != nil && old.SharesAsOf != nil &&
-		asOf.Equal(*old.SharesAsOf) && *old.SharesOutstanding > 0 {
-		if _, divided := splitBetween(*old.SharesOutstanding, shares); divided {
-			shares = *old.SharesOutstanding
-		}
+	// An earlier run for this period saw the older count that this one may lack.
+	if split == 1 && asOf.After(period) && sameDay(old.SharesAsOf, asOf) && sameDay(old.Period, period) {
+		splitAfter = old.SplitAfter
 	}
 	from := facts[slices.IndexFunc(facts, func(f CountFact) bool { return f.Shares > 0 && f.AsOf.Equal(asOf) })]
 	out.Name, out.SourceUrl = ref(from.Name), ref(from.SourceURL)
-	out.SharesOutstanding, out.SharesAsOf = &shares, &asOf
+	out.SharesOutstanding, out.SharesAsOf, out.SplitAfter = &shares, &asOf, splitAfter
 	return out
+}
+
+// sameDay reports whether the stored date is d's day.
+func sameDay(stored *time.Time, d time.Time) bool {
+	return stored != nil && stored.Format(time.DateOnly) == d.Format(time.DateOnly)
 }
 
 // frame adds one quarter of the SEC's bulk counts to facts. A quarter the SEC

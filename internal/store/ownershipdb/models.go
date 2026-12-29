@@ -14,6 +14,8 @@ type OwnCompany struct {
 	SharesOutstanding *int64
 	SharesAsOf        *time.Time
 	SourceUrl         *string
+	Period            *time.Time
+	SplitAfter        float64
 	CheckedAt         time.Time
 }
 

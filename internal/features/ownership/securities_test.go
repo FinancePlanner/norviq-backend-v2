@@ -228,6 +228,75 @@ func TestResolveRetriesMisses(t *testing.T) {
 	}
 }
 
+func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newFigiStub(t)
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	sec := stub.securities(db, SecuritiesSettings{Now: func() time.Time { return now }})
+	asked := []string{"000000001", "000000002", "000000003"}
+	stub.answers["000000001"] = match("OLD", "Common Stock")
+	stub.answers["000000002"] = match("GONE", "ADR")
+	stub.answers["000000003"] = match("ODD", "ETP")
+	resolve := func(after time.Duration) map[string]Security {
+		t.Helper()
+		now = start.Add(after)
+		got, err := sec.Resolve(context.Background(), asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	resolve(0)
+	resolve(179 * 24 * time.Hour)
+	if len(stub.sent()) != 3 {
+		t.Fatalf("asked %d times within 180 days, want 3", len(stub.sent()))
+	}
+
+	stub.answers["000000001"] = match("NVDA", "Common Stock") // renamed
+	delete(stub.answers, "000000002")                         // not known any more
+	stub.answers["000000003"] = `{"error":"try later"}`
+	stub.tickers = `{"fields":["cik","ticker"],"data":[[1045810,"NVDA"],[88,"ODD"]]}`
+	got := resolve(181 * 24 * time.Hour)
+	for code, want := range map[string]Security{
+		"000000001": {CUSIP: "000000001", Symbol: "NVDA", Name: "N NVDA", Kind: "common", CIK: 1045810},
+		"000000002": {CUSIP: "000000002", Symbol: "GONE", Name: "N GONE", Kind: "adr"},
+		"000000003": {CUSIP: "000000003", Symbol: "ODD", Name: "N ODD", Kind: "etf", CIK: 88},
+	} {
+		if got[code] != want {
+			t.Errorf("%s = %+v, want %+v", code, got[code], want)
+		}
+	}
+	// The code OpenFIGI no longer knows is not asked again for 180 days; the
+	// refused one is asked next time.
+	stub.requests = nil
+	resolve(182 * 24 * time.Hour)
+	if !slices.Equal(stub.sent(), []string{"000000003"}) {
+		t.Errorf("next day asked %v", stub.sent())
+	}
+}
+
+func TestResolveFillsMissingCIK(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newFigiStub(t)
+	stub.answers["000000001"] = match("NEW", "Common Stock")
+	sec := stub.securities(db, SecuritiesSettings{})
+	for _, want := range []int64{0, 77} {
+		got, err := sec.Resolve(context.Background(), []string{"000000001"})
+		if err != nil || got["000000001"].CIK != want {
+			t.Fatalf("CIK = %d, %v, want %d", got["000000001"].CIK, err, want)
+		}
+		stub.tickers = `{"fields":["cik","ticker"],"data":[[77,"NEW"]]}` // now listed
+	}
+	var cik int64
+	if err := db.QueryRow(context.Background(), `SELECT cik FROM own_securities`).Scan(&cik); err != nil || cik != 77 {
+		t.Errorf("stored cik = %d, %v", cik, err)
+	}
+	if len(stub.sent()) != 1 {
+		t.Errorf("OpenFIGI asked %d times, want once", len(stub.sent()))
+	}
+}
+
 func TestResolveResumes(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newFigiStub(t)

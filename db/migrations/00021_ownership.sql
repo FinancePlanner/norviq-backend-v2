@@ -2,8 +2,9 @@
 --
 -- own_securities names the stock behind a 13F security code; kind is common,
 -- adr, etf, other or unknown, and unknown codes are asked about again later.
--- own_companies holds each company's shares outstanding, in the share units of
--- the newest imported period. own_stock_quarters, own_holders and own_managers
+-- own_companies holds each company's shares outstanding as reported for
+-- period; dividing by split_after, a split after that period end, gives the
+-- period's share units. own_stock_quarters, own_holders and own_managers
 -- are the summaries an import rebuilds whole; own_imports records each run.
 --
 -- Goose-only (no Fluent counterpart). New tables only, so no lock on live ones.
@@ -31,6 +32,8 @@ CREATE TABLE IF NOT EXISTS public.own_companies (
     shares_outstanding bigint,
     shares_as_of       date,
     source_url         text,
+    period             date,
+    split_after        double precision NOT NULL DEFAULT 1,
     checked_at         timestamptz NOT NULL
 );
 

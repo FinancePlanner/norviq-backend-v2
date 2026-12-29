@@ -47,8 +47,10 @@ const (
 	figiRetryWait = 20 * time.Second
 	figiMaxWait   = 5 * time.Minute
 	figiAttempts  = 3
-	// A code OpenFIGI did not know may be listed later.
-	askAgainAfter = 30 * 24 * time.Hour
+	// A code OpenFIGI did not know may be listed later, and a known one may be
+	// renamed.
+	askUnknownAfter = 30 * 24 * time.Hour
+	askKnownAfter   = 180 * 24 * time.Hour
 )
 
 // SecuritiesSettings configures Securities. Zero values take the live services.
@@ -107,22 +109,36 @@ func NewSecurities(db *pgxpool.Pool, s SecuritiesSettings) *Securities {
 }
 
 // Resolve returns the stock behind each code, asking OpenFIGI, in the order
-// given, about those not stored yet. Every batch is saved as it arrives, so a
-// stopped run continues where it was. A code OpenFIGI answers with an error is
-// left out and asked again next time.
+// given, about those not stored yet or stored too long ago. A stock it no longer
+// knows keeps what was stored. Every batch is saved as it arrives, so a stopped
+// run continues where it was. A code OpenFIGI answers with an error is asked
+// again next time, and left out if nothing was stored for it. A stored stock
+// without a company is looked up in the SEC's ticker file again.
 func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]Security, error) {
 	rows, err := s.q.Securities(ctx, cusips)
 	if err != nil {
 		return nil, fmt.Errorf("read securities: %w", err)
 	}
 	out := make(map[string]Security, len(cusips))
-	stale := s.s.Now().Add(-askAgainAfter)
+	// old holds the matches to ask about again, checked when they were.
+	old := map[string]Security{}
+	checked := map[string]time.Time{}
+	now := s.s.Now()
+	unlisted := false // a stored stock has no company
 	for i := range rows {
 		r := &rows[i]
-		if deref(r.Kind) == KindUnknown && r.CheckedAt.Before(stale) {
+		sec := Security{CUSIP: r.Cusip, Symbol: deref(r.Symbol), Name: deref(r.Name), Kind: deref(r.Kind), CIK: deref(r.Cik)}
+		checked[r.Cusip] = r.CheckedAt
+		unlisted = unlisted || (sec.Symbol != "" && sec.CIK == 0)
+		after := askKnownAfter
+		if sec.Kind == KindUnknown {
+			after = askUnknownAfter
+		}
+		if r.CheckedAt.Before(now.Add(-after)) {
+			old[r.Cusip] = sec
 			continue
 		}
-		out[r.Cusip] = Security{CUSIP: r.Cusip, Symbol: deref(r.Symbol), Name: deref(r.Name), Kind: deref(r.Kind), CIK: deref(r.Cik)}
+		out[r.Cusip] = sec
 	}
 	var missing []string
 	seen := make(map[string]bool, len(cusips))
@@ -132,13 +148,25 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 		}
 		seen[c] = true
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 && !unlisted {
 		return out, nil
 	}
 
 	ciks, err := s.tickers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("SEC ticker file: %w", err)
+	}
+	for _, matches := range []map[string]Security{out, old} {
+		for code, sec := range matches {
+			if sec.CIK != 0 || sec.Symbol == "" || ciks[sec.Symbol] == 0 {
+				continue
+			}
+			sec.CIK = ciks[sec.Symbol]
+			if err := s.store(ctx, sec, checked[code]); err != nil {
+				return nil, err
+			}
+			matches[code] = sec
+		}
 	}
 	refused, n := 0, 0
 	for batch := range slices.Chunk(missing, s.jobs) {
@@ -152,17 +180,23 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 			return nil, fmt.Errorf("OpenFIGI batch %d: %w", n, err)
 		}
 		for i, a := range answers {
+			before, stored := old[batch[i]]
 			if a.Error != "" {
 				refused++
+				if stored {
+					out[batch[i]] = before
+				}
 				continue
 			}
 			sec := a.security(batch[i])
-			sec.CIK = ciks[sec.Symbol]
-			if err := s.q.UpsertSecurity(ctx, ownershipdb.UpsertSecurityParams{
-				Cusip: sec.CUSIP, Symbol: ref(sec.Symbol), Name: ref(sec.Name), Kind: &sec.Kind,
-				Cik: ref(sec.CIK), CheckedAt: s.s.Now(),
-			}); err != nil {
-				return nil, fmt.Errorf("store security: %w", err)
+			if sec.Kind == KindUnknown && stored && before.Kind != KindUnknown {
+				sec = before
+			}
+			if sec.Symbol != "" && ciks[sec.Symbol] != 0 {
+				sec.CIK = ciks[sec.Symbol]
+			}
+			if err := s.store(ctx, sec, s.s.Now()); err != nil {
+				return nil, err
 			}
 			out[sec.CUSIP] = sec
 		}
@@ -171,6 +205,16 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 		s.s.Log.WarnContext(ctx, "ownership: OpenFIGI refused codes", "count", refused)
 	}
 	return out, nil
+}
+
+func (s *Securities) store(ctx context.Context, sec Security, checkedAt time.Time) error {
+	if err := s.q.UpsertSecurity(ctx, ownershipdb.UpsertSecurityParams{
+		Cusip: sec.CUSIP, Symbol: ref(sec.Symbol), Name: ref(sec.Name), Kind: &sec.Kind,
+		Cik: ref(sec.CIK), CheckedAt: checkedAt,
+	}); err != nil {
+		return fmt.Errorf("store security: %w", err)
+	}
+	return nil
 }
 
 type figiJob struct {

@@ -11,7 +11,7 @@ import (
 )
 
 const companies = `-- name: Companies :many
-SELECT cik, name, shares_outstanding, shares_as_of, source_url, checked_at FROM own_companies
+SELECT cik, name, shares_outstanding, shares_as_of, source_url, period, split_after, checked_at FROM own_companies
 WHERE cik = ANY($1::bigint[])
 `
 
@@ -30,6 +30,8 @@ func (q *Queries) Companies(ctx context.Context, ciks []int64) ([]OwnCompany, er
 			&i.SharesOutstanding,
 			&i.SharesAsOf,
 			&i.SourceUrl,
+			&i.Period,
+			&i.SplitAfter,
 			&i.CheckedAt,
 		); err != nil {
 			return nil, err
@@ -77,13 +79,15 @@ func (q *Queries) Securities(ctx context.Context, cusips []string) ([]OwnSecurit
 }
 
 const upsertCompany = `-- name: UpsertCompany :exec
-INSERT INTO own_companies (cik, name, shares_outstanding, shares_as_of, source_url, checked_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO own_companies (cik, name, shares_outstanding, shares_as_of, source_url, period, split_after, checked_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (cik) DO UPDATE SET
     name = EXCLUDED.name,
     shares_outstanding = EXCLUDED.shares_outstanding,
     shares_as_of = EXCLUDED.shares_as_of,
     source_url = EXCLUDED.source_url,
+    period = EXCLUDED.period,
+    split_after = EXCLUDED.split_after,
     checked_at = EXCLUDED.checked_at
 `
 
@@ -93,6 +97,8 @@ type UpsertCompanyParams struct {
 	SharesOutstanding *int64
 	SharesAsOf        *time.Time
 	SourceUrl         *string
+	Period            *time.Time
+	SplitAfter        float64
 	CheckedAt         time.Time
 }
 
@@ -103,6 +109,8 @@ func (q *Queries) UpsertCompany(ctx context.Context, arg UpsertCompanyParams) er
 		arg.SharesOutstanding,
 		arg.SharesAsOf,
 		arg.SourceUrl,
+		arg.Period,
+		arg.SplitAfter,
 		arg.CheckedAt,
 	)
 	return err

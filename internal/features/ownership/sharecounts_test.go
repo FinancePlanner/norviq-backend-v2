@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -32,33 +33,37 @@ func day(s string) time.Time {
 func fact(shares int64, asOf string) CountFact { return CountFact{Shares: shares, AsOf: day(asOf)} }
 
 func TestPickCountNearestToPeriod(t *testing.T) {
-	got, asOf, ok := PickCount([]CountFact{fact(100, "2026-07-30"), fact(110, "2026-10-30")}, day("2026-09-30"), 1)
-	if !ok || got != 110 || !asOf.Equal(day("2026-10-30")) {
-		t.Errorf("PickCount = %d %v %v, want the 30 Oct count", got, asOf, ok)
+	got, asOf, after, ok := PickCount([]CountFact{fact(100, "2026-07-30"), fact(110, "2026-10-30")}, day("2026-09-30"), 1)
+	if !ok || got != 110 || after != 1 || !asOf.Equal(day("2026-10-30")) {
+		t.Errorf("PickCount = %d %v %v %v, want the 30 Oct count", got, asOf, after, ok)
 	}
 }
 
-func TestPickCountUndoesLaterSplit(t *testing.T) {
+func TestPickCountFindsLaterSplit(t *testing.T) {
 	const m = 1_000_000
 	for name, c := range map[string]struct {
 		facts []CountFact
 		split float64
 		want  int64
+		after float64
 	}{
-		"split after the period":     {[]CountFact{fact(100*m, "2026-07-30"), fact(400*m, "2026-10-30")}, 1, 100 * m},
-		"split in the quarter":       {[]CountFact{fact(100*m, "2026-07-30"), fact(400*m, "2026-10-30")}, 4, 400 * m},
-		"reverse split after":        {[]CountFact{fact(400*m, "2026-07-30"), fact(100*m, "2026-10-30")}, 1, 400 * m},
-		"newest earlier count rules": {[]CountFact{fact(400*m, "2026-07-30"), fact(100*m, "2026-04-30"), fact(401*m, "2026-10-30")}, 1, 401 * m},
-		"not a split ratio":          {[]CountFact{fact(100*m, "2026-07-30"), fact(130*m, "2026-10-30")}, 1, 130 * m},
-		"nothing to compare with":    {[]CountFact{fact(400*m, "2026-10-30")}, 1, 400 * m},
-		"a tie goes to the earlier":  {[]CountFact{fact(7, "2026-10-10"), fact(5, "2026-09-20")}, 1, 5},
-		"first fact of a date wins":  {[]CountFact{fact(5, "2026-10-10"), fact(7, "2026-10-10")}, 1, 5},
+		"split after the period":     {[]CountFact{fact(100*m, "2026-07-30"), fact(400*m, "2026-10-30")}, 1, 400 * m, 4},
+		"split in the quarter":       {[]CountFact{fact(100*m, "2026-07-30"), fact(400*m, "2026-10-30")}, 4, 400 * m, 1},
+		"reverse split after":        {[]CountFact{fact(400*m, "2026-07-30"), fact(100*m, "2026-10-30")}, 1, 100 * m, 0.25},
+		"newest earlier count rules": {[]CountFact{fact(400*m, "2026-07-30"), fact(100*m, "2026-04-30"), fact(401*m, "2026-10-30")}, 1, 401 * m, 1},
+		"not a split ratio":          {[]CountFact{fact(100*m, "2026-07-30"), fact(130*m, "2026-10-30")}, 1, 130 * m, 1},
+		"half more is an issue":      {[]CountFact{fact(100*m, "2026-07-30"), fact(150*m, "2026-10-30")}, 1, 150 * m, 1},
+		"a third fewer is a buyback": {[]CountFact{fact(150*m, "2026-07-30"), fact(100*m, "2026-10-30")}, 1, 100 * m, 1},
+		"nothing to compare with":    {[]CountFact{fact(400*m, "2026-10-30")}, 1, 400 * m, 1},
+		"a tie goes to the earlier":  {[]CountFact{fact(7, "2026-10-10"), fact(5, "2026-09-20")}, 1, 5, 1},
+		"first fact of a date wins":  {[]CountFact{fact(5, "2026-10-10"), fact(7, "2026-10-10")}, 1, 5, 1},
 	} {
-		if got, _, ok := PickCount(c.facts, day("2026-09-30"), c.split); !ok || got != c.want {
-			t.Errorf("%s: PickCount = %d %v, want %d", name, got, ok, c.want)
+		got, _, after, ok := PickCount(c.facts, day("2026-09-30"), c.split)
+		if !ok || got != c.want || after != c.after {
+			t.Errorf("%s: PickCount = %d %v %v, want %d %v", name, got, after, ok, c.want, c.after)
 		}
 	}
-	if _, _, ok := PickCount([]CountFact{fact(0, "2026-10-10")}, day("2026-09-30"), 1); ok {
+	if _, _, _, ok := PickCount([]CountFact{fact(0, "2026-10-10")}, day("2026-09-30"), 1); ok {
 		t.Error("a zero count was picked")
 	}
 }
@@ -213,6 +218,69 @@ func TestShareCountsQuarterNotOutYet(t *testing.T) {
 	}
 }
 
+// A count read for one quarter says nothing about the next one.
+func TestShareCountsSkipOnlySamePeriod(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newSECStub(t, secFiles(t))
+	sc := stub.shareCounts(db, ShareCountsSettings{})
+	for _, period := range []string{"2026-09-30", "2026-12-31"} {
+		stub.asked = nil
+		if err := sc.Refresh(context.Background(), []int64{1784570}, day(period), nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(stub.asked) == 0 {
+			t.Errorf("%s: nothing was asked for", period)
+		}
+	}
+}
+
+func TestShareCountsTooManyFailures(t *testing.T) {
+	db := testutil.DB(t)
+	for name, c := range map[string]struct {
+		failing, fine int
+		wantError     bool
+	}{
+		"19 of 19":   {19, 0, false},
+		"10 of 20":   {10, 10, false},
+		"11 of 20":   {11, 9, true},
+		"bulk aside": {20, 0, true},
+	} {
+		files := secFiles(t)
+		var ciks []int64
+		for i := range c.failing + c.fine {
+			cik := int64(100 + i)
+			ciks = append(ciks, cik)
+			if i >= c.failing { // a company with no report is read without failing
+				files[fmt.Sprintf("/submissions/CIK%010d.json", cik)] = `{"name":"N","filings":{"recent":{}}}`
+			}
+		}
+		if name == "bulk aside" { // companies answered in bulk are not filings tried
+			var rows []string
+			for i := range 30 {
+				rows = append(rows, fmt.Sprintf(`{"cik":%d,"end":"2026-08-21","val":5}`, 500+i))
+				ciks = append(ciks, int64(500+i))
+			}
+			files[framesQ3] = `{"data":[` + strings.Join(rows, ",") + `]}`
+		}
+		if _, err := db.Exec(context.Background(), `DELETE FROM own_companies`); err != nil {
+			t.Fatal(err)
+		}
+		stub := newSECStub(t, files)
+		sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.DiscardHandler)})
+		err := sc.Refresh(context.Background(), ciks, day("2026-09-30"), nil)
+		if (err != nil) != c.wantError {
+			t.Errorf("%s: err = %v, want error %v", name, err, c.wantError)
+		}
+		var stored int
+		if err := db.QueryRow(context.Background(), `SELECT count(*) FROM own_companies`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if want := len(ciks) - c.failing; stored != want {
+			t.Errorf("%s: %d companies stored, want %d", name, stored, want)
+		}
+	}
+}
+
 // Partnership units come with decimals, and one odd row must not lose the rest.
 func TestShareCountsOddBulkRows(t *testing.T) {
 	db := testutil.DB(t)
@@ -232,34 +300,49 @@ func TestShareCountsOddBulkRows(t *testing.T) {
 	}
 }
 
-// A split after the period end stays divided out however often the import runs,
-// and counts from the quarter it happened in.
-func TestShareCountsKeepSplitDividedOut(t *testing.T) {
+// The count is stored as reported, beside the factor that turns it into the
+// period's share units, and a rerun finds the same factor.
+func TestShareCountsSplitAfterPeriod(t *testing.T) {
 	db := testutil.DB(t)
-	stub := newSECStub(t, secFiles(t))
+	files := secFiles(t)
+	filing := func(shares, instant string) string {
+		return `<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:dei="http://xbrl.sec.gov/dei/2026">` +
+			`<context id="c"><entity><identifier>0001784570</identifier></entity><period><instant>` + instant +
+			`</instant></period></context><dei:EntityCommonStockSharesOutstanding contextRef="c">` + shares +
+			`</dei:EntityCommonStockSharesOutstanding></xbrl>`
+	}
+	files[betaDoc] = filing("400000000", "2026-10-30")
+	stub := newSECStub(t, files)
 	now := day("2026-11-15")
 	sc := stub.shareCounts(db, ShareCountsSettings{Now: func() time.Time { return now }})
 	if _, err := db.Exec(context.Background(), `INSERT INTO own_companies
-		(cik, shares_outstanding, shares_as_of, checked_at) VALUES (1784570, 58740773, '2026-08-01', '2026-08-15')`); err != nil {
+		(cik, shares_outstanding, shares_as_of, period, checked_at)
+		VALUES (1784570, 100000000, '2026-07-30', '2026-06-30', '2026-08-15')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, run := range []struct {
-		period string
-		splits map[int64]float64
-		want   int64
-	}{
-		{"2026-09-30", nil, 58_740_773},
-		{"2026-09-30", nil, 58_740_773},
-		{"2026-12-31", map[int64]float64{1784570: 4}, 234_963_092},
-	} {
-		if err := sc.Refresh(context.Background(), []int64{1784570}, day(run.period), run.splits); err != nil {
+	run := func(period string, shares int64, asOf string, splitAfter float64) {
+		t.Helper()
+		if err := sc.Refresh(context.Background(), []int64{1784570}, day(period), nil); err != nil {
 			t.Fatal(err)
 		}
-		if got := company(t, db, 1784570).Shares; got != run.want {
-			t.Errorf("%s: shares = %d, want %d", run.period, got, run.want)
+		var gotShares int64
+		var gotAsOf, gotPeriod string
+		var gotAfter float64
+		if err := db.QueryRow(context.Background(), `SELECT shares_outstanding, shares_as_of::text, period::text, split_after
+			FROM own_companies WHERE cik = 1784570`).Scan(&gotShares, &gotAsOf, &gotPeriod, &gotAfter); err != nil {
+			t.Fatal(err)
+		}
+		if gotShares != shares || gotAsOf != asOf || gotPeriod != period || gotAfter != splitAfter {
+			t.Errorf("%s: stored %d of %s for %s after %v", period, gotShares, gotAsOf, gotPeriod, gotAfter)
 		}
 		now = now.AddDate(0, 0, 8)
 	}
+	run("2026-09-30", 400_000_000, "2026-10-30", 4)
+	run("2026-09-30", 400_000_000, "2026-10-30", 4)
+	stub.mu.Lock()
+	files[betaDoc] = filing("400000000", "2027-02-01")
+	stub.mu.Unlock()
+	run("2026-12-31", 400_000_000, "2027-02-01", 1)
 }
 
 func TestShareCountsSkipFailingCompany(t *testing.T) {

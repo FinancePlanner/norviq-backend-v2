@@ -236,10 +236,10 @@ func (s *ShareCounts) frame(ctx context.Context, year, quarter int, facts map[in
 	}
 	var answer struct {
 		Data []struct {
-			Cik        int64  `json:"cik"`
-			EntityName string `json:"entityName"`
-			End        string `json:"end"`
-			Val        int64  `json:"val"`
+			Cik        int64       `json:"cik"`
+			EntityName string      `json:"entityName"`
+			End        string      `json:"end"`
+			Val        json.Number `json:"val"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -247,14 +247,25 @@ func (s *ShareCounts) frame(ctx context.Context, year, quarter int, facts map[in
 	}
 	for _, d := range answer.Data {
 		end, err := time.Parse(time.DateOnly, d.End)
-		if err != nil || d.Val <= 0 {
+		shares, ok := shareCount(d.Val.String())
+		if err != nil || !ok {
 			continue
 		}
 		facts[d.Cik] = append(facts[d.Cik], CountFact{
-			Shares: d.Val, AsOf: end, Name: d.EntityName, SourceURL: fmt.Sprintf(companyPage, d.Cik),
+			Shares: shares, AsOf: end, Name: d.EntityName, SourceURL: fmt.Sprintf(companyPage, d.Cik),
 		})
 	}
 	return nil
+}
+
+// shareCount reads a reported number of shares, rounding the fraction that
+// partnership units have. ok is false for anything that cannot be a count.
+func shareCount(text string) (int64, bool) {
+	value, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	if err != nil || !(value >= 1 && value <= 1e15) {
+		return 0, false
+	}
+	return int64(math.Round(value)), true
 }
 
 // filing reads the count from a company's newest periodic report. A company
@@ -371,8 +382,8 @@ func filingCount(instance []byte, cik int64) (CountFact, bool, error) {
 	classes := map[string]CountFact{}
 	for _, f := range facts {
 		c, known := contexts[f.Context]
-		value, err := strconv.ParseFloat(strings.TrimSpace(f.Value), 64)
-		if !known || err != nil || value < 1 || value > 1e15 || c.Scenario != nil {
+		shares, ok := shareCount(f.Value)
+		if !known || !ok || c.Scenario != nil {
 			continue // a nil or empty fact does not parse
 		}
 		if id, err := strconv.ParseInt(strings.TrimSpace(c.Entity.Identifier), 10, 64); err != nil || id != cik {
@@ -382,7 +393,7 @@ func filingCount(instance []byte, cik int64) (CountFact, bool, error) {
 		if err != nil {
 			continue
 		}
-		count := CountFact{Shares: int64(math.Round(value)), AsOf: instant}
+		count := CountFact{Shares: shares, AsOf: instant}
 		switch segment := c.Entity.Segment; {
 		case segment == nil:
 			if instant.After(whole.AsOf) {

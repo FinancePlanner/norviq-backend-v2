@@ -213,6 +213,25 @@ func TestShareCountsQuarterNotOutYet(t *testing.T) {
 	}
 }
 
+// Partnership units come with decimals, and one odd row must not lose the rest.
+func TestShareCountsOddBulkRows(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	files[framesQ3] = `{"data":[{"cik":7,"entityName":"Fund LP","end":"2026-09-30","val":52104.271},` +
+		`{"cik":8,"entityName":"Typo Inc","end":"2026-09-30","val":1e30},` +
+		`{"cik":1045810,"entityName":"NVIDIA CORP","end":"2026-08-21","val":24100000000}]}`
+	stub := newSECStub(t, files)
+	if err := stub.shareCounts(db, ShareCountsSettings{}).
+		Refresh(context.Background(), []int64{7, 8, 1045810}, day("2026-09-30"), nil); err != nil {
+		t.Fatal(err)
+	}
+	for cik, want := range map[int64]int64{7: 52104, 1045810: 24_100_000_000} {
+		if got := company(t, db, cik).Shares; got != want {
+			t.Errorf("company %d = %d, want %d", cik, got, want)
+		}
+	}
+}
+
 // A split after the period end stays divided out however often the import runs,
 // and counts from the quarter it happened in.
 func TestShareCountsKeepSplitDividedOut(t *testing.T) {

@@ -95,7 +95,7 @@ func (s *figiStub) sent() []string {
 
 func (s *figiStub) securities(db *pgxpool.Pool, set SecuritiesSettings) *Securities {
 	set.FigiURL, set.TickersURL, set.HTTP = s.url+"/v3/mapping", s.url+"/tickers", s.client
-	set.SEC = edgar.New(edgar.Settings{HTTP: s.client, MinGap: time.Nanosecond})
+	set.SEC = edgar.New(edgar.Settings{HTTP: s.client, MinGap: time.Nanosecond, RetryWait: time.Nanosecond})
 	if set.Gap == 0 {
 		set.Gap = time.Nanosecond
 	}

@@ -188,7 +188,7 @@ func newSECStub(t *testing.T, files map[string]string) *secStub {
 }
 
 func (s *secStub) shareCounts(db *pgxpool.Pool, set ShareCountsSettings) *ShareCounts {
-	set.SEC = edgar.New(edgar.Settings{HTTP: s.http, MinGap: time.Nanosecond})
+	set.SEC = edgar.New(edgar.Settings{HTTP: s.http, MinGap: time.Nanosecond, RetryWait: time.Nanosecond})
 	set.FramesURL, set.SubmissionsURL, set.ArchivesURL = s.url+"/frames", s.url+"/submissions", s.url+"/archive"
 	return NewShareCounts(db, set)
 }

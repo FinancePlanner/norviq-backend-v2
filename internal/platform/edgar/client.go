@@ -5,6 +5,7 @@ package edgar
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,8 +22,10 @@ const (
 	defaultMinGap    = 500 * time.Millisecond
 	defaultRetryWait = 2 * time.Second
 	attempts         = 4
-	getTimeout       = 30 * time.Second
-	downloadTimeout  = 10 * time.Minute
+	// A longer Retry-After is an error, so that a run fails instead of hanging.
+	maxRetryAfter   = 5 * time.Minute
+	getTimeout      = 30 * time.Second
+	downloadTimeout = 10 * time.Minute
 )
 
 // last is when the latest request of any Client was let through: the SEC
@@ -37,9 +40,10 @@ type Settings struct {
 	UserAgent string
 	HTTP      *http.Client
 	// MinGap is the least time between the previous request and this client's
-	// next one.
+	// next one. Production must not lower it: the SEC blocks an address that
+	// asks too often, and the API and the import share one. Only tests set it.
 	MinGap time.Duration
-	// RetryWait is the first wait after a busy answer without Retry-After; it
+	// RetryWait is the first wait after a failure without Retry-After; it
 	// doubles with each attempt.
 	RetryWait time.Duration
 }
@@ -113,23 +117,31 @@ func (c *Client) Download(ctx context.Context, url, path string) (err error) {
 	return os.Rename(part, path)
 }
 
-// fetch asks for url up to `attempts` times while EDGAR answers 429 or 503, and
-// hands the body of a 200 to read. timeout covers one attempt, not the waits.
+// fetch asks for url up to `attempts` times while EDGAR is busy or failing or
+// the network is, and hands the body of a 200 to read. timeout covers one
+// attempt, not the waits. An error of read's own is not tried again.
 func (c *Client) fetch(ctx context.Context, url string, timeout time.Duration, read func(io.Reader) error) error {
 	backoff := c.s.RetryWait
 	for attempt := 1; ; attempt++ {
 		if err := c.turn(ctx); err != nil {
 			return err
 		}
-		retryAfter, err := c.once(ctx, url, timeout, read)
-		status, ok := err.(*StatusError)
-		busy := ok && (status.Code == http.StatusTooManyRequests || status.Code == http.StatusServiceUnavailable)
-		if !busy || attempt == attempts {
+		again, retryAfter, err := c.once(ctx, url, timeout, read)
+		if err == nil {
+			return nil
+		}
+		// Only the caller's own context: an attempt that timed out is tried again.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !again || attempt == attempts {
 			return err
 		}
-		wait := backoff
-		if seconds, err := strconv.Atoi(retryAfter); err == nil {
-			wait = time.Duration(seconds) * time.Second
+		wait, named := askedWait(retryAfter)
+		if !named {
+			wait = backoff
+		} else if wait > maxRetryAfter {
+			return fmt.Errorf("%w, which asks to wait %v", err, wait)
 		}
 		if err := sleep(ctx, wait); err != nil {
 			return err
@@ -138,24 +150,57 @@ func (c *Client) fetch(ctx context.Context, url string, timeout time.Duration, r
 	}
 }
 
-func (c *Client) once(ctx context.Context, url string, timeout time.Duration, read func(io.Reader) error) (retryAfter string, err error) {
+// askedWait reads a Retry-After header, in seconds or as a date.
+func askedWait(header string) (wait time.Duration, ok bool) {
+	if seconds, err := strconv.Atoi(header); err == nil {
+		return time.Duration(min(seconds, 1e6)) * time.Second, true
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return time.Until(at), true
+	}
+	return 0, false
+}
+
+// once makes one attempt. again says that another one may succeed.
+func (c *Client) once(ctx context.Context, url string, timeout time.Duration, read func(io.Reader) error) (again bool, retryAfter string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return false, "", err
 	}
 	req.Header.Set("User-Agent", c.s.UserAgent)
 	resp, err := c.s.HTTP.Do(req)
 	if err != nil {
-		return "", err
+		return true, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // keeps the connection
-		return resp.Header.Get("Retry-After"), &StatusError{Code: resp.StatusCode, URL: url}
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			again = true
+		}
+		return again, resp.Header.Get("Retry-After"), &StatusError{Code: resp.StatusCode, URL: url}
 	}
-	return "", read(resp.Body)
+	b := &body{r: resp.Body}
+	err = read(b)
+	return b.failed, "", err
+}
+
+// body remembers that the network, and not its reader, failed.
+type body struct {
+	r      io.Reader
+	failed bool
+}
+
+func (b *body) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.failed = true
+	}
+	return n, err
 }
 
 // turn blocks until MinGap has passed since the last request. A caller that

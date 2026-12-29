@@ -192,7 +192,10 @@ func (s *Securities) Resolve(ctx context.Context, cusips []string) (map[string]S
 			if sec.Kind == KindUnknown && stored && before.Kind != KindUnknown {
 				sec = before
 			}
-			if sec.Symbol != "" && ciks[sec.Symbol] != 0 {
+			switch {
+			case stored && before.CIK != 0 && sec.Symbol == before.Symbol:
+				sec.CIK = before.CIK
+			case sec.Symbol != "":
 				sec.CIK = ciks[sec.Symbol]
 			}
 			if err := s.store(ctx, sec, s.s.Now()); err != nil {
@@ -257,7 +260,8 @@ func symbolOf(ticker string) string {
 	return strings.NewReplacer("/", ".", "-", ".").Replace(strings.ToUpper(ticker))
 }
 
-// ask sends one batch, waiting out a busy answer.
+// ask sends one batch, trying again after a busy answer, a server error or a
+// network error.
 func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, error) {
 	jobs := make([]figiJob, len(cusips))
 	for i, c := range cusips {
@@ -273,23 +277,10 @@ func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, er
 	}
 	backoff := s.s.RetryWait
 	for attempt := 1; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.s.FigiURL, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if s.s.APIKey != "" {
-			req.Header.Set("X-OPENFIGI-APIKEY", s.s.APIKey)
-		}
-		resp, err := s.s.HTTP.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusOK {
+		status, header, answer, err := s.post(ctx, body)
+		if err == nil && status == http.StatusOK {
 			var answers []figiAnswer
-			err = json.NewDecoder(resp.Body).Decode(&answers)
-			_ = resp.Body.Close()
-			if err != nil {
+			if err := json.Unmarshal(answer, &answers); err != nil {
 				return nil, err
 			}
 			if len(answers) != len(jobs) {
@@ -297,15 +288,16 @@ func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, er
 			}
 			return answers, nil
 		}
-		// The body may repeat the codes, so only the status is reported.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusTooManyRequests || attempt == figiAttempts {
-			return nil, fmt.Errorf("status %d", resp.StatusCode)
+		again := err != nil || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+		if err == nil {
+			err = fmt.Errorf("status %d", status)
+		}
+		if !again || attempt == figiAttempts || ctx.Err() != nil {
+			return nil, err
 		}
 		pause := backoff
 		for _, name := range []string{"Retry-After", "ratelimit-reset"} {
-			if n, err := strconv.Atoi(resp.Header.Get(name)); err == nil && n > 0 {
+			if n, err := strconv.Atoi(header.Get(name)); err == nil && n > 0 {
 				pause = min(time.Duration(n)*time.Second, figiMaxWait)
 				break
 			}
@@ -315,6 +307,30 @@ func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, er
 		}
 		backoff *= 2
 	}
+}
+
+// post makes one mapping request. The body of an answer other than 200 is not
+// returned, because it may repeat the codes.
+func (s *Securities) post(ctx context.Context, body []byte) (status int, header http.Header, answer []byte, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.s.FigiURL, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if s.s.APIKey != "" {
+		req.Header.Set("X-OPENFIGI-APIKEY", s.s.APIKey)
+	}
+	resp, err := s.s.HTTP.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // keeps the connection
+		return resp.StatusCode, resp.Header, nil, nil
+	}
+	answer, err = io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, answer, err
 }
 
 // tickers maps each symbol in the SEC's ticker file to its company.

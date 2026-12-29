@@ -32,10 +32,12 @@ type CountFact struct {
 
 // PickCount chooses the count nearest to the end of a period, as reported.
 // splitInQuarter is SplitFactor's result for the period's quarter. splitAfter
-// divides shares into the period's share units: it is not 1 when the count is
-// dated after the period and jumped by a split ratio with no split seen in the
-// quarter. ok is false when there is no count. Of two facts for one day the
-// first is used.
+// divides shares into the period's share units. With no split seen in the
+// quarter it is not 1 when the count is dated after the period and jumped by a
+// split ratio. With one, it is 1/splitInQuarter when the count is from before
+// that split. ok is false when there is no count, or when a count from inside
+// the quarter has nothing to show which side of the split it is on; shares and
+// asOf then still name it. Of two facts for one day the first is used.
 func PickCount(facts []CountFact, period time.Time, splitInQuarter float64) (shares int64, asOf time.Time, splitAfter float64, ok bool) {
 	var nearest, before *CountFact // before is the newest on or before period
 	for i := range facts {
@@ -59,10 +61,54 @@ func PickCount(facts []CountFact, period time.Time, splitInQuarter float64) (sha
 		return 0, time.Time{}, 1, false
 	}
 	splitAfter = 1
-	if splitInQuarter == 1 && nearest.AsOf.After(period) && before != nil {
-		splitAfter = laterSplit(before.Shares, nearest.Shares)
+	quarterStart := time.Date(period.Year(), (period.Month()-1)/3*3+1, 1, 0, 0, 0, 0, period.Location())
+	switch {
+	case splitInQuarter == 1:
+		if nearest.AsOf.After(period) && before != nil {
+			splitAfter = laterSplit(before.Shares, nearest.Shares)
+		}
+	case nearest.AsOf.After(period): // counted after the split
+	case nearest.AsOf.Before(quarterStart):
+		splitAfter = 1 / splitInQuarter
+	default:
+		done, known := splitDone(facts, nearest, splitInQuarter)
+		if !known {
+			return nearest.Shares, nearest.AsOf, 0, false
+		}
+		if !done {
+			splitAfter = 1 / splitInQuarter
+		}
 	}
 	return nearest.Shares, nearest.AsOf, splitAfter, true
+}
+
+// splitDone reports whether count already has a split of k in it, judged by the
+// earliest count after it, or else the newest one before it. known is false
+// when there is neither.
+func splitDone(facts []CountFact, count *CountFact, k float64) (done, known bool) {
+	var later, older *CountFact
+	for i := range facts {
+		f := &facts[i]
+		switch {
+		case f.Shares <= 0:
+		case f.AsOf.After(count.AsOf) && (later == nil || f.AsOf.Before(later.AsOf)):
+			later = f
+		case f.AsOf.Before(count.AsOf) && (older == nil || f.AsOf.After(older.AsOf)):
+			older = f
+		}
+	}
+	// jumped reports whether the split lies between two counts.
+	jumped := func(from, to *CountFact) bool {
+		r := float64(to.Shares) / float64(from.Shares)
+		return math.Abs(math.Log(r/k)) < math.Abs(math.Log(r))
+	}
+	switch {
+	case later != nil:
+		return !jumped(count, later), true
+	case older != nil:
+		return jumped(older, count), true
+	}
+	return false, false
 }
 
 // laterSplit is the split ratio that turns before into after, or 1. Unlike
@@ -150,8 +196,7 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 	done := make(map[int64]bool, len(ciks))
 	for i := range rows {
 		stored[rows[i].Cik] = rows[i]
-		done[rows[i].Cik] = rows[i].SharesOutstanding != nil && sameDay(rows[i].Period, period) &&
-			s.s.Now().Sub(rows[i].CheckedAt) < countFresh
+		done[rows[i].Cik] = sameDay(rows[i].Period, period) && s.s.Now().Sub(rows[i].CheckedAt) < countFresh
 	}
 	var pending []int64
 	for _, cik := range ciks {
@@ -197,7 +242,11 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 		if k, ok := splits[cik]; ok {
 			split = k
 		}
-		if err := s.q.UpsertCompany(ctx, s.row(cik, name, facts, stored[cik], period, split)); err != nil {
+		row, undecided := s.row(cik, name, facts, stored[cik], period, split)
+		if undecided {
+			s.s.Log.WarnContext(ctx, "ownership: share count on an unknown side of a split", "cik", cik)
+		}
+		if err := s.q.UpsertCompany(ctx, row); err != nil {
 			return fmt.Errorf("store company %d: %w", cik, err)
 		}
 	}
@@ -208,10 +257,10 @@ func (s *ShareCounts) Refresh(ctx context.Context, ciks []int64, period time.Tim
 }
 
 // row is what to store for a company, from the facts just read and the row
-// stored before.
+// stored before. undecided says there was a count whose units are unknown.
 func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownershipdb.OwnCompany,
 	period time.Time, split float64,
-) ownershipdb.UpsertCompanyParams {
+) (out ownershipdb.UpsertCompanyParams, undecided bool) {
 	if old.SharesOutstanding != nil && old.SharesAsOf != nil {
 		// Last, so that a fresh fact for the same day wins.
 		facts = append(slices.Clip(facts), CountFact{
@@ -219,21 +268,27 @@ func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownersh
 			Name: deref(old.Name), SourceURL: deref(old.SourceUrl),
 		})
 	}
-	out := ownershipdb.UpsertCompanyParams{
+	out = ownershipdb.UpsertCompanyParams{
 		Cik: cik, Name: ref(name), Period: &period, SplitAfter: 1, CheckedAt: s.s.Now(),
 	}
 	shares, asOf, splitAfter, ok := PickCount(facts, period, split)
-	if !ok {
-		return out
+	if asOf.IsZero() {
+		return out, false
 	}
-	// An earlier run for this period saw the older count that this one may lack.
-	if split == 1 && asOf.After(period) && sameDay(old.SharesAsOf, asOf) && sameDay(old.Period, period) {
-		splitAfter = old.SplitAfter
+	// An earlier run for this period may have seen an older count that this one
+	// lacks.
+	seen := sameDay(old.SharesAsOf, asOf) && sameDay(old.Period, period)
+	if seen && (!ok || split == 1 && asOf.After(period)) {
+		splitAfter, ok = old.SplitAfter, true
 	}
 	from := facts[slices.IndexFunc(facts, func(f CountFact) bool { return f.Shares > 0 && f.AsOf.Equal(asOf) })]
-	out.Name, out.SourceUrl = ref(from.Name), ref(from.SourceURL)
+	out.Name = ref(from.Name)
+	if !ok {
+		return out, true
+	}
+	out.SourceUrl = ref(from.SourceURL)
 	out.SharesOutstanding, out.SharesAsOf, out.SplitAfter = &shares, &asOf, splitAfter
-	return out
+	return out, false
 }
 
 // sameDay reports whether the stored date is d's day.
@@ -245,8 +300,7 @@ func sameDay(stored *time.Time, d time.Time) bool {
 // has not published yet has none.
 func (s *ShareCounts) frame(ctx context.Context, year, quarter int, facts map[int64][]CountFact) error {
 	body, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/CY%dQ%dI.json", s.s.FramesURL, year, quarter))
-	var status *edgar.StatusError
-	if errors.As(err, &status) && status.Code == http.StatusNotFound {
+	if notFound(err) {
 		return nil
 	}
 	if err != nil {
@@ -276,6 +330,12 @@ func (s *ShareCounts) frame(ctx context.Context, year, quarter int, facts map[in
 	return nil
 }
 
+// notFound reports whether EDGAR has no such file.
+func notFound(err error) bool {
+	var status *edgar.StatusError
+	return errors.As(err, &status) && status.Code == http.StatusNotFound
+}
+
 // shareCount reads a reported number of shares, rounding the fraction that
 // partnership units have. ok is false for anything that cannot be a count.
 func shareCount(text string) (int64, bool) {
@@ -287,9 +347,13 @@ func shareCount(text string) (int64, bool) {
 }
 
 // filing reads the count from a company's newest periodic report. A company
-// with no such report, or a report without the count, has no facts.
+// with no submissions or no such report, or a report that is missing or lacks
+// the count, has no facts.
 func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact, name string, err error) {
 	body, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/CIK%010d.json", s.s.SubmissionsURL, cik))
+	if notFound(err) {
+		return nil, "", nil
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -320,6 +384,9 @@ func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact,
 	folder := strings.ReplaceAll(r.Accession[i], "-", "")
 	// The data of an inline XBRL document, with exact numbers.
 	instance, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/%d/%s/%s_htm.xml", s.s.ArchivesURL, cik, folder, stem))
+	if notFound(err) {
+		return nil, sub.Name, nil
+	}
 	if err != nil {
 		return nil, "", err
 	}

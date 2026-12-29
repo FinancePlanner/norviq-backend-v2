@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -47,6 +48,10 @@ func newFigiStub(t *testing.T) *figiStub {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if r.URL.Path == "/tickers-gone" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.URL.Path == "/tickers" {
 			_, _ = io.WriteString(w, s.tickers)
 			return
@@ -233,7 +238,9 @@ func TestResolveAsksAgainAboutOldMatches(t *testing.T) {
 	stub := newFigiStub(t)
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	now := start
-	sec := stub.securities(db, SecuritiesSettings{Now: func() time.Time { return now }})
+	sec := stub.securities(db, SecuritiesSettings{
+		Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler),
+	})
 	asked := []string{"000000001", "000000002", "000000003"}
 	stub.answers["000000001"] = match("OLD", "Common Stock")
 	stub.answers["000000002"] = match("GONE", "ADR")
@@ -301,7 +308,7 @@ func TestResolveResumes(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newFigiStub(t)
 	stub.status = func(n int) int {
-		if n == 3 {
+		if n >= 3 {
 			return http.StatusInternalServerError
 		}
 		return 0
@@ -354,6 +361,84 @@ func TestResolveBusy(t *testing.T) {
 		if strings.Contains(err.Error()+logged.String(), secret) {
 			t.Errorf("%q is in the error or the log", secret)
 		}
+	}
+}
+
+// A match OpenFIGI no longer knows, or names the same, keeps its company
+// whatever the ticker file says now.
+func TestResolveKeepsStoredCIK(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newFigiStub(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	sec := stub.securities(db, SecuritiesSettings{Now: func() time.Time { return now }})
+	asked := []string{"000000001", "000000002", "000000003", "000000004"}
+	stub.answers["000000001"] = match("NVDA", "Common Stock") // same symbol, gone from the file
+	stub.answers["000000002"] = match("BRK/B", "Common Stock")
+	stub.answers["000000003"] = match("NVDA", "Common Stock") // no longer known
+	stub.answers["000000004"] = match("NVDA", "Common Stock") // renamed
+	if _, err := sec.Resolve(context.Background(), asked); err != nil {
+		t.Fatal(err)
+	}
+	delete(stub.answers, "000000003")
+	stub.answers["000000004"] = match("NEW", "Common Stock")
+	stub.tickers = `{"fields":["cik","ticker"],"data":[[99,"BRK-B"]]}`
+	now = now.Add(181 * 24 * time.Hour)
+	got, err := sec.Resolve(context.Background(), asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, want := range map[string]int64{"000000001": 1045810, "000000002": 1067983, "000000003": 1045810, "000000004": 0} {
+		if got[code].CIK != want {
+			t.Errorf("%s: CIK = %d, want %d", code, got[code].CIK, want)
+		}
+	}
+}
+
+type failingTransport struct {
+	next  http.RoundTripper
+	fails int
+}
+
+func (f *failingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if f.fails > 0 {
+		f.fails--
+		return nil, errors.New("connection reset")
+	}
+	return f.next.RoundTrip(r)
+}
+
+func TestResolveRetriesServerAndNetworkErrors(t *testing.T) {
+	db := testutil.DB(t)
+	stub := newFigiStub(t)
+	stub.status = func(n int) int {
+		if n < 3 {
+			return http.StatusBadGateway
+		}
+		return 0
+	}
+	sec := stub.securities(db, SecuritiesSettings{})
+	if _, err := sec.Resolve(context.Background(), []string{"000000001"}); err != nil || len(stub.requests) != 3 {
+		t.Errorf("502 twice: %v after %d requests", err, len(stub.requests))
+	}
+
+	stub.status = nil
+	transport := &failingTransport{next: stub.client.Transport, fails: 2}
+	sec.s.HTTP = &http.Client{Transport: transport}
+	if _, err := sec.Resolve(context.Background(), []string{"000000002"}); err != nil {
+		t.Errorf("two network errors: %v", err)
+	}
+	transport.fails = 3
+	if _, err := sec.Resolve(context.Background(), []string{"000000003"}); err == nil || transport.fails != 0 {
+		t.Errorf("three network errors: %v, %d attempts left unused", err, transport.fails)
+	}
+}
+
+func TestResolveTickerFileFails(t *testing.T) {
+	stub := newFigiStub(t)
+	sec := stub.securities(testutil.DB(t), SecuritiesSettings{})
+	sec.s.TickersURL = stub.url + "/tickers-gone"
+	if _, err := sec.Resolve(context.Background(), []string{"000000001"}); err == nil {
+		t.Error("no error")
 	}
 }
 

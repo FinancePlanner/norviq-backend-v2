@@ -68,6 +68,74 @@ func TestPickCountFindsLaterSplit(t *testing.T) {
 	}
 }
 
+// With a split inside the quarter, the count's own date and its neighbors say
+// which units it is in.
+func TestPickCountSplitInQuarter(t *testing.T) {
+	const m = 1_000_000
+	feb, may := fact(2500*m, "2026-02-16"), fact(2460*m, "2026-05-24")
+	for name, c := range map[string]struct {
+		facts []CountFact
+		split float64
+		want  int64
+		after float64
+		ok    bool
+	}{
+		"before the split":           {[]CountFact{feb, may}, 10, 2460 * m, 0.1, true},
+		"a later count shows it":     {[]CountFact{feb, may, fact(24_530*m, "2026-08-23")}, 10, 2460 * m, 0.1, true},
+		"already split":              {[]CountFact{feb, fact(24_600*m, "2026-06-20")}, 10, 24_600 * m, 1, true},
+		"from before the quarter":    {[]CountFact{fact(2500*m, "2026-03-20")}, 10, 2500 * m, 0.1, true},
+		"after the period":           {[]CountFact{fact(24_600*m, "2026-07-20")}, 10, 24_600 * m, 1, true},
+		"nothing to compare with":    {[]CountFact{may}, 10, 0, 0, false},
+		"reverse split, done":        {[]CountFact{fact(24_600*m, "2026-02-16"), fact(2460*m, "2026-06-20")}, 0.1, 2460 * m, 1, true},
+		"reverse split, still to do": {[]CountFact{fact(24_600*m, "2026-02-16"), fact(24_500*m, "2026-05-24")}, 0.1, 24_500 * m, 10, true},
+		"later count, split already": {[]CountFact{fact(24_600*m, "2026-06-20"), fact(24_700*m, "2026-08-23"), feb}, 10, 24_600 * m, 1, true},
+	} {
+		got, _, after, ok := PickCount(c.facts, day("2026-06-30"), c.split)
+		if ok != c.ok || (ok && (got != c.want || after != c.after)) {
+			t.Errorf("%s: PickCount = %d %v %v, want %d %v %v", name, got, after, ok, c.want, c.after, c.ok)
+		}
+	}
+}
+
+// The stored row is the other count, and a rerun that has only its own count
+// keeps what was found before.
+func TestShareCountsSplitInQuarter(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	files[framesQ2] = `{"data":[{"cik":7,"end":"2026-05-24","val":2460000000},{"cik":8,"end":"2026-05-24","val":2460000000}]}`
+	delete(files, framesQ3)
+	stub := newSECStub(t, files)
+	now := day("2026-08-01")
+	var logged bytes.Buffer
+	sc := stub.shareCounts(db, ShareCountsSettings{
+		Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	if _, err := db.Exec(context.Background(), `INSERT INTO own_companies
+		(cik, shares_outstanding, shares_as_of, period, checked_at)
+		VALUES (7, 2500000000, '2026-02-16', '2026-03-31', '2026-05-01')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := sc.Refresh(context.Background(), []int64{7, 8}, day("2026-06-30"), map[int64]float64{7: 10, 8: 10}); err != nil {
+			t.Fatal(err)
+		}
+		var after float64
+		if err := db.QueryRow(context.Background(), `SELECT split_after FROM own_companies WHERE cik = 7`).Scan(&after); err != nil || after != 0.1 {
+			t.Errorf("split_after = %v, %v, want 0.1", after, err)
+		}
+		if got := company(t, db, 7).Shares; got != 2_460_000_000 {
+			t.Errorf("shares = %d", got)
+		}
+		if got := company(t, db, 8).Shares; got != 0 {
+			t.Errorf("undecidable count stored as %d", got)
+		}
+		now = now.AddDate(0, 0, 8)
+	}
+	if !strings.Contains(logged.String(), "cik=8") || strings.Contains(logged.String(), "cik=7") {
+		t.Errorf("log = %q", logged.String())
+	}
+}
+
 func TestFilingCountOneClassless(t *testing.T) {
 	doc := `<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:d="http://xbrl.org/2006/xbrldi">
 <context id="p"><entity><identifier>0000000007</identifier></entity><period><instant>2026-10-30</instant></period></context>
@@ -79,6 +147,9 @@ func TestFilingCountOneClassless(t *testing.T) {
 		t.Errorf("filingCount = %+v %v %v, want the fact without a class", got, ok, err)
 	}
 }
+
+// serverError as a file's body makes the stub answer 500.
+const serverError = "500"
 
 // secStub answers like data.sec.gov and the EDGAR archive.
 type secStub struct {
@@ -97,6 +168,10 @@ func newSECStub(t *testing.T, files map[string]string) *secStub {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.asked = append(s.asked, r.URL.Path)
+		if s.files[r.URL.Path] == serverError {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if s.onAsk != nil {
 			s.onAsk(r.URL.Path)
 		}
@@ -250,6 +325,7 @@ func TestShareCountsTooManyFailures(t *testing.T) {
 		for i := range c.failing + c.fine {
 			cik := int64(100 + i)
 			ciks = append(ciks, cik)
+			files[fmt.Sprintf("/submissions/CIK%010d.json", cik)] = serverError
 			if i >= c.failing { // a company with no report is read without failing
 				files[fmt.Sprintf("/submissions/CIK%010d.json", cik)] = `{"name":"N","filings":{"recent":{}}}`
 			}
@@ -278,6 +354,42 @@ func TestShareCountsTooManyFailures(t *testing.T) {
 		if want := len(ciks) - c.failing; stored != want {
 			t.Errorf("%s: %d companies stored, want %d", name, stored, want)
 		}
+	}
+}
+
+// A missing submissions file or filing is a company without a count, not a
+// failure.
+func TestShareCountsNotFoundIsNoCount(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	delete(files, betaDoc)
+	stub := newSECStub(t, files)
+	ciks := []int64{1784570}
+	for i := range 20 {
+		ciks = append(ciks, int64(100+i))
+	}
+	if err := stub.shareCounts(db, ShareCountsSettings{}).
+		Refresh(context.Background(), ciks, day("2026-09-30"), nil); err != nil {
+		t.Fatal(err)
+	}
+	var empty int
+	if err := db.QueryRow(context.Background(),
+		`SELECT count(*) FROM own_companies WHERE shares_outstanding IS NULL`).Scan(&empty); err != nil || empty != 21 {
+		t.Errorf("rows without a count = %d, %v, want 21", empty, err)
+	}
+	if got := company(t, db, 1784570).Name; got != "BETA TECHNOLOGIES, INC." {
+		t.Errorf("name = %q", got)
+	}
+}
+
+func TestShareCountsBulkFails(t *testing.T) {
+	files := secFiles(t)
+	files[framesQ3] = serverError
+	err := newSECStub(t, files).shareCounts(testutil.DB(t), ShareCountsSettings{}).
+		Refresh(context.Background(), []int64{1045810}, day("2026-09-30"), nil)
+	var status *edgar.StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusInternalServerError {
+		t.Errorf("err = %v, want the 500", err)
 	}
 }
 
@@ -350,6 +462,7 @@ func TestShareCountsSkipFailingCompany(t *testing.T) {
 	files := secFiles(t)
 	files["/submissions/CIK0000000005.json"] = `{"name":"No reports","filings":{"recent":{"form":["4"],` +
 		`"accessionNumber":["x"],"primaryDocument":["x.xml"],"filingDate":["2026-01-01"]}}}`
+	files["/submissions/CIK0000000004.json"] = serverError
 	stub := newSECStub(t, files)
 	var logged bytes.Buffer
 	sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
@@ -365,8 +478,8 @@ func TestShareCountsSkipFailingCompany(t *testing.T) {
 	if got := company(t, db, 5).Shares; got != 0 {
 		t.Errorf("company without reports = %d", got)
 	}
-	stub.asked = nil // a company without a count is looked at again
-	if err := sc.Refresh(context.Background(), []int64{5}, day("2026-09-30"), nil); err != nil || len(stub.asked) == 0 {
+	stub.asked = nil // a company without a count is left alone too
+	if err := sc.Refresh(context.Background(), []int64{5}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
 		t.Errorf("second run: %v, asked %v", err, stub.asked)
 	}
 }

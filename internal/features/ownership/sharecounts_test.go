@@ -149,10 +149,12 @@ func TestFilingCountOneClassless(t *testing.T) {
 	}
 }
 
-// serverError and busy as a file's body make the stub answer 500 and 503.
+// serverError and busy as a file's body make the stub answer 500 and 503, and
+// cutShort makes it break off half way.
 const (
 	serverError = "500"
 	busy        = "503"
+	cutShort    = "cut"
 )
 
 // secStub answers like data.sec.gov and the EDGAR archive.
@@ -184,6 +186,12 @@ func newSECStub(t *testing.T, files map[string]string) *secStub {
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if body == cutShort {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = io.WriteString(w, `<?xml version="1.0"?><xbrl><context id="a">`)
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
 		}
 		_, _ = io.WriteString(w, body)
 	}))
@@ -486,6 +494,57 @@ func TestShareCountsSkipFailingCompany(t *testing.T) {
 	stub.asked = nil // a company without a count is left alone too
 	if _, err := sc.Refresh(context.Background(), []int64{5}, day("2026-09-30"), nil); err != nil || len(stub.asked) != 0 {
 		t.Errorf("second run: %v, asked %v", err, stub.asked)
+	}
+}
+
+// malformed is a filing's data as the SEC sometimes serves it: near the end a
+// closing tag lacks its ">".
+func malformed(t *testing.T, instance string) string {
+	t.Helper()
+	whole, ok := strings.CutSuffix(strings.TrimSpace(instance), "</xbrl>")
+	if !ok {
+		t.Fatal("not an instance")
+	}
+	const tag = "cyd:CybersecurityRiskManagementProcessesTextBlock"
+	return whole + "<" + tag + ">Text</" + tag + "\n<other/></xbrl>"
+}
+
+// A file that is broken at the SEC never gets better, so it is a report without
+// a count. What came before the error is not used: classes may be missing.
+func TestShareCountsMalformedReportHasNoCount(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	files[betaDoc] = malformed(t, files[betaDoc])
+	stub := newSECStub(t, files)
+	var logged bytes.Buffer
+	sc := stub.shareCounts(db, ShareCountsSettings{Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	failed, err := sc.Refresh(context.Background(), []int64{1784570, 1045810}, day("2026-09-30"), nil)
+	if err != nil || failed != 0 {
+		t.Errorf("%d failed, %v, want none", failed, err)
+	}
+	if got := company(t, db, 1784570); got != (companyRow{Name: "BETA TECHNOLOGIES, INC."}) {
+		t.Errorf("company = %+v, want only its name", got)
+	}
+	if got := company(t, db, 1045810).Shares; got != 24_100_000_000 {
+		t.Errorf("NVDA = %d", got)
+	}
+	if n := strings.Count(logged.String(), "cik=1784570"); n != 1 {
+		t.Errorf("logged %d times: %s", n, &logged)
+	}
+}
+
+func TestShareCountsCutDownloadFails(t *testing.T) {
+	db := testutil.DB(t)
+	files := secFiles(t)
+	files[betaDoc] = cutShort
+	sc := newSECStub(t, files).shareCounts(db, ShareCountsSettings{Log: slog.New(slog.DiscardHandler)})
+	failed, err := sc.Refresh(context.Background(), []int64{1784570}, day("2026-09-30"), nil)
+	if err != nil || failed != 1 {
+		t.Errorf("%d failed, %v, want 1", failed, err)
+	}
+	var stored int
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM own_companies`).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("stored = %d, %v, want 0", stored, err)
 	}
 }
 

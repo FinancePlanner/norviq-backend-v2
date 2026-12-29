@@ -826,6 +826,24 @@ func TestIncompleteImportIsRunAgain(t *testing.T) {
 	}
 }
 
+func TestMalformedReportLeavesTheImportComplete(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, crowd(5, q3, own(aaa, 100), own(bbb, 100)))
+	w.publish(fileQ2, crowd(5, q2, own(aaa, 90), own(bbb, 90)))
+	w.sec.files["/submissions/CIK0000000002.json"] = `{"name":"B Inc","filings":{"recent":{"form":["10-K"],` +
+		`"accessionNumber":["0000000002-26-000001"],"primaryDocument":["b.htm"]}}}`
+	w.sec.files["/archive/2/000000000226000001/b_htm.xml"] = malformed(t, testdata(t, "beta_htm.xml"))
+	if r := w.mustRun(ImportOptions{}); !r.Complete || r.Stocks != 2 {
+		t.Errorf("report = %+v, want two stocks and complete", r)
+	}
+	if want := "failed_companies=0 companies_without_count=1"; !strings.Contains(w.logs.String(), want) {
+		t.Errorf("no %q in the log: %s", want, w.logs)
+	}
+	if r := w.mustRun(ImportOptions{}); !r.Skipped {
+		t.Errorf("report = %+v, want skipped", r)
+	}
+}
+
 // A typing mistake in filings must not make every import incomplete.
 func TestBadCodeLeavesTheImportComplete(t *testing.T) {
 	const bad = "57142B204"

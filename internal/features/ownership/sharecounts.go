@@ -347,8 +347,8 @@ func shareCount(text string) (int64, bool) {
 }
 
 // filing reads the count from a company's newest periodic report. A company
-// with no submissions or no such report, or a report that is missing or lacks
-// the count, has no facts.
+// with no submissions or no such report, or a report that is missing, malformed
+// or lacks the count, has no facts.
 func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact, name string, err error) {
 	body, err := s.s.SEC.Get(ctx, fmt.Sprintf("%s/CIK%010d.json", s.s.SubmissionsURL, cik))
 	if notFound(err) {
@@ -391,6 +391,12 @@ func (s *ShareCounts) filing(ctx context.Context, cik int64) (facts []CountFact,
 		return nil, "", err
 	}
 	count, ok, err := filingCount(instance, cik)
+	// Some files are broken at the SEC, and stay so. What came before the error
+	// is not used: classes may be missing.
+	if broken := (*xml.SyntaxError)(nil); errors.As(err, &broken) {
+		s.s.Log.WarnContext(ctx, "ownership: no share count, the report is malformed", "cik", cik, "error", err)
+		return nil, sub.Name, nil
+	}
 	if err != nil || !ok {
 		return nil, sub.Name, err
 	}

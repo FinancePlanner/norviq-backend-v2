@@ -400,7 +400,7 @@ func newSnapshotCurrency(ctx context.Context, db expensesdb.DBTX, userID uuid.UU
 // usable currency, or the amount was converted from a foreign one.
 func receiptCurrency(req *ExpenseRequest) string {
 	if req.ReceiptMetadata == nil || req.ReceiptMetadata.Currency == nil ||
-		req.ForeignAmount != nil || req.ForeignCurrency != nil {
+		req.ForeignAmount != nil || req.ForeignCurrency != nil || req.ExchangeRate != nil {
 		return ""
 	}
 	code := strings.TrimFunc(*req.ReceiptMetadata.Currency, unicode.IsSpace)
@@ -410,7 +410,8 @@ func receiptCurrency(req *ExpenseRequest) string {
 	return strings.ToUpper(code)
 }
 
-// CreateBudgetSnapshot is createBudgetSnapshot: upserts the month's snapshot.
+// CreateBudgetSnapshot is Vapor's createBudgetSnapshot: upserts the month's
+// snapshot.
 func (s *Service) CreateBudgetSnapshot(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, req BudgetSnapshotRequest) (BudgetSnapshotResponse, error) {
 	return s.createBudgetSnapshot(ctx, db, userID, req, "")
 }

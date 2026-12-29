@@ -121,6 +121,8 @@ func TestFirstBudgetTakesTheReceiptCurrency(t *testing.T) {
 			map[string]any{"foreignAmount": 12, "exchangeRate": 1.1}), "USD"},
 		{"foreign currency only", with(receiptExpense("Lunch", 13.2, "2025-03-10", "EUR"),
 			map[string]any{"foreignCurrency": "EUR"}), "USD"},
+		{"exchange rate only", with(receiptExpense("Lunch", 13.2, "2025-03-10", "EUR"),
+			map[string]any{"exchangeRate": 1.1}), "USD"},
 	}
 	e := newEnv(t)
 	for _, tc := range cases {

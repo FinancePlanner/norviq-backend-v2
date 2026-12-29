@@ -25,6 +25,14 @@ func convertedItem(title string, amount float64, day, currency string) map[strin
 	return item
 }
 
+// ratedItem is a commit item that says its amount was converted only by its
+// exchange rate.
+func ratedItem(title string, amount float64, day, currency string) map[string]any {
+	item := scannedItem(title, amount, day, currency)
+	item["expense"].(map[string]any)["exchangeRate"] = 2
+	return item
+}
+
 // Receipts committed before the user has any budget create it in the
 // receipts' currency; every month after the first copies it.
 func TestReceiptCommitFirstBudgetCurrency(t *testing.T) {
@@ -58,6 +66,11 @@ func TestReceiptCommitFirstBudgetCurrency(t *testing.T) {
 		{
 			"converted amount", "",
 			[]any{convertedItem("Pão", 12, "2026-09-01", "EUR")},
+			map[string]string{"2026-09-01": "USD"},
+		},
+		{
+			"exchange rate only", "",
+			[]any{ratedItem("Pão", 12, "2026-09-01", "EUR")},
 			map[string]string{"2026-09-01": "USD"},
 		},
 		{

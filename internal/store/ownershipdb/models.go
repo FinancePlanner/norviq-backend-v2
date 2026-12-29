@@ -27,3 +27,28 @@ type OwnSecurity struct {
 	Cik       *int64
 	CheckedAt time.Time
 }
+
+type OwnStock struct {
+	Symbol            string
+	Name              *string
+	Kind              string
+	Cik               *int64
+	SharesOutstanding *int64
+	SharesAsOf        *time.Time
+	SourceUrl         *string
+}
+
+type OwnStockQuarter struct {
+	Symbol        string
+	Period        time.Time
+	Shares        *int64
+	Price         *float64
+	Filers        *int32
+	ChangePercent *float64
+	Added         *int32
+	Reduced       *int32
+	Opened        *int32
+	Exited        *int32
+	DidNotReport  *int32
+	SplitFactor   float64
+}

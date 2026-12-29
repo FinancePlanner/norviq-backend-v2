@@ -58,6 +58,7 @@ import (
 	"norviq-api/internal/features/news"
 	"norviq-api/internal/features/notifications"
 	"norviq-api/internal/features/ops"
+	"norviq-api/internal/features/ownership"
 	"norviq-api/internal/features/pilots"
 	"norviq-api/internal/features/planning"
 	"norviq-api/internal/features/portfolio"
@@ -124,6 +125,8 @@ func All(ctx context.Context) []server.Feature {
 		marketbrief.Feature{},
 		// Market mood (/v1/market/mood, behind MARKET_MOOD_ENABLED).
 		marketmood.Feature{},
+		// Who holds a US stock (/v1/ownership, behind OWNERSHIP_ENABLED).
+		ownership.Feature{},
 		marketshare.Feature{},
 		earnings.Feature{},
 		// MacroController (/v1/macro/*).

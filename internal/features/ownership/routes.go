@@ -1,0 +1,319 @@
+package ownership
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"norviq-api/internal/apijson"
+	"norviq-api/internal/auth"
+	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/datameta"
+	"norviq-api/internal/store/ownershipdb"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v5"
+)
+
+const (
+	maxYours  = 200
+	maxSymbol = 20
+
+	// The lists of largest moves leave out small companies and stocks few
+	// managers hold, where one manager makes a large percentage.
+	movesListed     = 10
+	minCompanyValue = 1e9 // dollars
+	minMoveFilers   = 25
+
+	staleAfterDays = 170 // the next quarter is out by then
+)
+
+type handlers struct {
+	db     *pgxpool.Pool
+	now    func() time.Time
+	prices *prices
+}
+
+// GET /v1/ownership/overview
+func (h *handlers) overview(c *echo.Context) error {
+	s, err := auth.Require(c)
+	if err != nil {
+		return err
+	}
+	// A token sees only the symbols it could read elsewhere.
+	held := auth.CheckScope(c, auth.ScopePortfolioRead) == nil
+	watched := auth.CheckScope(c, auth.ScopeWatchlistRead) == nil
+	out := overviewDTO{Status: statusPending, Added: []stockLine{}, Reduced: []stockLine{}}
+	err = h.snapshot(c.Request().Context(), func(ctx context.Context, q *ownershipdb.Queries) error {
+		in, err := newestFilings(ctx, q)
+		if err != nil {
+			return err
+		}
+		symbols, err := symbolsOf(ctx, q, s.UserID, held, watched)
+		if err != nil {
+			return err
+		}
+		if out.Yours, err = yours(ctx, q, symbols, in); err != nil || in == nil {
+			return err
+		}
+		meta := in.meta(h.now())
+		out.Status, out.Meta = statusReady, &meta
+		if out.Added, err = largestMoves(ctx, q, in, 1); err != nil {
+			return err
+		}
+		out.Reduced, err = largestMoves(ctx, q, in, -1)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return answer(c, out)
+}
+
+// GET /v1/ownership/stocks/:symbol
+func (h *handlers) stock(c *echo.Context) error {
+	symbol, err := pathSymbol(c)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	var out stockDTO
+	var in *filings
+	err = h.snapshot(ctx, func(ctx context.Context, q *ownershipdb.Queries) (err error) {
+		if in, err = newestFilings(ctx, q); err != nil {
+			return err
+		}
+		out, err = readStock(ctx, q, symbol, in)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if in != nil && out.Institutions != nil {
+		meta := in.meta(h.now())
+		out.Meta = &meta
+		if out.Price = h.prices.since(ctx, symbol, in.newest()); out.Price != nil {
+			out.Insight = insightOf(out.Institutions.ChangePercent, &out.Price.ChangePercent)
+		}
+	}
+	return answer(c, out)
+}
+
+// GET /v1/ownership/stocks/:symbol/holders
+func (h *handlers) holders(c *echo.Context) error {
+	symbol, err := pathSymbol(c)
+	if err != nil {
+		return err
+	}
+	var out holdersDTO
+	err = h.snapshot(c.Request().Context(), func(ctx context.Context, q *ownershipdb.Queries) error {
+		in, err := newestFilings(ctx, q)
+		if err != nil {
+			return err
+		}
+		if out, err = readHolders(ctx, q, symbol, in); err != nil || in == nil || out.Coverage != coverageCovered {
+			return err
+		}
+		meta := in.meta(h.now())
+		out.Meta = &meta
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return answer(c, out)
+}
+
+func answer(c *echo.Context, v any) error {
+	c.Response().Header().Set("Cache-Control", "private, max-age=300")
+	return httpx.OK(c, v)
+}
+
+// snapshot runs read on one view of the database, so that an import that
+// commits meanwhile cannot mix two quarters in one answer.
+func (h *handlers) snapshot(ctx context.Context, read func(ctx context.Context, q *ownershipdb.Queries) error) error {
+	return pgx.BeginTxFunc(ctx, h.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return read(ctx, ownershipdb.New(tx))
+	})
+}
+
+// filings is the newest import: what every stored number comes from.
+type filings struct {
+	periods    []time.Time // oldest first, never empty
+	finishedAt time.Time
+}
+
+// newestFilings is nil when nothing was imported yet.
+func newestFilings(ctx context.Context, q *ownershipdb.Queries) (*filings, error) {
+	row, err := q.NewestImport(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(row.Periods) == 0 {
+		return nil, errors.New("ownership: the newest import has no periods")
+	}
+	return &filings{periods: row.Periods, finishedAt: row.FinishedAt}, nil
+}
+
+func (f filings) newest() time.Time { return f.periods[len(f.periods)-1] }
+
+func (f filings) meta(now time.Time) datameta.Meta {
+	today := now.UTC().Truncate(24 * time.Hour)
+	return datameta.Meta{
+		Source: "SEC filings", SourceURL: pageURL, AsOf: f.newest().Format(time.DateOnly),
+		UpdatedAt: apijson.NewTime(f.finishedAt), Cadence: datameta.Quarterly,
+		Stale: today.After(f.newest().AddDate(0, 0, staleAfterDays)),
+	}
+}
+
+// pathSymbol is the symbol in the path, in the stored spelling.
+func pathSymbol(c *echo.Context) (string, error) {
+	raw := c.Param("symbol")
+	if v, err := url.PathUnescape(raw); err == nil {
+		raw = v
+	}
+	symbol, ok := usableSymbol(raw)
+	if !ok {
+		return "", httpx.BadRequest("Invalid symbol.")
+	}
+	return symbol, nil
+}
+
+// usableSymbol writes a symbol the way it is stored. ok is false when it
+// cannot be one.
+func usableSymbol(raw string) (symbol string, ok bool) {
+	symbol = symbolOf(strings.TrimSpace(raw))
+	odd := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' }
+	return symbol, symbol != "" && len(symbol) <= maxSymbol && !strings.ContainsFunc(symbol, odd)
+}
+
+// listedAbroad reports whether a symbol names an exchange: every suffix does,
+// but for the share classes A and B.
+func listedAbroad(symbol string) bool {
+	base, suffix, _ := strings.Cut(symbol, ".")
+	return base != "" && suffix != "" && suffix != "A" && suffix != "B"
+}
+
+// lookUp finds the covered stocks among symbols, and says of each symbol
+// whether it is covered or why not.
+func lookUp(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *filings) (map[string]ownershipdb.OwnStock, map[string]string, error) {
+	covered, coverage := map[string]ownershipdb.OwnStock{}, map[string]string{}
+	if in != nil {
+		rows, err := q.Stocks(ctx, symbols)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range rows {
+			covered[rows[i].Symbol], coverage[rows[i].Symbol] = rows[i], coverageCovered
+		}
+	}
+	var missing []string
+	for _, s := range symbols {
+		switch {
+		case coverage[s] != "":
+		case listedAbroad(s):
+			coverage[s] = coverageRegionNotCovered
+		case in == nil:
+			coverage[s] = coveragePending
+		default:
+			coverage[s] = coverageUnknownSymbol
+			missing = append(missing, s)
+		}
+	}
+	if len(missing) == 0 {
+		return covered, coverage, nil
+	}
+	few, err := q.MatchedSymbols(ctx, missing)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, s := range few {
+		coverage[s] = coverageTooFewFilers
+	}
+	return covered, coverage, nil
+}
+
+// symbolsOf lists what a user holds and watches, each symbol once, in order.
+// Symbols that no US stock can have, such as those of indexes, are left out.
+func symbolsOf(ctx context.Context, q *ownershipdb.Queries, user uuid.UUID, held, watched bool) ([]string, error) {
+	var raw []string
+	for _, source := range []struct {
+		allowed bool
+		read    func(context.Context, uuid.UUID) ([]string, error)
+	}{{held, q.HeldSymbols}, {watched, q.WatchedSymbols}} {
+		if !source.allowed {
+			continue
+		}
+		symbols, err := source.read(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		raw = append(raw, symbols...)
+	}
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		if symbol, ok := usableSymbol(r); ok {
+			out = append(out, symbol)
+		}
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return out[:min(len(out), maxYours)], nil
+}
+
+func yours(ctx context.Context, q *ownershipdb.Queries, symbols []string, in *filings) ([]stockLine, error) {
+	covered, coverage, err := lookUp(ctx, q, symbols, in)
+	if err != nil {
+		return nil, err
+	}
+	changes := map[string]ownershipdb.ChangesInRow{}
+	if len(covered) > 0 && in != nil {
+		rows, err := q.ChangesIn(ctx, ownershipdb.ChangesInParams{Period: in.newest(), Symbols: symbols})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			changes[r.Symbol] = r
+		}
+	}
+	out := make([]stockLine, len(symbols))
+	for i, s := range symbols {
+		change := changes[s]
+		out[i] = stockLine{
+			Symbol: s, Name: covered[s].Name, Coverage: coverage[s],
+			ChangePercent: percent(change.ChangePercent), Added: change.Added, Reduced: change.Reduced,
+		}
+	}
+	return out, nil
+}
+
+// largestMoves lists the largest rises (direction 1) or falls (-1). There are
+// none without a quarter to compare with.
+func largestMoves(ctx context.Context, q *ownershipdb.Queries, in *filings, direction float64) ([]stockLine, error) {
+	out := []stockLine{}
+	if len(in.periods) < 2 {
+		return out, nil
+	}
+	rows, err := q.LargestMoves(ctx, ownershipdb.LargestMovesParams{
+		Newest: in.newest(), Before: in.periods[len(in.periods)-2], UnequalClasses: unequalClasses,
+		MinValue: minCompanyValue, MinFilers: minMoveFilers, Direction: direction, Lim: movesListed,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out = append(out, stockLine{
+			Symbol: r.Symbol, Name: r.Name, Coverage: coverageCovered,
+			ChangePercent: percent(r.ChangePercent), Added: r.Added, Reduced: r.Reduced,
+		})
+	}
+	return out, nil
+}

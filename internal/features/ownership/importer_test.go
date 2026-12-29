@@ -537,56 +537,72 @@ func TestRetiredCodeJoinsItsStock(t *testing.T) {
 	}
 }
 
-func TestUnclearCodesJoinNothing(t *testing.T) {
-	const secondOld, secondNew = "57142B302", "57142B401"
-	still := []filed{hr("900", q3, at(oldCode, 10, 400)), hr("901", q3, at(oldCode, 10, 400))}
-	for name, c := range map[string]struct {
-		now, then []filed
-		other     string // the answer for the second code
-	}{
-		"two old codes":            {crowd(12, q3, at(newCode, 40, 100)), crowd(12, q2, at(oldCode, 10, 400), at(secondOld, 10, 400)), ""},
-		"two new codes":            {crowd(12, q3, at(newCode, 40, 100), at(secondNew, 40, 100)), crowd(12, q2, at(oldCode, 10, 400)), match("BBB", "Common Stock")},
-		"another issuer":           {crowd(12, q3, at(newCode, 40, 100)), crowd(12, q2, at("57142C104", 10, 400)), ""},
-		"four filers before":       {crowd(12, q3, at(newCode, 40, 100)), crowd(4, q2, at(oldCode, 10, 400)), ""},
-		"too many still on it":     {append(crowd(12, q3, at(newCode, 40, 100)), still...), crowd(12, q2, at(oldCode, 10, 400)), ""},
-		"the new one was there":    {crowd(12, q3, at(newCode, 40, 100)), crowd(12, q2, at(oldCode, 10, 400), at(newCode, 40, 1)), ""},
-		"the new one is no common": {crowd(12, q3, at(secondNew, 40, 100)), crowd(12, q2, at(oldCode, 10, 400)), match("BBB", "ADR")},
-	} {
-		w := newWorld(t)
-		w.figi.answers[newCode] = match("AAA", "Common Stock")
-		if c.other != "" {
-			w.figi.answers[secondNew] = c.other
-		}
-		w.publish(fileQ3, c.now)
-		w.publish(fileQ2, c.then)
-		w.mustRun(ImportOptions{})
-		if n := w.lines(`SELECT count(*)::text FROM own_stock_quarters WHERE split_factor <> 1`); n[0] != "0" {
-			t.Errorf("%s: joined", name)
-		}
-		if got := w.logs.String(); !strings.Contains(got, "joined_codes=0") {
-			t.Errorf("%s: logs = %s", name, got)
-		}
+// TestJoinRule has the filers of the codes of one issuer before and after, and
+// what OpenFIGI says of each. AAA is the stock with the new code.
+func TestJoinRule(t *testing.T) {
+	const other, another = "57142B112", "57142B401"
+	common, second := match("AAA", "Common Stock"), match("BBB", "Common Stock")
+	warrant, refused, unknown := match("AAAW", "Equity WRT"), `{"error":"refused"}`, ""
+	type code struct {
+		code, answer string
+		then, now    int
 	}
-}
+	for name, c := range map[string]struct {
+		codes []code
+		join  bool
+	}{
+		"Marqeta":                    {[]code{{oldCode, unknown, 180, 10}, {newCode, common, 19, 199}}, true},
+		"a refused old code":         {[]code{{oldCode, refused, 100, 0}, {newCode, common, 0, 90}}, true},
+		"at the limits":              {[]code{{oldCode, unknown, 40, 10}, {newCode, common, 10, 40}}, true},
+		"too many still on the old":  {[]code{{oldCode, unknown, 40, 11}, {newCode, common, 0, 40}}, false},
+		"too many before on the new": {[]code{{oldCode, unknown, 40, 0}, {newCode, common, 11, 40}}, false},
+		"four filers before":         {[]code{{oldCode, unknown, 4, 0}, {newCode, common, 0, 90}}, false},
+		"four filers now":            {[]code{{oldCode, unknown, 90, 0}, {newCode, common, 0, 4}, {other, second, 9, 9}}, false},
+		"the new was larger before":  {[]code{{oldCode, unknown, 10, 0}, {newCode, common, 10, 90}}, false},
+		"the old is larger now":      {[]code{{oldCode, unknown, 90, 20}, {newCode, common, 5, 20}}, false},
+		"the old is another stock":   {[]code{{oldCode, second, 90, 0}, {newCode, common, 0, 90}}, false},
+		"the old is known":           {[]code{{oldCode, common, 90, 0}, {newCode, common, 0, 90}}, false},
+		"the new is an ADR":          {[]code{{oldCode, unknown, 90, 0}, {newCode, match("AAA", "ADR"), 0, 90}}, false},
+		"another issuer":             {[]code{{"57142C104", unknown, 90, 0}, {newCode, common, 0, 90}}, false},
 
-// A warrant goes and gets a new code together with its stock.
-func TestWarrantIsNotTheRetiredCode(t *testing.T) {
-	const warrant = "57142B112"
-	for name, c := range map[string]struct{ old, warrant, joined string }{
-		"a known warrant":               {"", match("AAAW", "Equity WRT"), "joined_codes=1"},
-		"the stock's old code is known": {match("AAA", "Common Stock"), "", "joined_codes=0"},
+		"unknown warrant, old common known":   {[]code{{oldCode, common, 100, 12}, {other, unknown, 50, 0}, {newCode, common, 0, 90}}, false},
+		"unknown warrant, old common unknown": {[]code{{oldCode, unknown, 100, 12}, {other, unknown, 50, 0}, {newCode, common, 0, 90}}, false},
+		"unknown warrant, old common stays":   {[]code{{oldCode, unknown, 100, 60}, {other, unknown, 50, 0}, {newCode, common, 0, 90}}, false},
+		"known common stays":                  {[]code{{oldCode, common, 100, 60}, {other, unknown, 50, 0}, {newCode, common, 0, 90}}, false},
+		"unknown code that stays":             {[]code{{oldCode, unknown, 100, 0}, {other, unknown, 5, 5}, {newCode, common, 0, 90}}, false},
+		"refused code that stays":             {[]code{{oldCode, unknown, 100, 0}, {other, refused, 5, 5}, {newCode, common, 0, 90}}, false},
+		"small unknown code":                  {[]code{{oldCode, unknown, 100, 0}, {other, unknown, 4, 4}, {newCode, common, 0, 90}}, true},
+		"known warrant leaves":                {[]code{{oldCode, unknown, 100, 0}, {other, warrant, 50, 0}, {newCode, common, 0, 90}}, true},
+		"known warrant stays":                 {[]code{{oldCode, unknown, 100, 0}, {other, warrant, 50, 50}, {newCode, common, 0, 90}}, true},
+		"second share class stays":            {[]code{{oldCode, unknown, 100, 0}, {other, second, 50, 50}, {newCode, common, 0, 90}}, true},
+		"second new common":                   {[]code{{oldCode, unknown, 100, 0}, {another, second, 0, 60}, {newCode, common, 0, 90}}, false},
+		"unknown second new":                  {[]code{{oldCode, unknown, 100, 0}, {another, unknown, 1, 5}, {newCode, common, 0, 90}}, false},
+		"refused second new":                  {[]code{{oldCode, unknown, 100, 0}, {another, refused, 0, 60}, {newCode, common, 0, 90}}, false},
+		"known warrant is new":                {[]code{{oldCode, unknown, 100, 0}, {another, warrant, 0, 60}, {newCode, common, 0, 90}}, true},
 	} {
-		w := newWorld(t)
-		w.figi.answers[newCode] = match("AAA", "Common Stock")
-		w.figi.answers[oldCode], w.figi.answers[warrant] = c.old, c.warrant
-		w.publish(fileQ3, crowd(12, q3, at(newCode, 40, 100)))
-		w.publish(fileQ2, crowd(12, q2, at(oldCode, 10, 400), at(warrant, 1, 5000)))
-		w.mustRun(ImportOptions{})
-		w.wantChange(q3, "0.00 0 0 0 0 0 0.25")
-		w.wantHistory("101", "{100,100}")
-		if got := w.logs.String(); !strings.Contains(got, c.joined) {
-			t.Errorf("%s: logs = %s", name, got)
-		}
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			now, then := crowd(200, q3), crowd(200, q2)
+			for _, x := range c.codes {
+				w.figi.answers[x.code] = x.answer
+				for i := range x.then {
+					then[i].rows = append(then[i].rows, at(x.code, 10, 400))
+				}
+				for i := range x.now {
+					now[i].rows = append(now[i].rows, at(x.code, 40, 100))
+				}
+			}
+			w.publish(fileQ3, now)
+			w.publish(fileQ2, then)
+			w.mustRun(ImportOptions{})
+			want := "joined_codes=0"
+			if c.join {
+				want = "joined_codes=1"
+			}
+			if got := w.logs.String(); !strings.Contains(got, want) {
+				t.Errorf("no %s in the log: %s", want, got)
+			}
+		})
 	}
 }
 

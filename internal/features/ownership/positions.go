@@ -269,42 +269,27 @@ func (d *dataset) stocksOf(found map[string]Security) (stocks []stock, of []int3
 }
 
 // joinRetired gives a stock back the code it had before a change that OpenFIGI
-// no longer knows, as after a reverse split, and counts the codes joined. It
-// looks for an issuer of which, between two periods, one code's filers left and
-// one common stock's code got its own. Any doubt joins nothing: a second code
-// that left or came, unless it is known to be no stock, such as a warrant.
+// no longer knows, as after a reverse split, and counts the codes joined.
+//
+// It looks for an issuer whose filers went, between two periods, from a code
+// OpenFIGI does not know to the one new code of a common stock. A few may be
+// early or late. Any other code that could be the stock's old or new one blocks
+// the join: one that is unknown, or an old one with the stock's own symbol. A
+// code known as another stock, or as none, such as a warrant, does not.
 func (d *dataset) joinRetired(found map[string]Security, of []int32) int {
 	const issuer = 6 // the first characters of a code name the issuer
-	moved := func(from, to codeCount) bool { return from.filers >= minFilers && to.filers*10 <= from.filers }
-	type candidates struct{ old, new []int }
+	byIssuer := map[string][]int{}
+	for i, code := range d.codes {
+		if len(code) > issuer {
+			byIssuer[code[:issuer]] = append(byIssuer[code[:issuer]], i)
+		}
+	}
 	joined := map[int]int32{}
 	for p := range len(d.counts) - 1 {
-		now, then := d.counts[p], d.counts[p+1]
-		byIssuer := map[string]*candidates{}
-		for i, code := range d.codes {
-			left, came := moved(then[i], now[i]), moved(now[i], then[i])
-			sec := found[code]
-			if !left && !came || len(code) < issuer || sec.Kind == KindOther {
-				continue
-			}
-			c := byIssuer[code[:issuer]]
-			if c == nil {
-				c = &candidates{}
-				byIssuer[code[:issuer]] = c
-			}
-			switch {
-			case left:
-				c.old = append(c.old, i)
-			case of[i] >= 0 && sec.Kind == KindCommon:
-				c.new = append(c.new, i)
-			}
-		}
-		for _, c := range byIssuer {
-			if len(c.old) != 1 || len(c.new) != 1 || of[c.old[0]] >= 0 {
-				continue
-			}
-			if _, done := joined[c.old[0]]; !done { // the newest change counts
-				joined[c.old[0]] = of[c.new[0]]
+		for _, codes := range byIssuer {
+			before, after, ok := d.retired(codes, d.counts[p+1], d.counts[p], found, of)
+			if _, done := joined[before]; ok && !done { // the newest change counts
+				joined[before] = of[after]
 			}
 		}
 	}
@@ -312,6 +297,47 @@ func (d *dataset) joinRetired(found map[string]Security, of []int32) int {
 		of[code] = stock
 	}
 	return len(joined)
+}
+
+// retired finds the old and the new code of one stock among an issuer's codes,
+// from the older and the newer period's counts.
+func (d *dataset) retired(codes []int, older, newer []codeCount, found map[string]Security, of []int32) (before, after int, ok bool) {
+	// moved reports that a code's filers are nearly all in one period.
+	moved := func(in, out codeCount) bool { return in.filers >= minFilers && out.filers*4 <= in.filers }
+	unknown := func(i int) bool { // a refused code without an older answer is missing
+		sec, known := found[d.codes[i]]
+		return !known || sec.Kind == KindUnknown
+	}
+	before, after = -1, -1
+	for _, i := range codes {
+		if !moved(newer[i], older[i]) {
+			continue
+		}
+		switch {
+		case unknown(i):
+			return 0, 0, false
+		case of[i] >= 0 && found[d.codes[i]].Kind == KindCommon:
+			if after >= 0 {
+				return 0, 0, false
+			}
+			after = i
+		}
+	}
+	if after < 0 {
+		return 0, 0, false
+	}
+	for _, i := range codes {
+		if i == after || older[i].filers < minFilers || (!unknown(i) && of[i] != of[after]) {
+			continue
+		}
+		if before >= 0 {
+			return 0, 0, false
+		}
+		before = i
+	}
+	ok = before >= 0 && unknown(before) && moved(older[before], newer[before]) &&
+		older[before].filers > older[after].filers && newer[before].filers < newer[after].filers
+	return before, after, ok
 }
 
 // position is what one manager holds of one unit: a stock, or a code that is

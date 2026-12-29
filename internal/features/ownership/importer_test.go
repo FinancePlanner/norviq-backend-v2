@@ -302,7 +302,7 @@ func TestImportTwiceIsTheSame(t *testing.T) {
 		}
 	}
 	w.want("imports", `SELECT concat_ws(' ', newest_file, periods, rule_version) FROM own_imports ORDER BY id LIMIT 1`,
-		fileQ3+" {2026-06-30,2026-09-30} 3")
+		fileQ3+" {2026-06-30,2026-09-30} 4")
 	w.want("stocks", `SELECT concat_ws(' ', symbol, name, kind, cik, shares_outstanding, shares_as_of) FROM own_stocks ORDER BY 1`,
 		"AAA N AAA common 1 1000000 2026-10-20", "BBB N BBB common 2")
 	if n := w.downloads(); n != 1 {
@@ -875,6 +875,29 @@ func TestIncompleteImportIsRunAgain(t *testing.T) {
 	run(2, "complete=true refused_codes=0 failed_companies=0", "false", "false", "true")
 	if r := w.mustRun(ImportOptions{}); !r.Skipped {
 		t.Errorf("report = %+v, want skipped", r)
+	}
+}
+
+// A count worked out with another split is in other units. When it cannot be read
+// again there is none.
+func TestStaleShareCountIsNotUsed(t *testing.T) {
+	a := newAPI(t)
+	w := newWorldOn(t, a.Deps.DB)
+	w.publish(fileQ3, crowd(12, q3, own(aaa, 100), at(bbb, 40, 100)))
+	w.publish(fileQ2, crowd(12, q2, own(aaa, 100), at(bbb, 10, 400)))
+	w.sec.files["/submissions/CIK0000000002.json"] = serverError
+	for split, want := range map[string]string{"1": "none", "0.25": "0.6"} { // of 200,000 shares
+		exec(t, w.db, `DELETE FROM own_companies`)
+		exec(t, w.db, `INSERT INTO own_companies (cik, name, shares_outstanding, shares_as_of, period, split_in_quarter, checked_at)
+			VALUES (2, 'B Inc', 200000, '2026-10-20', '2026-09-30', $1::text::double precision, '2026-12-19')`, split)
+		r := w.mustRun(ImportOptions{Force: true})
+		got := a.stock("BBB")
+		if r.Complete == (want == "none") || got.Institutions == nil || show(got.Institutions.PercentOfCompany) != want {
+			t.Errorf("read with split %s: complete %v, %+v %s, want %s%%", split, r.Complete, got.Institutions, got.Note, want)
+		}
+		if (got.Company == nil) != (want == "none") {
+			t.Errorf("read with split %s: company %+v", split, got.Company)
+		}
 	}
 }
 

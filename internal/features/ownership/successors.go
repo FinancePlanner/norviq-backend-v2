@@ -19,8 +19,10 @@ const (
 	minNearMedian      = 0.25 // of the shared holders
 	nearMedian         = 0.05 // how far from the median ratio is near
 
-	// sameRatio is how far apart the ratios of managers that did not trade can be.
-	sameRatio = 0.005
+	// How far the ratio of a manager that did not trade can be from the others'
+	// when its holding is small, and when it is not.
+	aboutRatio = 0.005
+	sameRatio  = 0.0005
 )
 
 // codeAtPeriod is a code in one period.
@@ -165,16 +167,37 @@ func (d *dataset) sharedHolders(p int, before, after map[uint32]int64) []float64
 
 // commonRatio is the ratio most managers moved by, from sorted ones: those that
 // did not trade. Unlike a split's it can be any number, as a new parent's shares
-// are worth what the companies agree on.
+// are worth what the companies agree on. It is made 1, or a split's, only when
+// so close that a manager without a trade still counts as one.
 func commonRatio(sorted []float64) float64 {
-	var most []float64 // the managers near the best ratio so far
+	// First where they are, then the ones that agree: others there traded a
+	// little. Small holdings are rounded to whole shares, so no single one is
+	// taken for all.
+	ratio := medianOf(densest(densest(sorted, aboutRatio), sameRatio))
+	if math.Abs(ratio-1) <= cashTolerance {
+		return 1
+	}
+	for _, known := range splitRatios {
+		for _, k := range [...]float64{known, 1 / known} {
+			if math.Abs(ratio/k-1) <= cashTolerance {
+				return k
+			}
+		}
+	}
+	return ratio
+}
+
+// densest is the most values that lie around one of them, up to width of it to
+// either side. Of several such, it is the one nearest 1.
+func densest(sorted []float64, width float64) []float64 {
+	var most []float64
 	nearest := math.Inf(1)
 	first, end := 0, 0
 	for _, r := range sorted {
-		for sorted[first] < r*(1-sameRatio) {
+		for sorted[first] < r*(1-width) {
 			first++
 		}
-		for end < len(sorted) && sorted[end] <= r*(1+sameRatio) {
+		for end < len(sorted) && sorted[end] <= r*(1+width) {
 			end++
 		}
 		off := math.Abs(math.Log(r))
@@ -182,17 +205,5 @@ func commonRatio(sorted []float64) float64 {
 			most, nearest = sorted[first:end], off
 		}
 	}
-	// Small holdings are rounded to whole shares, so any single ratio can be off.
-	ratio := medianOf(most)
-	if math.Abs(ratio-1) <= sameRatio {
-		return 1
-	}
-	for _, known := range splitRatios {
-		for _, k := range [...]float64{known, 1 / known} {
-			if math.Abs(ratio/k-1) <= sameRatio {
-				return k
-			}
-		}
-	}
-	return ratio
+	return most
 }

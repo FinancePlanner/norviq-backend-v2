@@ -25,7 +25,7 @@ import (
 const (
 	// ruleVersion must go up when a code change would give other numbers for the
 	// same files: an import with an older one is then not taken as done.
-	ruleVersion = 3
+	ruleVersion = 4
 
 	lockName = "ownership_import"
 	pageURL  = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"
@@ -218,7 +218,7 @@ func (im *Importer) run(ctx context.Context, opts ImportOptions) (report Report,
 	if err != nil {
 		return Report{}, err
 	}
-	counts, err := im.shareCounts(ctx, ciks, periods[0])
+	counts, err := im.shareCounts(ctx, ciks, periods[0], splits)
 	if err != nil {
 		return Report{}, err
 	}

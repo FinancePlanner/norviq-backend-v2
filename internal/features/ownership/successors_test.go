@@ -210,6 +210,20 @@ func TestSuccessorAtAnyRatio(t *testing.T) {
 	}
 }
 
+// 20 of 50 did nothing, and the others bought 0.15% to 0.45%.
+func TestSuccessorFindsThoseWhoDidNothing(t *testing.T) {
+	w := newWorld(t)
+	w.publish(fileQ3, blocks(q3, [2]int{}, block{aaa, 0, 50, func(i int) int64 {
+		if i < 20 {
+			return int64(35_000 * (i + 1))
+		}
+		return int64(35 * (i + 1) * (100_150 + (i-20)*300/29) / 100)
+	}}))
+	w.publish(fileQ2, blocks(q2, [2]int{}, block{gone, 0, 50, func(i int) int64 { return int64(100_000 * (i + 1)) }}))
+	w.mustRun(ImportOptions{})
+	w.wantChange(q3, "0.27 30 0 0 0 0 0.35")
+}
+
 func TestCommonRatio(t *testing.T) {
 	some := func(n int, ratio float64) []float64 { return slices.Repeat([]float64{ratio}, n) }
 	for name, c := range map[string]struct {
@@ -218,13 +232,14 @@ func TestCommonRatio(t *testing.T) {
 	}{
 		"the most common":      {slices.Concat(some(4, 0.35), some(5, 0.5), some(3, 0.8)), 0.5},
 		"a tie":                {slices.Concat(some(5, 0.35), some(5, 0.8), some(5, 1.6)), 0.8},
-		"together the most":    {slices.Concat(some(3, 0.6985), some(3, 0.7), some(3, 0.7015), some(5, 1)), 0.7},
+		"together the most":    {slices.Concat(some(3, 0.6985), some(4, 0.7), some(3, 0.7015), some(5, 1)), 0.7},
 		"too far apart":        {slices.Concat(some(3, 0.69), some(3, 0.7), some(3, 0.71), some(5, 1)), 1},
-		"near 1":               {some(5, 1.0049), 1},
-		"not near 1":           {some(5, 1.0051), 1.0051},
-		"near a known one":     {some(5, 0.2512), 0.25},
-		"near 3:2":             {some(5, 1.494), 1.5},
-		"not near a known one": {some(5, 0.2515), 0.2515},
+		"near 1":               {some(5, 1.0009), 1},
+		"not near 1":           {some(5, 1.004), 1.004},
+		"near a known one":     {some(5, 0.2502), 0.25},
+		"near 3:2":             {some(5, 1.4987), 1.5},
+		"not near a known one": {some(5, 0.2512), 0.2512},
+		"not near 2:3":         {some(5, 0.665), 0.665},
 		// The large holdings say what the ratio is, not the one nearest 1.
 		"rounded small holdings": {slices.Concat(some(2, 71.0/203), some(50, 0.35), some(3, 72.0/205)), 0.35},
 	} {

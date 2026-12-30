@@ -77,24 +77,9 @@ func (h *handlers) comparison(c *echo.Context) error {
 	ctx, cancel := context.WithTimeout(c.Request().Context(), comparisonTimeout)
 	defer cancel()
 
-	columns := make([]figures, len(symbols))
-	logos := make([][]byte, len(symbols))
-	g, gctx := errgroup.WithContext(ctx)
-	for i, symbol := range symbols {
-		g.Go(func() (err error) {
-			if columns[i], err = companyFigures(gctx, symbol, h.reports, h.companies, h.now()); err == nil {
-				logos[i] = h.logos.get(gctx, columns[i].logo)
-			}
-			return err
-		})
-	}
-	err = g.Wait()
+	data, err := h.src.compare(ctx, symbols, h.now)
 	if err := c.Request().Context().Err(); err != nil {
 		return err
-	}
-	var s session
-	if err == nil {
-		s, err = pricedSession(columns, h.now())
 	}
 	if err != nil {
 		if e, ok := errors.AsType[*errNotCovered](err); ok {
@@ -105,7 +90,35 @@ func (h *handlers) comparison(c *echo.Context) error {
 		h.logger.Warn("comparison failed", "symbols", symbols, "error", err)
 		return httpx.Abort(http.StatusBadGateway, "Company figures are temporarily unavailable.")
 	}
-	return h.image(c, h.comparisons, cardComparison, strings.ToLower(strings.ReplaceAll(strings.Join(symbols, "-"), ".", "")), s.day, lang, buildComparison(columns, logos, s, lang))
+	// Before the answer: whoever sees the image may post its link at once.
+	if err := saveComparison(ctx, h.d.DB, symbols, data, h.now()); err != nil {
+		h.logger.Error("comparison not stored", "error", err)
+	}
+	img := buildComparison(data.columns, h.logosOf(ctx, data.columns), data.session, lang)
+	return h.image(c, h.comparisons, cardComparison, fileName(symbols), data.session.day, lang, img)
+}
+
+// sources are where a comparison's figures come from.
+type sources struct {
+	companies CompanySource
+	reports   ReportSource
+}
+
+// compare collects the figures of every company, or fails as a whole.
+func (s sources) compare(ctx context.Context, symbols []string, now func() time.Time) (comparisonData, error) {
+	columns := make([]figures, len(symbols))
+	g, gctx := errgroup.WithContext(ctx)
+	for i, symbol := range symbols {
+		g.Go(func() (err error) {
+			columns[i], err = companyFigures(gctx, symbol, s.reports, s.companies, now())
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return comparisonData{}, err
+	}
+	priced, err := pricedSession(columns, now())
+	return comparisonData{columns, priced}, err
 }
 
 // pricedSession is the trading day all prices are of, as of the oldest one.

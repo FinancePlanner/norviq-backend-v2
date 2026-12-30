@@ -8217,6 +8217,130 @@ paths:
                 $ref: '#/components/schemas/PortfolioSummaryResponse'
         '401':
           description: Unauthorized
+  /v1/public/comparisons/{symbols}:
+    get:
+      operationId: publicCompanyComparison
+      tags: [MarketData]
+      summary: Public company comparison in words
+      description: >-
+        Unauthenticated. The texts and figures of a comparison image, as they
+        are printed on it. Only a comparison that a signed-in user has made
+        (`/v1/market/share/comparison`) is public; nothing is looked up for a
+        visitor. The figures are read again after each trading day while people
+        open the page.
+      security: []
+      parameters:
+        - name: symbols
+          in: path
+          required: true
+          description: The comparison's symbols in its order, separated by commas.
+          schema:
+            type: string
+            example: NVDA,AMD
+        - name: lang
+          in: query
+          description: Language of the texts. Anything unknown is English.
+          schema:
+            type: string
+            enum: [en, pt-PT]
+            default: en
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [symbols, date, note, companies, rows]
+                properties:
+                  symbols:
+                    type: array
+                    items:
+                      type: string
+                  date:
+                    type: string
+                    description: Which prices these are
+                    example: Close of 29 December 2026
+                  note:
+                    type: string
+                  companies:
+                    type: array
+                    items:
+                      type: object
+                      required: [symbol, name, period]
+                      properties:
+                        symbol:
+                          type: string
+                        name:
+                          type: string
+                        period:
+                          type: string
+                          description: End of the last twelve months
+                          example: to 25 Oct 2026
+                  rows:
+                    type: array
+                    description: One value per company, in the companies' order
+                    items:
+                      type: object
+                      required: [label, values]
+                      properties:
+                        label:
+                          type: string
+                        values:
+                          type: array
+                          items:
+                            type: string
+        '404':
+          description: Nobody has made this comparison
+        '429':
+          description: Too many requests
+  /v1/public/comparisons/{symbols}/image:
+    get:
+      operationId: publicCompanyComparisonImage
+      tags: [MarketData]
+      summary: Public company comparison as an image
+      description: >-
+        Unauthenticated. `post` is the 1080×1350 image to share, `preview` a
+        1200×630 one for link previews. Send `If-None-Match` to avoid
+        downloading it again.
+      security: []
+      parameters:
+        - name: symbols
+          in: path
+          required: true
+          description: The comparison's symbols in its order, separated by commas.
+          schema:
+            type: string
+            example: NVDA,AMD
+        - name: lang
+          in: query
+          description: Language of the texts. Anything unknown is English.
+          schema:
+            type: string
+            enum: [en, pt-PT]
+            default: en
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [post, preview]
+            default: post
+      responses:
+        '200':
+          description: OK
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: The image has not changed
+        '400':
+          description: Unknown format
+        '404':
+          description: Nobody has made this comparison
+        '429':
+          description: Too many requests
   /v1/public/portfolio-shares/{slug}:
     get:
       operationId: publicPortfolioShare

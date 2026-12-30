@@ -61,7 +61,8 @@ func (b *planBasis) openMonth() calendarMonth {
 	return openMonth(monthOf(b.settings.FirstMonth), b.lastClosed, b.now)
 }
 
-// loadPlanBasis reads the settings, or the defaults for a user without any.
+// loadPlanBasis reads the last closed month and the settings, or the defaults
+// for a user without any.
 // Their amounts are still in the currency they were saved in: apply converts
 // them. The plan's currency is the display currency the user chose, else the
 // one of the settings, so that every client shows the same plan. A user with
@@ -80,7 +81,14 @@ func (s *service) loadPlanBasis(ctx context.Context, db goalplanningdb.DBTX, use
 	if err != nil {
 		return planBasis{}, err
 	}
-	b.settings, err = goalplanningdb.New(db).GetMoneyPlanSettings(ctx, userID)
+	q := goalplanningdb.New(db)
+	if closed, err := q.LastClosedPlanMonth(ctx, userID); err == nil {
+		month := monthOf(closed)
+		b.lastClosed = &month
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return planBasis{}, err
+	}
+	b.settings, err = q.GetMoneyPlanSettings(ctx, userID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if shown != nil && source != portfolio.DisplayCurrencySourceUser {

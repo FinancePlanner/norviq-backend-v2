@@ -103,6 +103,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.GET("/financial-goals/plan", h.plan, read...)
 	g.POST("/financial-goals/plan/preview", h.previewPlan, read...)
 	g.PUT("/financial-goals/plan/settings", h.savePlanSettings, write...)
+	g.POST("/financial-goals/plan/months/:month/close", h.closePlanMonth, write...)
 	g.GET("/financial-goals/:id", h.get, read...)
 	g.GET("/financial-goals/:id/progress", h.progress, read...)
 	g.GET("/financial-goals/:id/contributions", h.listContributions, read...)

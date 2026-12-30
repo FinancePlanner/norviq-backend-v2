@@ -397,21 +397,42 @@ func (g *walkedGoal) pay(amount float64) {
 	g.complete = g.complete || g.missing() <= g.tolerance
 }
 
+// earlierMoney is what a goal got before the money of a month is shared.
+type earlierMoney struct {
+	thisMonth float64 // part of what the goal gets this month
+	uncounted float64 // not in its value or balance yet
+}
+
+// monthShare is what a goal gets of the money of a month.
+type monthShare struct {
+	paid float64
+	most float64 // what it would take if there was enough
+}
+
 // step moves every goal by one month and shares available between them. Fixed
-// payments come first. It returns what each goal got and what is left.
-func (w *planWalk) step(available float64) (paid []float64, left float64) {
-	paid, left = make([]float64, len(w.goals)), math.Max(0, available)
+// payments come first. What a goal got earlier is part of its share: earlier has
+// an entry for each goal, or is nil. It returns the shares and what is left.
+func (w *planWalk) step(available float64, earlier []earlierMoney) (shares []monthShare, left float64) {
+	shares, left = make([]monthShare, len(w.goals)), math.Max(0, available)
 	for i := range w.goals {
 		w.goals[i].grow()
+		if earlier != nil {
+			w.goals[i].pay(earlier[i].uncounted)
+		}
 	}
-	give := func(i int, most float64) {
-		paid[i] = math.Min(left, math.Min(most, w.goals[i].missing()))
-		left -= paid[i]
-		w.goals[i].pay(paid[i])
+	give := func(i int, amount, most float64) {
+		paid := math.Min(left, math.Min(amount, most))
+		shares[i] = monthShare{paid: paid, most: most}
+		left -= paid
+		w.goals[i].pay(paid)
 	}
 	for _, i := range w.byDate {
-		if w.goals[i].fixed {
-			give(i, w.goals[i].payment)
+		if g := &w.goals[i]; g.fixed {
+			payment := g.payment
+			if earlier != nil {
+				payment = math.Max(0, payment-earlier[i].thisMonth)
+			}
+			give(i, payment, math.Min(payment, g.missing()))
 		}
 	}
 	weight := 0.0
@@ -421,25 +442,63 @@ func (w *planWalk) step(available float64) (paid []float64, left float64) {
 		}
 		w.weights[place] = weight
 	}
+	level := 0.0
+	if w.order == sideBySide && earlier != nil {
+		level = w.levelAfter(earlier, left)
+	}
 	for place, i := range w.byDate {
 		g := &w.goals[i]
 		if g.fixed || g.complete {
 			continue
 		}
-		most := left
-		if w.order == sideBySide {
+		amount := left
+		switch {
+		case w.order != sideBySide:
+		case earlier != nil:
+			amount = math.Max(0, level*g.payment-earlier[i].thisMonth)
+		default:
 			// Proportional payments leave the goal with the nearest date
 			// closest to completion, so one pass hands on all it leaves.
-			most = left * (g.payment / w.weights[place])
+			amount = left * (g.payment / w.weights[place])
 		}
-		give(i, most)
+		give(i, amount, g.missing())
 	}
-	return paid, left
+	return shares, left
 }
 
-// splitMonth shares the money of the open month between the goals.
-func splitMonth(goals []planGoal, amount float64, order fundingOrder) (perGoal []float64, unallocated float64) {
-	return newPlanWalk(goals, order).step(amount)
+// levelAfter is how much of its monthly need each open plain goal has in the end
+// when left is shared side by side, as a multiple of the need. A goal that has
+// more already gets nothing, and none gets more than it misses.
+func (w *planWalk) levelAfter(earlier []earlierMoney, left float64) float64 {
+	var open []int
+	var levels []float64 // where a goal starts to take money, and where it is full
+	for i := range w.goals {
+		if g := &w.goals[i]; !g.fixed && !g.complete {
+			open = append(open, i)
+			got := earlier[i].thisMonth
+			levels = append(levels, got/g.payment, (got+g.missing())/g.payment)
+		}
+	}
+	slices.Sort(levels)
+	low, costOfLow := 0.0, 0.0
+	for _, level := range levels {
+		cost := 0.0
+		for _, i := range open {
+			g := &w.goals[i]
+			cost += math.Max(0, math.Min(g.missing(), level*g.payment-earlier[i].thisMonth))
+		}
+		if cost > left {
+			return low + (level-low)*(left-costOfLow)/(cost-costOfLow)
+		}
+		low, costOfLow = level, cost
+	}
+	return low // all of them are full
+}
+
+// splitMonth shares the money of the open month between the goals, which may
+// have got some of it already.
+func splitMonth(goals []planGoal, earlier []earlierMoney, amount float64, order fundingOrder) (shares []monthShare, unallocated float64) {
+	return newPlanWalk(goals, order).step(amount, earlier)
 }
 
 // runPlan pays available into the goals every month until all are complete.
@@ -457,11 +516,11 @@ func runPlan(goals []planGoal, available float64, order fundingOrder) []planOutc
 		}
 	}
 	for month := 1; month <= lastDate || (open > 0 && month <= maximumPlanMonths); month++ {
-		paid, _ := w.step(available)
+		shares, _ := w.step(available, nil)
 		for i, g := range goals {
 			o := &outcomes[i]
 			if month == 1 {
-				o.thisMonth = paid[i]
+				o.thisMonth = shares[i].paid
 			}
 			if month <= g.months {
 				o.path = append(o.path, w.goals[i].amount)

@@ -1,0 +1,163 @@
+package goalplanning
+
+import (
+	"context"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
+	"norviq-api/internal/httpx"
+	"norviq-api/internal/store/goalplanningdb"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// Closing a month: the user confirms what they put aside, and it is logged to
+// their goals the way the plan shares it.
+
+// closable is nil when month can be closed now, by a client that was shown the
+// plan in currency.
+func (b *planBasis) closable(month calendarMonth, currency string) error {
+	if !b.saved {
+		return httpx.Conflict("Save the settings of the plan before you close a month.")
+	}
+	if currency != b.convert.to {
+		return httpx.Conflict("The plan is now in " + b.convert.to + ". Load it again before closing the month.")
+	}
+	if open := b.openMonth(); month != open {
+		return httpx.Conflict("The plan is on " + open.String() + " now. Load it again.")
+	}
+	if b.now.Before(month.start()) {
+		return httpx.Conflict(month.String() + " has not started yet. Close it from its first day on.")
+	}
+	return nil
+}
+
+// closeMonth closes the open month and logs the money of in to the goals. The
+// answer has no plan yet. The split waits for quotes, so it is calculated before
+// the transaction. That one checks again whether the month can be closed: the
+// saves of settings and the other closes of the user wait for its lock. It reads
+// through its own connection only, as in savePlanSettings.
+func (s *service) closeMonth(ctx context.Context, userID uuid.UUID, acceptLanguage string, month calendarMonth, in *closeMonthInput) (ClosedMonth, error) {
+	if !within(in.Amount, 0, maximumAmount) {
+		return ClosedMonth{}, httpx.Unprocessable("The amount is out of range")
+	}
+	b, err := s.loadPlanBasis(ctx, s.db, userID, acceptLanguage, nil)
+	if err != nil {
+		return ClosedMonth{}, err
+	}
+	if err := b.closable(month, in.Currency); err != nil {
+		return ClosedMonth{}, err
+	}
+	rows, err := s.q.ListFinancialGoalsByUser(ctx, userID)
+	if err != nil {
+		return ClosedMonth{}, err
+	}
+	slices.SortFunc(rows, byTargetMonth)
+	goals, _, err := s.planGoals(ctx, &b, rows)
+	if err != nil {
+		return ClosedMonth{}, err
+	}
+	amount := roundMoney(in.Amount, in.Currency)
+	parts, unallocated := shareOut(goals, amount, in.Currency, fundingOrder(b.settings.FundingOrder))
+
+	out := ClosedMonth{Month: month.String(), Logged: []LoggedMoney{}, Unallocated: unallocated}
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.LockMoneyPlanSettings(ctx, userID); err != nil {
+			return err
+		}
+		b, err := s.loadPlanBasis(ctx, tx, userID, acceptLanguage, nil)
+		if err != nil {
+			return err
+		}
+		if err := b.closable(month, in.Currency); err != nil {
+			return err
+		}
+		inserted, err := q.InsertClosedPlanMonth(ctx, goalplanningdb.InsertClosedPlanMonthParams{
+			UserID: userID, Month: month.start(), TransfersDone: in.TransfersDone, SpendingNormal: in.SpendingNormal,
+			YearlyCostsKnown: in.YearlyCostsKnown, Amount: amount, Currency: in.Currency, Unallocated: unallocated, ClosedAt: b.now,
+		})
+		if err != nil {
+			return err
+		}
+		if inserted == 0 {
+			return httpx.Conflict(month.String() + " is closed already. Load the plan again.")
+		}
+		day := dayInMonth(b.now, month)
+		for i, part := range parts {
+			if part == 0 {
+				continue
+			}
+			goal := goals[i].row
+			if err := q.InsertContribution(ctx, goalplanningdb.InsertContributionParams{
+				ID: uuid.New(), GoalID: goal.ID, UserID: userID, Amount: part, OccurredAt: day, CreatedAt: &b.now,
+			}); err != nil {
+				return err
+			}
+			out.Logged = append(out.Logged, LoggedMoney{GoalID: apijson.FormatUUID(goal.ID), Amount: part, Currency: goal.BaseCurrency})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// dayInMonth is the day of now, or the last one of month if that is over.
+func dayInMonth(now time.Time, month calendarMonth) time.Time {
+	day, last := portfolio.StartOfDay(now), (month+1).start().AddDate(0, 0, -1)
+	if day.After(last) {
+		return last
+	}
+	return day
+}
+
+// roundMoney rounds to the smallest amount of a currency.
+func roundMoney(amount float64, currency string) float64 {
+	switch strings.ToUpper(currency) {
+	case "JPY", "KRW", "VND":
+		return math.Round(amount)
+	}
+	return math.Round(amount*100) / 100
+}
+
+// shareOut splits amount, which is rounded, between goals. Each part is in the
+// goal's currency and rounded; unallocated is in currency, the plan's. The goal
+// that is paid last takes what rounding leaves, as far as it needs it. Without a
+// conversion the parts and unallocated add up to amount.
+func shareOut(goals []plannedGoal, amount float64, currency string, order fundingOrder) (parts []float64, unallocated float64) {
+	engine, earlier := make([]planGoal, len(goals)), make([]earlierMoney, len(goals))
+	var fixed, others []int
+	for i := range goals {
+		engine[i], earlier[i] = goals[i].goal, goals[i].earlier()
+		if engine[i].kind != planPlain {
+			fixed = append(fixed, i)
+		} else {
+			others = append(others, i)
+		}
+	}
+	shares, left := splitMonth(engine, earlier, amount, order)
+
+	var paid []int // in the order they are paid
+	for _, i := range append(fixed, others...) {
+		if shares[i].paid > 0 {
+			paid = append(paid, i)
+		}
+	}
+	parts, unallocated = make([]float64, len(goals)), amount
+	for place, i := range paid {
+		share, rate, own := shares[i], goals[i].rate, goals[i].row.BaseCurrency
+		part := math.Min(unallocated, roundMoney(share.paid, currency))
+		if place == len(paid)-1 && roundMoney(left, currency) == 0 {
+			part = math.Min(unallocated, roundMoney(share.most, currency))
+		}
+		parts[i] = roundMoney(math.Min(part, share.most)/rate, own)
+		if parts[i] > 0 {
+			unallocated = roundMoney(unallocated-part, currency)
+		}
+	}
+	return parts, unallocated
+}

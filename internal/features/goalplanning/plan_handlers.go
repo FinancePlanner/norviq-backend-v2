@@ -60,3 +60,31 @@ func (h *handler) savePlanSettings(c *echo.Context) error {
 	}
 	return httpx.OK(c, out)
 }
+
+func (h *handler) closePlanMonth(c *echo.Context) error {
+	s, err := auth.Require(c)
+	if err != nil {
+		return err
+	}
+	var in closeMonthInput
+	if err := swiftjson.DecodeRequest(c, &in); err != nil {
+		return err
+	}
+	month, ok := parseMonth(c.Param("month"))
+	if !ok {
+		return httpx.Unprocessable("Write the month like 2027-01")
+	}
+	ctx, language := c.Request().Context(), acceptLanguage(c)
+	out, err := h.svc.closeMonth(ctx, s.UserID, language, month, &in)
+	if err != nil {
+		return err
+	}
+	// The month is closed now, also when the new plan cannot be calculated.
+	if h.achievements != nil {
+		h.achievements(s.UserID)
+	}
+	if out.Plan, err = h.svc.moneyPlan(ctx, s.UserID, language, planChanges{}); err != nil {
+		return err
+	}
+	return httpx.OK(c, out)
+}

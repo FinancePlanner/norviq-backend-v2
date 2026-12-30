@@ -113,6 +113,46 @@ func (q *Queries) GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetPara
 	return i, err
 }
 
+const insertClosedPlanMonth = `-- name: InsertClosedPlanMonth :execrows
+INSERT INTO money_plan_months (
+    user_id, month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9
+)
+ON CONFLICT (user_id, month) DO NOTHING
+`
+
+type InsertClosedPlanMonthParams struct {
+	UserID           uuid.UUID
+	Month            time.Time
+	TransfersDone    bool
+	SpendingNormal   bool
+	YearlyCostsKnown bool
+	Amount           float64
+	Currency         string
+	Unallocated      float64
+	ClosedAt         time.Time
+}
+
+// No row is inserted when the month is closed already.
+func (q *Queries) InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertClosedPlanMonth,
+		arg.UserID,
+		arg.Month,
+		arg.TransfersDone,
+		arg.SpendingNormal,
+		arg.YearlyCostsKnown,
+		arg.Amount,
+		arg.Currency,
+		arg.Unallocated,
+		arg.ClosedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertYearlyCost = `-- name: InsertYearlyCost :exec
 INSERT INTO yearly_costs (id, user_id, name, amount, currency, month, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -141,6 +181,20 @@ func (q *Queries) InsertYearlyCost(ctx context.Context, arg InsertYearlyCostPara
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const lastClosedPlanMonth = `-- name: LastClosedPlanMonth :one
+SELECT month FROM money_plan_months
+WHERE user_id = $1
+ORDER BY month DESC
+LIMIT 1
+`
+
+func (q *Queries) LastClosedPlanMonth(ctx context.Context, userID uuid.UUID) (time.Time, error) {
+	row := q.db.QueryRow(ctx, lastClosedPlanMonth, userID)
+	var month time.Time
+	err := row.Scan(&month)
+	return month, err
 }
 
 const listMonthlySpending = `-- name: ListMonthlySpending :many
@@ -360,8 +414,9 @@ const lockMoneyPlanSettings = `-- name: LockMoneyPlanSettings :exec
 SELECT pg_advisory_xact_lock(hashtext('money-plan-settings:' || $1::uuid::text))
 `
 
-// Serializes the transactions that save one user's settings. A lock on the row
-// would not cover the first save, which has no row yet.
+// Serializes the transactions that save one user's settings or close a month of
+// their plan. A lock on the row would not cover the first save, which has no row
+// yet.
 func (q *Queries) LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockMoneyPlanSettings, userID)
 	return err

@@ -39,11 +39,14 @@ type Querier interface {
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
 	InsertAllocation(ctx context.Context, arg InsertAllocationParams) error
 	InsertCategoryLink(ctx context.Context, arg InsertCategoryLinkParams) error
+	// No row is inserted when the month is closed already.
+	InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) (int64, error)
 	InsertContribution(ctx context.Context, arg InsertContributionParams) error
 	InsertFinancialGoal(ctx context.Context, arg InsertFinancialGoalParams) error
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error
 	InsertSuggestion(ctx context.Context, arg InsertSuggestionParams) error
 	InsertYearlyCost(ctx context.Context, arg InsertYearlyCostParams) error
+	LastClosedPlanMonth(ctx context.Context, userID uuid.UUID) (time.Time, error)
 	LatestSnapshots(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListActiveFinancialGoalIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	// overview: owned, status == active, sort(\.$targetDate).
@@ -101,8 +104,9 @@ type Querier interface {
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
 	ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error)
-	// Serializes the transactions that save one user's settings. A lock on the row
-	// would not cover the first save, which has no row yet.
+	// Serializes the transactions that save one user's settings or close a month of
+	// their plan. A lock on the row would not cover the first save, which has no row
+	// yet.
 	LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error
 	// Serializes the transactions that add a yearly cost for one user, because each
 	// counts the costs first.

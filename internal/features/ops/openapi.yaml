@@ -10023,6 +10023,30 @@ paths:
         '403': { description: Token lacks the required scope }
         '409': { description: "`currency` is not the currency of the plan, which has saved settings or a display currency the user chose. Nothing is stored. Load the plan again." }
         '422': { description: "An amount or the first payment month is out of range, or `confirmIncome` was sent without `monthlyIncome`. Or nothing is saved yet and `currency` is not supported." }
+  /v1/financial-goals/plan/months/{month}/close:
+    parameters:
+      - { name: month, in: path, required: true, description: "The open month of the plan, `openMonth`", schema: { type: string, example: "2027-01" } }
+    post:
+      operationId: closeMoneyPlanMonth
+      tags: [GoalPlanning]
+      summary: Close the open month and split its money over the goals
+      description: >
+        Logs `amount` to the goals the way the plan shares it: fixed payments first, then the other goals
+        by `fundingOrder`. The amount is new money, on top of what was logged with a date in that month.
+        That money counts as part of the month's payments, and no goal gets more than it still needs. For
+        a debt it is the money above the minimum payment. Goals in `leftOut` get nothing. The money is
+        logged with the date of today, or of the last day of the month when that is over. The next month
+        is open right after, also before it has started. An amount of 0 closes the month and logs
+        nothing. Requires `goals:write`.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MoneyPlanCloseMonthInput' } } } }
+      responses:
+        '200': { description: "What was logged, and the plan with the next month open", content: { application/json: { schema: { $ref: '#/components/schemas/MoneyPlanClosedMonth' } } } }
+        '400': { description: "The body cannot be read, or a field is missing" }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '409': { description: "The month is not the open one, for example because it is closed already, or it has not started. Or `currency` is not the currency of the plan, or the plan has no saved settings. Nothing is stored. `reason` says what to do." }
+        '422': { description: "The month is not written like `2027-01`, or `amount` is out of range" }
   /v1/financial-goals/bulk:
     patch:
       operationId: bulkUpdateFinancialGoals
@@ -12480,7 +12504,7 @@ components:
         targetAmount: { type: number, format: double, description: In the goal's own currency. For a debt it is the balance it started with. }
         targetAmountInPlanCurrency: { type: number, format: double }
         savedAtMonthStart: { type: number, format: double, description: "What was saved when the open month began. For a debt it is what was paid off by then. For an invested goal it is what its holdings are worth today, because no earlier value is stored, so it moves with the prices during the month and already contains what was logged." }
-        loggedThisMonth: { type: number, format: double, description: Money logged with a date in the open month or later }
+        loggedThisMonth: { type: number, format: double, description: "Money logged with a date in the open month. Money with a later date belongs to the month of that date." }
         targetMonth: { type: string, example: "2027-12" }
         monthsLeft: { type: integer, minimum: 1, maximum: 1200, description: "Payments from the open month to targetMonth, both included. 1 when targetMonth is before the open month." }
         datePassed: { type: boolean, description: "The target date is over, in UTC, and targetMonth is before the open month. It is false for a date still to come, also when the open month is already the next one." }
@@ -12500,7 +12524,7 @@ components:
       description: What clearing a debt by its date costs, next to paying only the minimum. Absent for the other kinds. Amounts are in the currency of the plan.
       required: [balance, minimumPayment, payment, newMoney, interest, monthsOnMinimum, interestOnMinimum, neverClearsOnMinimum]
       properties:
-        balance: { type: number, format: double, description: "What is owed at the start of the open month, worked out from the last balance given. Less the goal's loggedThisMonth it is roughly what is owed now." }
+        balance: { type: number, format: double, description: "What is owed at the start of the open month, worked out from the last balance given. Less the goal's loggedThisMonth, and what is logged for the month after, it is roughly what is owed now." }
         minimumPayment: { type: number, format: double, description: The minimum payment. It is part of the spending and not of the plan's money. }
         payment: { type: number, format: double, description: "minimumPayment and newMoney, or 0 when nothing is owed" }
         newMoney: { type: number, format: double, description: "What comes on top of the minimum, the goal's monthlyNeed" }
@@ -12550,6 +12574,32 @@ components:
         extraPerMonth: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: Money for the goals on top of the real number }
         fundingOrder: { type: string, nullable: true, enum: [nearest_first, side_by_side, null], description: "How the goals share the money, see MoneyPlan. Without it the stored order stays." }
         firstPaymentMonth: { type: string, nullable: true, example: "2027-01", description: "This month, the next one, or the one that is stored" }
+    MoneyPlanCloseMonthInput:
+      type: object
+      required: [transfersDone, spendingNormal, yearlyCostsKnown, amount, currency]
+      properties:
+        transfersDone: { type: boolean, description: The user has moved the money }
+        spendingNormal: { type: boolean, description: The spending of the month was as usual }
+        yearlyCostsKnown: { type: boolean, description: The yearly costs of the plan are complete }
+        amount: { type: number, format: double, minimum: 0, maximum: 1000000000000, description: "The money put aside for the goals, on top of what is logged in the month already. It is rounded to the smallest amount of the currency." }
+        currency: { type: string, description: "The currency of the plan as the client was shown it, which the amount is in" }
+    MoneyPlanClosedMonth:
+      type: object
+      required: [month, logged, unallocated, plan]
+      properties:
+        month: { type: string, example: "2027-01", description: The month that is closed now }
+        logged:
+          type: array
+          description: "What each goal got, in the order of the plan. Goals that got nothing are not in it. Without a conversion the amounts and unallocated add up to the amount that was sent."
+          items:
+            type: object
+            required: [goalId, amount, currency]
+            properties:
+              goalId: { type: string, format: uuid }
+              amount: { type: number, format: double, description: "In currency, rounded to its smallest amount" }
+              currency: { type: string, description: The goal's own currency }
+        unallocated: { type: number, format: double, description: "The part of the amount that no goal could take, in the currency of the plan. It is not logged to any goal." }
+        plan: { $ref: '#/components/schemas/MoneyPlan' }
     MoneyPlanPreviewInput:
       type: object
       properties:

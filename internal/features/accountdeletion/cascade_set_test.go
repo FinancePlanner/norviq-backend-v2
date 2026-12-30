@@ -91,6 +91,7 @@ messaging_link_codes.user_id c
 messaging_links.user_id c
 messaging_preferences.user_id c
 mfa_challenges.user_id c
+money_plan_months.user_id c
 money_plan_settings.user_id c
 net_worth_forecast_runs.user_id c
 net_worth_forecasts.user_id c

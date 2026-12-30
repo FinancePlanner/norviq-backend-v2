@@ -22,7 +22,8 @@ type plannedGoal struct {
 	targetMonth calendarMonth
 	datePassed  bool
 	saved       float64 // debt: paid off; invested goal: worth today
-	logged      float64 // money dated in the open month or later
+	logged      float64 // money dated in the open month
+	loggedLater float64 // money dated after it
 	unpriced    []string
 }
 
@@ -91,6 +92,16 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 	return goals, leftOut, nil
 }
 
+// earlier is what g got before the money of the open month is split. Money of a
+// later month is no part of this one, but the goal needs that much less. What an
+// invested goal is worth contains its money.
+func (g *plannedGoal) earlier() earlierMoney {
+	if goalKind(g.row.Kind) == kindInvest {
+		return earlierMoney{thisMonth: g.logged}
+	}
+	return earlierMoney{thisMonth: g.logged, uncounted: g.logged + g.loggedLater}
+}
+
 // calculableGoal reports whether the plan can calculate with every amount that
 // is stored for a goal. money is what was logged to it.
 func calculableGoal(row *goalplanningdb.FinancialGoal, money []goalplanningdb.ListPlanContributionsRow) bool {
@@ -109,9 +120,12 @@ func calculableGoal(row *goalplanningdb.FinancialGoal, money []goalplanningdb.Li
 // its value already.
 func (g *plannedGoal) fill(open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) {
 	before := len(money)
-	for before > 0 && monthOf(money[before-1].OccurredAt) >= open {
-		before--
-		g.logged += money[before].Amount * g.rate
+	for ; before > 0 && monthOf(money[before-1].OccurredAt) >= open; before-- {
+		if m := money[before-1]; monthOf(m.OccurredAt) == open {
+			g.logged += m.Amount * g.rate
+		} else {
+			g.loggedLater += m.Amount * g.rate
+		}
 	}
 
 	switch goalKind(g.row.Kind) {

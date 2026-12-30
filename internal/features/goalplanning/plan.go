@@ -61,6 +61,9 @@ func (b *planBasis) openMonth() calendarMonth {
 	return openMonth(monthOf(b.settings.FirstMonth), b.lastClosed, b.now)
 }
 
+// available is the monthly money for the goals, given the real number.
+func (b *planBasis) available(real float64) float64 { return real + b.settings.ExtraMonthly }
+
 // loadPlanBasis reads the last closed month and the settings, or the defaults
 // for a user without any.
 // Their amounts are still in the currency they were saved in: apply converts
@@ -275,8 +278,9 @@ func (s *service) savePlanSettings(ctx context.Context, userID uuid.UUID, accept
 	return s.moneyPlan(ctx, userID, acceptLanguage, planChanges{})
 }
 
-// loadRealNumber is the real number and the typical month next to it.
-func (s *service) loadRealNumber(ctx context.Context, b *planBasis, costs []YearlyCost) (realNumber, *typicalMonth, error) {
+// loadRealNumber is the real number, and the yearly costs in the plan's
+// currency.
+func (s *service) loadRealNumber(ctx context.Context, b *planBasis, costs []YearlyCost) (realNumber, []yearlyCost, error) {
 	in, err := s.loadRecords(ctx, b.userID, b.now, b.convert, b.settings.IncomeMonthly == nil)
 	if err != nil {
 		return realNumber{}, nil, err
@@ -285,15 +289,21 @@ func (s *service) loadRealNumber(ctx context.Context, b *planBasis, costs []Year
 	if in.yearly, err = convertCosts(ctx, b.convert, costs); err != nil {
 		return realNumber{}, nil, err
 	}
-	real := surplus(in)
-	typical, tooLarge, err := s.loadTypicalMonth(ctx, b.userID, b.now, b.convert, real.amount, in.yearly)
-	if err != nil {
-		return realNumber{}, nil, err
+	return surplus(in), in.yearly, nil
+}
+
+// loadPlanGoals is the user's goals with changes, nearest date first: all of
+// them, and what planGoals makes of the active ones.
+func (s *service) loadPlanGoals(ctx context.Context, b *planBasis, changes []planGoalChange) (rows []goalplanningdb.FinancialGoal, goals []plannedGoal, leftOut []LeftOutGoal, err error) {
+	if rows, err = s.q.ListFinancialGoalsByUser(ctx, b.userID); err != nil {
+		return nil, nil, nil, err
 	}
-	if tooLarge != nil {
-		real.monthsWithAmountTooLarge = withMonth(real.monthsWithAmountTooLarge, *tooLarge)
+	if err := changeGoals(rows, changes, b.now); err != nil {
+		return nil, nil, nil, err
 	}
-	return real, typical, nil
+	slices.SortFunc(rows, byTargetMonth)
+	goals, leftOut, err = s.planGoals(ctx, b, rows)
+	return rows, goals, leftOut, err
 }
 
 // planFrom calculates the plan from its basis, with changes to the goals.
@@ -302,19 +312,18 @@ func (s *service) planFrom(ctx context.Context, b *planBasis, changes []planGoal
 	if err != nil {
 		return Plan{}, err
 	}
-	real, typical, err := s.loadRealNumber(ctx, b, costs)
+	real, yearly, err := s.loadRealNumber(ctx, b, costs)
 	if err != nil {
 		return Plan{}, err
 	}
-	rows, err := s.q.ListFinancialGoalsByUser(ctx, b.userID)
+	typical, tooLarge, err := s.loadTypicalMonth(ctx, b.userID, b.now, b.convert, real.amount, yearly)
 	if err != nil {
 		return Plan{}, err
 	}
-	if err := changeGoals(rows, changes, b.now); err != nil {
-		return Plan{}, err
+	if tooLarge != nil {
+		real.monthsWithAmountTooLarge = withMonth(real.monthsWithAmountTooLarge, *tooLarge)
 	}
-	slices.SortFunc(rows, byTargetMonth)
-	goals, leftOut, err := s.planGoals(ctx, b, rows)
+	rows, goals, leftOut, err := s.loadPlanGoals(ctx, b, changes)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -357,20 +366,29 @@ func (s *service) planFrom(ctx context.Context, b *planBasis, changes []planGoal
 		out.Goals = append(out.Goals, goals[i].dto())
 	}
 	if real.amount != nil {
-		available := *real.amount + b.settings.ExtraMonthly
+		available := b.available(*real.amount)
 		out.Available = &available
 	}
 	out.fund(goals, open, fundingOrder(b.settings.FundingOrder))
 	return out, nil
 }
 
-// fund adds what the goals need together and, when the money available is
-// known, what it does for them. goals are those of p.Goals.
-func (p *Plan) fund(goals []plannedGoal, open calendarMonth, order fundingOrder) {
+// engineGoals is goals as the engine takes them.
+func engineGoals(goals []plannedGoal) []planGoal {
 	engine := make([]planGoal, len(goals))
 	for i := range goals {
 		engine[i] = goals[i].goal
 	}
+	return engine
+}
+
+// paymentMonth is the month of payment n, counted from 1 in the open month.
+func paymentMonth(open calendarMonth, n int) calendarMonth { return open + calendarMonth(n-1) }
+
+// fund adds what the goals need together and, when the money available is
+// known, what it does for them. goals are those of p.Goals.
+func (p *Plan) fund(goals []plannedGoal, open calendarMonth, order fundingOrder) {
+	engine := engineGoals(goals)
 	need := planNeed(engine, order)
 	if len(goals) > 0 {
 		p.Need = &need
@@ -384,16 +402,15 @@ func (p *Plan) fund(goals []plannedGoal, open calendarMonth, order fundingOrder)
 	if len(goals) > 0 {
 		p.CoveragePercent = intPtr(planCoverage(available, need))
 	}
-	// Month 1 of the engine is the open month.
 	monthOfPayment := func(n int) *string {
-		text := (open + calendarMonth(n-1)).String()
+		text := paymentMonth(open, n).String()
 		return &text
 	}
 	for i, outcome := range runPlan(engine, available, order) {
 		g := &p.Goals[i]
 		g.ThisMonth = &outcome.thisMonth
 		if !g.Complete {
-			late := outcome.finish == nil || open+calendarMonth(*outcome.finish-1) > goals[i].targetMonth
+			late := outcome.finish == nil || paymentMonth(open, *outcome.finish) > goals[i].targetMonth
 			g.Late = &late
 			if outcome.finish != nil {
 				g.FinishMonth = monthOfPayment(*outcome.finish)

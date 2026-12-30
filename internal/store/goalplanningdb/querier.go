@@ -51,7 +51,7 @@ type Querier interface {
 	ListActiveFinancialGoalIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	// overview: owned, status == active, sort(\.$targetDate).
 	ListActiveFinancialGoalsByTargetDate(ctx context.Context, userID uuid.UUID) ([]FinancialGoal, error)
-	// GoalPlanningDailyJob: every active goal, no sort.
+	// GoalPlanningDailyJob: every active goal, the goals of a user together.
 	ListAllActiveFinancialGoals(ctx context.Context) ([]FinancialGoal, error)
 	// allocationModels: no sort.
 	ListAllocationsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalPortfolioAllocation, error)

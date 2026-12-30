@@ -188,7 +188,7 @@ func (s *service) closeDebtMonths(ctx context.Context, goal *goalplanningdb.Fina
 
 // debtProgress is progress for a debt: the value is what has been paid off,
 // and the planned monthly amount comes on top of the minimum payment.
-func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.FinancialGoal, o overrides) (Progress, error) {
+func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.FinancialGoal, forecast *goalForecast, o overrides) (Progress, error) {
 	now := s.now()
 	targetDate := goal.TargetDate
 	if o.targetDate != nil {
@@ -215,7 +215,7 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 
 	start := lineStart(goal, now)
 	elapsed := max(0, monthsBetween(start, now))
-	remaining := monthsLeft(goal, now, targetDate)
+	remaining := forecast.monthsLeft(goal, now, targetDate)
 	value := paidOff(balance)
 	plannedToday := paidOff(debtBalanceAfter(goal.TargetAmount, rate, minimum+goal.MonthlyContribution, elapsed, nil))
 	projected := paidOff(debtBalanceAfter(balance, rate, minimum+planned, remaining, nil))

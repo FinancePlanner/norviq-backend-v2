@@ -133,18 +133,34 @@ type overrides struct {
 	targetDate           *time.Time
 }
 
-// progress is GoalPlanningService.progress.
-func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, o overrides) (Progress, error) {
+// progress is how a goal stands. The projection of a goal on plan is what the
+// plan does for it, unless the goal is complete today.
+func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, plan *goalPlan) (Progress, error) {
+	p, err := s.progressAlone(ctx, goal, userID, plan, overrides{})
+	if err != nil {
+		return Progress{}, err
+	}
+	if forecast := plan.of(goal); forecast != nil && p.DriftState != driftComplete {
+		forecast.project(&p, goal, s.now())
+	}
+	return p, nil
+}
+
+// progressAlone is GoalPlanningService.progress: a goal that is paid its own
+// monthly contribution, whatever the plan can give it. A what-if compares two of
+// these. For a goal on plan only the number of payments left is that of the plan.
+func (s *service) progressAlone(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, plan *goalPlan, o overrides) (Progress, error) {
+	forecast := plan.of(goal)
 	kind := goalKind(goal.Kind)
 	if kind == kindDebt {
-		return s.debtProgress(ctx, goal, o)
+		return s.debtProgress(ctx, goal, forecast, o)
 	}
 	now := s.now()
 	targetDate := goal.TargetDate
 	if o.targetDate != nil {
 		targetDate = *o.targetDate
 	}
-	monthsRemaining := monthsLeft(goal, now, targetDate)
+	monthsRemaining := forecast.monthsLeft(goal, now, targetDate)
 	value, warnings, err := s.goalValue(ctx, goal, userID)
 	if err != nil {
 		return Progress{}, err
@@ -614,12 +630,15 @@ func replaceLinks(ctx context.Context, q *goalplanningdb.Queries, goalID, userID
 	return nil
 }
 
-// suggestions is GoalPlanningService.suggestions.
-func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID) ([]Suggestion, error) {
-	progress, err := s.progress(ctx, goal, userID, overrides{})
-	if err != nil {
-		return nil, err
-	}
+// changesNoPlan reports whether a suggestion of this kind has no effect on a
+// plan. It shares the money that is there, whatever a goal's own contribution.
+func changesNoPlan(kind string) bool {
+	return kind == kindIncreaseContribution || kind == kindReduceContribution
+}
+
+// suggestions is GoalPlanningService.suggestions for a goal with this progress.
+// forecast is nil when the goal is not on the plan.
+func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, progress *Progress, forecast *goalForecast) ([]Suggestion, error) {
 	cutoff := s.now().Add(-86400 * time.Second)
 	if err := s.q.DeleteStaleProposedSuggestions(ctx, goalplanningdb.DeleteStaleProposedSuggestionsParams{GoalID: goal.ID, Cutoff: cutoff}); err != nil {
 		return nil, err
@@ -627,6 +646,13 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 	existing, err := s.q.ListProposedSuggestions(ctx, goal.ID)
 	if err != nil {
 		return nil, err
+	}
+	if forecast != nil && slices.ContainsFunc(existing, func(g goalplanningdb.FinancialGoalSuggestion) bool { return changesNoPlan(g.Kind) }) {
+		// They are from before the goal was on the plan, and so are the others.
+		if err := s.q.DeleteProposedSuggestions(ctx, goal.ID); err != nil {
+			return nil, err
+		}
+		existing = nil
 	}
 	if len(existing) > 0 {
 		out := make([]Suggestion, 0, len(existing))
@@ -650,24 +676,26 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 	}
 	switch {
 	case progress.DriftState == driftBehind:
-		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
-		required, err := s.requiredMonthly(ctx, goal, &progress, months)
-		if err != nil {
-			return nil, err
-		}
-		paying, effect := progress.ObservedMonthlyContribution, "closes the projected shortfall at the current return assumption."
-		if goalKind(goal.Kind) != kindInvest {
-			paying, effect = progress.PlannedMonthlyContribution, "gets you there by your date."
-		}
-		increase := math.Max(0, required-paying)
-		if increase > 0.5 {
-			var changed *int
-			if progress.DriftMonths != nil {
-				changed = intPtr(-max(0, *progress.DriftMonths))
+		if forecast == nil {
+			months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
+			required, err := s.requiredMonthly(ctx, goal, progress, months)
+			if err != nil {
+				return nil, err
 			}
-			add(kindIncreaseContribution, "Increase monthly contributions",
-				"Adding "+money(increase, goal.BaseCurrency)+" per month "+effect,
-				&increase, nil, changed)
+			paying, effect := progress.ObservedMonthlyContribution, "closes the projected shortfall at the current return assumption."
+			if goalKind(goal.Kind) != kindInvest {
+				paying, effect = progress.PlannedMonthlyContribution, "gets you there by your date."
+			}
+			increase := math.Max(0, required-paying)
+			if increase > 0.5 {
+				var changed *int
+				if progress.DriftMonths != nil {
+					changed = intPtr(-max(0, *progress.DriftMonths))
+				}
+				add(kindIncreaseContribution, "Increase monthly contributions",
+					"Adding "+money(increase, goal.BaseCurrency)+" per month "+effect,
+					&increase, nil, changed)
+			}
 		}
 		reduction, err := s.reductionCandidate(ctx, goal.ID, userID)
 		if err != nil {
@@ -688,16 +716,19 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 				"A scenario up to one percentage point above the "+goal.RiskProfile+" return assumption remains inside the configured guardrail. Review a rebalance draft before applying trades.",
 				nil, &one, nil)
 		}
-		extend := 1
-		if progress.DriftMonths != nil {
-			extend = *progress.DriftMonths
+		extend, changed := 1, progress.DriftMonths
+		if forecast != nil {
+			changed = intPtr(forecast.monthsLate(goal.TargetDate))
+		}
+		if changed != nil {
+			extend = *changed
 		}
 		add(kindExtendTargetDate, "Consider a later target date",
 			fmt.Sprintf("Extending the target by %d months preserves the current contribution trajectory.", max(1, extend)),
-			nil, nil, progress.DriftMonths)
-	case progress.DriftState == driftAhead && goal.MonthlyContribution > 0:
+			nil, nil, changed)
+	case progress.DriftState == driftAhead && forecast == nil && goal.MonthlyContribution > 0:
 		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
-		required, err := s.requiredMonthly(ctx, goal, &progress, months)
+		required, err := s.requiredMonthly(ctx, goal, progress, months)
 		if err != nil {
 			return nil, err
 		}

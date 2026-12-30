@@ -66,6 +66,7 @@ type planGoal struct {
 	debtRate      float64 // debt: yearly rate, charged monthly as rate/12
 	minimum       float64 // debt: monthly payment that is not the plan's money
 	months        int     // payments up to its date, both ends included, at least 1
+	pathMonths    int     // how far the path of its outcome goes, if that is beyond its date
 }
 
 // planTolerance is how far below amount a goal still counts as complete.
@@ -314,7 +315,7 @@ func earliestMonths(goals []planGoal, i int, available float64, order fundingOrd
 type planOutcome struct {
 	thisMonth float64   // what month 1 gives this goal
 	finish    *int      // month number whose payment completes it; 0 = already complete; nil = not within 1200 months
-	path      []float64 // value after months 0..months (debt: balance), for the projected line of the goal and its value on its date
+	path      []float64 // value after months 0..months, or 0..pathMonths (debt: balance), for the projected line of the goal and its value on its date
 }
 
 // planWalk moves a plan through time, one month at a time.
@@ -505,24 +506,25 @@ func splitMonth(goals []planGoal, earlier []earlierMoney, amount float64, order 
 func runPlan(goals []planGoal, available float64, order fundingOrder) []planOutcome {
 	outcomes := make([]planOutcome, len(goals))
 	w := newPlanWalk(goals, order)
-	lastDate, open := 0, 0
+	lastMonth, open := 0, 0
 	for i, g := range goals {
-		outcomes[i].path = append(make([]float64, 0, max(0, g.months)+1), w.goals[i].amount)
-		lastDate = max(lastDate, g.months)
+		pathMonths := max(0, g.months, g.pathMonths)
+		outcomes[i].path = append(make([]float64, 0, pathMonths+1), w.goals[i].amount)
+		lastMonth = max(lastMonth, pathMonths)
 		if w.goals[i].complete {
 			outcomes[i].finish = intPtr(0)
 		} else {
 			open++
 		}
 	}
-	for month := 1; month <= lastDate || (open > 0 && month <= maximumPlanMonths); month++ {
+	for month := 1; month <= lastMonth || (open > 0 && month <= maximumPlanMonths); month++ {
 		shares, _ := w.step(available, nil)
 		for i, g := range goals {
 			o := &outcomes[i]
 			if month == 1 {
 				o.thisMonth = shares[i].paid
 			}
-			if month <= g.months {
+			if month <= max(g.months, g.pathMonths) {
 				o.path = append(o.path, w.goals[i].amount)
 			}
 			if o.finish == nil && w.goals[i].complete && month <= maximumPlanMonths {

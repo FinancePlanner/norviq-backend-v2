@@ -10183,6 +10183,11 @@ paths:
     get:
       operationId: getFinancialGoalProgress
       tags: [GoalPlanning]
+      description: >
+        How the goal stands. An active savings goal or debt of a user who saved the settings of the money
+        plan, and whose money available is known, is projected as in `/v1/financial-goals/plan`. The others,
+        and all goals while the plan cannot be calculated, are projected alone, with their own
+        `monthlyContribution`. The overview has the same figures.
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Deterministic goal progress, content: { application/json: { schema: { $ref: '#/components/schemas/GoalProgress' } } } } }
   /v1/financial-goals/{id}/what-if:
@@ -10190,6 +10195,9 @@ paths:
     post:
       operationId: simulateFinancialGoal
       tags: [GoalPlanning]
+      description: >
+        Baseline and scenario are both the goal alone, with its own monthly contribution. They never have the
+        finish of the money plan, so the baseline can differ from the goal's progress.
       security: [{ bearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GoalWhatIfRequest' } } } }
       responses: { '200': { description: Baseline and scenario projections, content: { application/json: { schema: { $ref: '#/components/schemas/GoalWhatIfResponse' } } } } }
@@ -10221,7 +10229,9 @@ paths:
       operationId: listFinancialGoalSuggestions
       tags: [GoalPlanning]
       description: >
-        The proposed suggestions, stored for a day. A goal that changes its kind loses them.
+        The proposed suggestions, stored for a day. A goal that changes its kind loses them. For a goal that
+        is projected as in the money plan there is no `increase_contribution` and no `reduce_contribution`,
+        because the plan shares the money that is there whatever the goal's own contribution.
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Deterministic adjustment options, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/GoalSuggestion' } } } } } }
   /v1/financial-goals/{id}/suggestions/{suggestionId}/accept:
@@ -12472,10 +12482,26 @@ components:
             Where the planned line is today. It starts from the starting capital when the goal is created, or
             when an invested goal becomes a savings goal.
         projectedValueAtTarget: { type: number, format: double }
-        projectedCompletionDate: { type: string, format: date, nullable: true }
+        projectedCompletionDate:
+          type: string
+          format: date
+          nullable: true
+          description: On the money plan, the last day of the month in which the goal is complete.
         driftAmount: { type: number, format: double }
-        driftMonths: { type: integer, nullable: true }
-        driftState: { type: string, enum: [ahead, on_track, behind, complete, insufficient_data] }
+        driftMonths:
+          type: integer
+          nullable: true
+          description: >
+            Payments until the goal is complete, less those left up to its date. A savings goal or debt whose
+            date is in this month or over has one payment left. On the money plan the payments count from the
+            open month.
+        driftState:
+          type: string
+          enum: [ahead, on_track, behind, complete, insufficient_data]
+          description: >
+            On the money plan, the month in which the goal is complete against the month of its date, and
+            `insufficient_data` when the money never completes it. Alone, one month early or late is still
+            `on_track`.
         plannedMonthlyContribution: { type: number, format: double }
         observedMonthlyContribution: { type: number, format: double }
         trajectory: { type: array, items: { $ref: '#/components/schemas/GoalTrajectoryPoint' } }

@@ -17,6 +17,8 @@ import (
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/goalplanningdb"
 	"norviq-api/internal/store/notificationsdb"
+
+	"github.com/google/uuid"
 )
 
 // dailyJobLock is the JobLock name GoalPlanningDailyJob runs under.
@@ -105,11 +107,12 @@ func (j *dailyRunner) runOnce(ctx context.Context) error {
 		return err
 	}
 	var failures []error
+	plans := &userPlans{svc: j.svc}
 	for i := range goals {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := j.evaluate(ctx, &goals[i]); err != nil {
+		if err := j.evaluate(ctx, &goals[i], plans); err != nil {
 			failures = append(failures, fmt.Errorf("goal %s: %w", apijson.FormatUUID(goals[i].ID), err))
 		}
 	}
@@ -120,7 +123,29 @@ func (j *dailyRunner) runOnce(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (j *dailyRunner) evaluate(ctx context.Context, goal *goalplanningdb.FinancialGoal) error {
+// userPlans loads the plan of each user once in a run. The goals come user by
+// user, so it keeps only the last one.
+type userPlans struct {
+	svc    *service
+	userID uuid.UUID
+	plan   *goalPlan
+}
+
+func (p *userPlans) of(ctx context.Context, goal *goalplanningdb.FinancialGoal) (*goalPlan, error) {
+	if !canBeOnPlan(goal) {
+		return nil, nil
+	}
+	if p.userID != goal.UserID {
+		plan, err := p.svc.goalPlanFor(ctx, goal.UserID, []goalplanningdb.FinancialGoal{*goal})
+		if err != nil {
+			return nil, err
+		}
+		p.userID, p.plan = goal.UserID, plan
+	}
+	return p.plan, nil
+}
+
+func (j *dailyRunner) evaluate(ctx context.Context, goal *goalplanningdb.FinancialGoal, plans *userPlans) error {
 	exists, err := j.svc.q.SnapshotExistsSince(ctx, goalplanningdb.SnapshotExistsSinceParams{GoalID: goal.ID, Since: startOfDay(j.svc.now())})
 	if err != nil || exists {
 		return err
@@ -129,14 +154,18 @@ func (j *dailyRunner) evaluate(ctx context.Context, goal *goalplanningdb.Financi
 	if err != nil {
 		return err
 	}
-	progress, err := j.svc.progress(ctx, goal, goal.UserID, overrides{})
+	plan, err := plans.of(ctx, goal)
+	if err != nil {
+		return err
+	}
+	progress, err := j.svc.progress(ctx, goal, goal.UserID, plan)
 	if err != nil {
 		return err
 	}
 	if err := j.svc.persistSnapshot(ctx, &progress, goal, goal.UserID); err != nil {
 		return err
 	}
-	if _, err := j.svc.suggestions(ctx, goal, goal.UserID); err != nil {
+	if _, err := j.svc.suggestions(ctx, goal, goal.UserID, &progress, plan.of(goal)); err != nil {
 		return err
 	}
 	// Only the value of an invested goal is ever an estimate, and its warnings say
@@ -150,6 +179,11 @@ func (j *dailyRunner) evaluate(ctx context.Context, goal *goalplanningdb.Financi
 	}
 	if err := j.publishMilestone(ctx, &progress, previous, goal); err != nil {
 		return err
+	}
+	// On the plan the goal with the nearest date is ahead because it gets the
+	// money first. Paying less into it helps no goal.
+	if progress.DriftState == driftAhead && plan.of(goal) != nil {
+		return nil
 	}
 	return j.publishDrift(ctx, &progress, previous, goal)
 }

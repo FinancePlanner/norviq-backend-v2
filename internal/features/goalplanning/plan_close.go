@@ -67,12 +67,7 @@ func (s *service) closeMonth(ctx context.Context, userID uuid.UUID, acceptLangua
 	if err := b.closable(ctx, s.q, month, in.Currency); err != nil {
 		return ClosedMonth{}, err
 	}
-	rows, err := s.q.ListFinancialGoalsByUser(ctx, userID)
-	if err != nil {
-		return ClosedMonth{}, err
-	}
-	slices.SortFunc(rows, byTargetMonth)
-	goals, _, err := s.planGoals(ctx, &b, rows)
+	_, goals, _, err := s.loadPlanGoals(ctx, &b, nil)
 	if err != nil {
 		return ClosedMonth{}, err
 	}

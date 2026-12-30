@@ -43,6 +43,8 @@ type planAPI struct {
 	user   uuid.UUID
 	token  string
 	checks atomic.Int32 // achievement checks for the user
+
+	feature goalplanning.Feature
 }
 
 // newPlanAPI knows the rates of usd US dollars and a euro, or none if it is "".
@@ -66,18 +68,19 @@ func newPlanAPIWith(t *testing.T, rates fx.Rates) *planAPI {
 	return newPlanAPIQuoting(t, stubQuotes{"VWCE": 150}, rates)
 }
 
-func newPlanAPIQuoting(t *testing.T, quotes goalplanning.Quoter, rates fx.Rates) *planAPI {
+func newPlanAPIQuoting(t *testing.T, quotes goalplanning.Quoter, rates fx.Rates, mutate ...func(*server.Deps)) *planAPI {
 	t.Helper()
 	a := &planAPI{env: &env{t: t}}
 	a.at(setUpDay)
-	a.App = testutil.NewApp(t, []server.Feature{goalplanning.Feature{
+	a.feature = goalplanning.Feature{
 		Quotes: quotes, Rates: rates, Now: func() time.Time { return *a.now.Load() },
 		ScheduleAchievementCheck: func(user uuid.UUID) {
 			if user == a.user {
 				a.checks.Add(1)
 			}
 		},
-	}})
+	}
+	a.App = testutil.NewApp(t, []server.Feature{a.feature}, mutate...)
 	a.user, a.token = a.env.user("sarah")
 	return a
 }

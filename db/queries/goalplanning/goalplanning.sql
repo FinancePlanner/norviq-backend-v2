@@ -15,9 +15,10 @@ WHERE user_id = $1 AND status = 'active'
 ORDER BY target_date;
 
 -- name: ListAllActiveFinancialGoals :many
--- GoalPlanningDailyJob: every active goal, no sort.
+-- GoalPlanningDailyJob: every active goal, the goals of a user together.
 SELECT * FROM financial_goals
-WHERE status = 'active';
+WHERE status = 'active'
+ORDER BY user_id, id;
 
 -- name: GetOwnedFinancialGoal :one
 SELECT * FROM financial_goals

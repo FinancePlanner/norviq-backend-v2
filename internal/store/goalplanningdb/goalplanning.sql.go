@@ -585,9 +585,10 @@ func (q *Queries) ListActiveFinancialGoalsByTargetDate(ctx context.Context, user
 const listAllActiveFinancialGoals = `-- name: ListAllActiveFinancialGoals :many
 SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE status = 'active'
+ORDER BY user_id, id
 `
 
-// GoalPlanningDailyJob: every active goal, no sort.
+// GoalPlanningDailyJob: every active goal, the goals of a user together.
 func (q *Queries) ListAllActiveFinancialGoals(ctx context.Context) ([]FinancialGoal, error) {
 	rows, err := q.db.Query(ctx, listAllActiveFinancialGoals)
 	if err != nil {

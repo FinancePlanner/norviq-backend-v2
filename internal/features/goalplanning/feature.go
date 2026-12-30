@@ -181,13 +181,17 @@ func (h *handler) overviewFor(ctx context.Context, userID uuid.UUID) (Overview, 
 	if err != nil {
 		return Overview{}, err
 	}
+	plan, err := h.svc.goalPlanFor(ctx, userID, models)
+	if err != nil {
+		return Overview{}, err
+	}
 	items := make([]OverviewItem, 0, len(models))
 	for i := range models {
 		goal, err := h.svc.goalDTO(ctx, h.svc.q, &models[i])
 		if err != nil {
 			return Overview{}, err
 		}
-		progress, err := h.svc.progress(ctx, &models[i], userID, overrides{})
+		progress, err := h.svc.progress(ctx, &models[i], userID, plan)
 		if err != nil {
 			return Overview{}, err
 		}
@@ -433,7 +437,12 @@ func (h *handler) progress(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	p, err := h.svc.progress(c.Request().Context(), goal, userID, overrides{})
+	ctx := c.Request().Context()
+	plan, err := h.svc.goalPlanFor(ctx, userID, []goalplanningdb.FinancialGoal{*goal})
+	if err != nil {
+		return err
+	}
+	p, err := h.svc.progress(ctx, goal, userID, plan)
 	if err != nil {
 		return err
 	}
@@ -472,11 +481,15 @@ func (h *handler) whatIf(c *echo.Context) error {
 		targetDate = &parsed
 	}
 	ctx := c.Request().Context()
-	baseline, err := h.svc.progress(ctx, goal, userID, overrides{})
+	plan, err := h.svc.goalPlanFor(ctx, userID, []goalplanningdb.FinancialGoal{*goal})
 	if err != nil {
 		return err
 	}
-	scenario, err := h.svc.progress(ctx, goal, userID, overrides{
+	baseline, err := h.svc.progressAlone(ctx, goal, userID, plan, overrides{})
+	if err != nil {
+		return err
+	}
+	scenario, err := h.svc.progressAlone(ctx, goal, userID, plan, overrides{
 		monthlyContribution: in.MonthlyContribution, expectedAnnualReturn: in.ExpectedAnnualReturn, targetDate: targetDate,
 	})
 	if err != nil {
@@ -559,7 +572,16 @@ func (h *handler) suggestions(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.svc.suggestions(c.Request().Context(), goal, userID)
+	ctx := c.Request().Context()
+	plan, err := h.svc.goalPlanFor(ctx, userID, []goalplanningdb.FinancialGoal{*goal})
+	if err != nil {
+		return err
+	}
+	progress, err := h.svc.progress(ctx, goal, userID, plan)
+	if err != nil {
+		return err
+	}
+	out, err := h.svc.suggestions(ctx, goal, userID, &progress, plan.of(goal))
 	if err != nil {
 		return err
 	}

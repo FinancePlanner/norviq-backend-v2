@@ -209,13 +209,14 @@ func (s *service) applyDebt(ctx context.Context, goal *goalplanningdb.FinancialG
 // monthsLeft is how many monthly payments fit before targetDate. Savings goals
 // and debts count calendar months, so the day of the month never costs one: a
 // goal set on 30 December for December next year has twelve. Invested goals
-// keep Vapor's whole elapsed months.
+// keep Vapor's whole elapsed months. A savings goal or debt whose date is in this
+// month or over is due now, which is one payment.
 func monthsLeft(goal *goalplanningdb.FinancialGoal, from, targetDate time.Time) int {
 	if goalKind(goal.Kind) == kindInvest {
 		return max(0, monthsBetween(from, targetDate))
 	}
 	from, targetDate = from.UTC(), targetDate.UTC()
-	return max(0, (targetDate.Year()-from.Year())*12+int(targetDate.Month())-int(from.Month()))
+	return max(1, (targetDate.Year()-from.Year())*12+int(targetDate.Month())-int(from.Month()))
 }
 
 // goalValue is what a goal is worth today, with the warnings of an estimate.

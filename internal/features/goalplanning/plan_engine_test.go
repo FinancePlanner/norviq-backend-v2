@@ -497,6 +497,64 @@ func TestShareOutToTheCent(t *testing.T) {
 	}
 }
 
+// No cent stays while a goal that is paid needs it, and none gets more than half
+// a cent, or half a unit of its own currency, too much. The amounts are close to all that the goals can take,
+// where some are full and rounding decides.
+func TestShareOutLeavesNoCentAGoalNeeds(t *testing.T) {
+	r := rand.New(rand.NewPCG(11, 12))
+	currencies := []struct {
+		code string
+		rate float64
+	}{{"EUR", 1}, {"EUR", 1}, {"USD", 0.8}, {"HUF", 0.0025}, {"KWD", 3.1}, {"JPY", 0.006}}
+	for n := range 4000 {
+		var goals []plannedGoal
+		var engine []planGoal
+		sameCurrency := true
+		for _, g := range randomPlan(r) {
+			c := currencies[0]
+			if n%2 == 1 {
+				c = currencies[r.IntN(len(currencies))]
+			}
+			sameCurrency = sameCurrency && c.rate == 1
+			goals = append(goals, plannedGoal{row: &goalplanningdb.FinancialGoal{BaseCurrency: c.code}, goal: g, rate: c.rate})
+			engine = append(engine, g)
+		}
+		for _, order := range fundingOrders {
+			all, _ := splitMonth(engine, nil, 1e9, order)
+			most := 0.0
+			for _, share := range all {
+				most += share.most
+			}
+			amount := roundMoney(math.Max(0, most+0.1*r.Float64()-0.07), "EUR")
+			shares, _ := splitMonth(engine, nil, amount, order)
+			parts, unallocated := shareOut(goals, amount, "EUR", order)
+			sum, noise := unallocated, 0.000_01
+			for i, part := range parts {
+				rate := goals[i].rate
+				smallest := 0.01
+				if goals[i].row.BaseCurrency == "JPY" {
+					smallest = 1
+				}
+				half := smallest / 2 * rate
+				sum += part * rate
+				if rate != 1 {
+					noise += 0.005 + half
+				}
+				if part*rate > shares[i].most+math.Max(0.005, half)+0.000_01 {
+					t.Errorf("part %v is worth %v, at most %v", part, part*rate, shares[i].most)
+				}
+				if unallocated > 0 && shares[i].paid > 0 && part*rate < shares[i].most-math.Max(0.005, half)-0.000_01 {
+					t.Errorf("%v of %v stay, and a goal with %v needs %v", unallocated, amount, part*rate, shares[i].most)
+				}
+			}
+			nearly(t, "all of it", sum, amount, noise)
+			if sameCurrency {
+				nearly(t, "all of it, to the cent", roundMoney(sum, "EUR"), amount, 0.000_01)
+			}
+		}
+	}
+}
+
 // randomPlan is 1 to 5 goals of all kinds. What is left to pay stays far above
 // the half cent within which a goal counts as complete: values are at most
 // half of the target, and a minimum payment covers at most nine tenths of the

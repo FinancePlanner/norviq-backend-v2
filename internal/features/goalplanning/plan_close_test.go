@@ -458,6 +458,25 @@ func TestCloseMonthInOtherCurrencies(t *testing.T) {
 	}
 }
 
+// A forint is less than half a cent, so in whole cents one is missing.
+func TestCloseMonthReachesAGoalInSmallMoney(t *testing.T) {
+	a := newPlanAPIWith(t, fx.Static([]fx.DailyRate{{Date: setUpDay.AddDate(0, 0, 26), Quote: "HUF", Rate: "400"}}))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	body := by("2027-12-31", savingsBody("Budapest", 1_000_001, 0))
+	body["baseCurrency"] = "HUF"
+	id := a.goal(body)
+	a.atDay("2027-01-25")
+	closed := a.close("2027-01", 9000)
+	wantLogged(t, closed, "Budapest 1.000001e+06 HUF")
+	wantNumber(t, "unallocated", &closed.Unallocated, 6500)
+	if !closed.Plan.Goals[0].Complete {
+		t.Error("the plan does not call the goal complete")
+	}
+	if p := a.progress(a.token, id); p.CurrentValue < p.TargetAmount || p.PercentComplete != 1 {
+		t.Errorf("progress %v of %v, %v", p.CurrentValue, p.TargetAmount, p.PercentComplete)
+	}
+}
+
 // In yen there is nothing smaller than one.
 func TestCloseMonthOfAPlanInYen(t *testing.T) {
 	a := newPlanAPI(t, "")
@@ -477,21 +496,39 @@ func TestCloseMonthOfAPlanInYen(t *testing.T) {
 	wantLogged(t, closed, "One 333 JPY", "Two 333 JPY", "Three 334 JPY")
 }
 
-// The next month starts where the plan said it would.
+// The next month starts where the plan said it would: with a month of interest,
+// the minimum payment and the money of the close.
 func TestCloseMonthOfADebt(t *testing.T) {
-	a := entered(t, "", 500)
-	a.goal(by("2027-12-31", debtBody("Card", 2400, 60, 160)))
-	a.atDay("2027-01-25")
-	need := a.cardAtMonthStart("2027-01").MonthlyNeed
-	closed := a.close("2027-01", 500)
-	wantLogged(t, closed, "Card 160.03 EUR")
-	wantNumber(t, "unallocated", &closed.Unallocated, 339.97)
-	february := a.cardAtMonthStart("2027-02")
-	if want := 2400*1.015 - 60 - need; math.Abs(february.Debt.Balance-want) > 0.01 {
-		t.Errorf("balance in February %v, want %v", february.Debt.Balance, want)
-	}
-	if math.Abs(february.MonthlyNeed-need) > 0.01 {
-		t.Errorf("need in February %v, want the %v of January", february.MonthlyNeed, need)
+	for _, tc := range []struct {
+		given, closed string
+		january       float64 // what was owed when it began
+	}{
+		{"2026-12-30", "2027-01-25", 2400},
+		{"2026-12-30", "2027-02-03", 2400},
+		{"2027-01-05", "2027-01-25", 2400},
+		{"2027-01-05", "2027-02-03", 2400},
+		// After the 15th the balance has the payment of January behind it.
+		{"2027-01-20", "2027-01-25", (2400 + 60) / 1.015},
+		{"2027-01-20", "2027-02-03", (2400 + 60) / 1.015},
+	} {
+		t.Run("given "+tc.given+", closed "+tc.closed, func(t *testing.T) {
+			a := entered(t, "", 500)
+			a.atDay(tc.given)
+			a.goal(by("2027-12-31", debtBody("Card", 2400, 60, 160)))
+			a.atDay(tc.closed)
+			january := a.cardAtMonthStart("2027-01")
+			wantNumber(t, "balance in January", &january.Debt.Balance, tc.january)
+			need := tc.january*0.015/(1-math.Pow(1.015, -12)) - 60
+			closed := a.close("2027-01", 500)
+			wantLogged(t, closed, fmt.Sprintf("Card %v EUR", math.Round(need*100)/100))
+			february := a.cardAtMonthStart("2027-02")
+			if want := tc.january*1.015 - 60 - need; math.Abs(february.Debt.Balance-want) > 0.01 {
+				t.Errorf("balance in February %v, want %v", february.Debt.Balance, want)
+			}
+			if math.Abs(february.MonthlyNeed-need) > 0.01 {
+				t.Errorf("need in February %v, want the %v of January", february.MonthlyNeed, need)
+			}
+		})
 	}
 }
 

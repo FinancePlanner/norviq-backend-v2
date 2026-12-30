@@ -125,9 +125,10 @@ func roundMoney(amount float64, currency string) float64 {
 }
 
 // shareOut splits amount, which is rounded, between goals. Each part is in the
-// goal's currency and rounded; unallocated is in currency, the plan's. The goal
-// that is paid last takes what rounding leaves, as far as it needs it. Without a
-// conversion the parts and unallocated add up to amount.
+// goal's currency and rounded; unallocated is in currency, the plan's. What
+// rounding leaves goes to the goals that are paid, as far as they need it, the
+// one paid last first. Without a conversion the parts and unallocated add up to
+// amount.
 func shareOut(goals []plannedGoal, amount float64, currency string, order fundingOrder) (parts []float64, unallocated float64) {
 	engine, earlier := make([]planGoal, len(goals)), make([]earlierMoney, len(goals))
 	var fixed, others []int
@@ -139,25 +140,36 @@ func shareOut(goals []plannedGoal, amount float64, currency string, order fundin
 			others = append(others, i)
 		}
 	}
-	shares, left := splitMonth(engine, earlier, amount, order)
-
+	shares, _ := splitMonth(engine, earlier, amount, order)
 	var paid []int // in the order they are paid
 	for _, i := range append(fixed, others...) {
 		if shares[i].paid > 0 {
 			paid = append(paid, i)
 		}
 	}
+
 	parts, unallocated = make([]float64, len(goals)), amount
-	for place, i := range paid {
-		share, rate, own := shares[i], goals[i].rate, goals[i].row.BaseCurrency
-		part := math.Min(unallocated, roundMoney(share.paid, currency))
-		if place == len(paid)-1 && roundMoney(left, currency) == 0 {
-			part = math.Min(unallocated, roundMoney(share.most, currency))
+	taken := make([]float64, len(goals)) // parts in the plan's currency
+	take := func(i int, wanted float64) {
+		full := roundMoney(shares[i].most, currency)
+		total := roundMoney(taken[i]+math.Min(unallocated, wanted), currency)
+		worth := total
+		if total >= full {
+			// All it needs, exactly. In its own currency the cents of the
+			// plan's can be too much, or too little to ever reach the target.
+			total, worth = full, shares[i].most
 		}
-		parts[i] = roundMoney(math.Min(part, share.most)/rate, own)
-		if parts[i] > 0 {
-			unallocated = roundMoney(unallocated-part, currency)
+		part := roundMoney(worth/goals[i].rate, goals[i].row.BaseCurrency)
+		if total > taken[i] && part > 0 {
+			unallocated = math.Max(0, roundMoney(unallocated-(total-taken[i]), currency)) // never -0
+			parts[i], taken[i] = part, total
 		}
+	}
+	for _, i := range paid {
+		take(i, roundMoney(shares[i].paid, currency))
+	}
+	for _, i := range slices.Backward(paid) {
+		take(i, unallocated)
 	}
 	return parts, unallocated
 }

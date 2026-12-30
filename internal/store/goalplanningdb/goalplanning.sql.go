@@ -96,6 +96,31 @@ func (q *Queries) DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedCo
 	return result.RowsAffected(), nil
 }
 
+const deleteProposedSuggestions = `-- name: DeleteProposedSuggestions :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed'
+`
+
+func (q *Queries) DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteProposedSuggestions, goalID)
+	return err
+}
+
+const deleteProposedSuggestionsByID = `-- name: DeleteProposedSuggestionsByID :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed' AND id = ANY($2::uuid[])
+`
+
+type DeleteProposedSuggestionsByIDParams struct {
+	GoalID uuid.UUID
+	Ids    []uuid.UUID
+}
+
+func (q *Queries) DeleteProposedSuggestionsByID(ctx context.Context, arg DeleteProposedSuggestionsByIDParams) error {
+	_, err := q.db.Exec(ctx, deleteProposedSuggestionsByID, arg.GoalID, arg.Ids)
+	return err
+}
+
 const deleteStaleProposedSuggestions = `-- name: DeleteStaleProposedSuggestions :exec
 DELETE FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed' AND created_at < $2::timestamptz
@@ -575,9 +600,10 @@ func (q *Queries) ListActiveFinancialGoalsByTargetDate(ctx context.Context, user
 const listAllActiveFinancialGoals = `-- name: ListAllActiveFinancialGoals :many
 SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE status = 'active'
+ORDER BY user_id, id
 `
 
-// GoalPlanningDailyJob: every active goal, no sort.
+// GoalPlanningDailyJob: every active goal, the goals of a user together.
 func (q *Queries) ListAllActiveFinancialGoals(ctx context.Context) ([]FinancialGoal, error) {
 	rows, err := q.db.Query(ctx, listAllActiveFinancialGoals)
 	if err != nil {
@@ -754,6 +780,36 @@ func (q *Queries) ListAllocationsForPortfolio(ctx context.Context, arg ListAlloc
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnsweredSuggestionKinds = `-- name: ListAnsweredSuggestionKinds :many
+SELECT DISTINCT kind FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status IN ('accepted', 'dismissed') AND created_at > $2::timestamptz
+`
+
+type ListAnsweredSuggestionKindsParams struct {
+	GoalID uuid.UUID
+	Since  time.Time
+}
+
+func (q *Queries) ListAnsweredSuggestionKinds(ctx context.Context, arg ListAnsweredSuggestionKindsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAnsweredSuggestionKinds, arg.GoalID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			return nil, err
+		}
+		items = append(items, kind)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

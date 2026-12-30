@@ -39,9 +39,12 @@ const (
 // planAPI is the API for one user, at a time the test sets.
 type planAPI struct {
 	*env
-	now   atomic.Pointer[time.Time]
-	user  uuid.UUID
-	token string
+	now    atomic.Pointer[time.Time]
+	user   uuid.UUID
+	token  string
+	checks atomic.Int32 // achievement checks for the user
+
+	feature goalplanning.Feature
 }
 
 // newPlanAPI knows the rates of usd US dollars and a euro, or none if it is "".
@@ -65,13 +68,19 @@ func newPlanAPIWith(t *testing.T, rates fx.Rates) *planAPI {
 	return newPlanAPIQuoting(t, stubQuotes{"VWCE": 150}, rates)
 }
 
-func newPlanAPIQuoting(t *testing.T, quotes goalplanning.Quoter, rates fx.Rates) *planAPI {
+func newPlanAPIQuoting(t *testing.T, quotes goalplanning.Quoter, rates fx.Rates, mutate ...func(*server.Deps)) *planAPI {
 	t.Helper()
 	a := &planAPI{env: &env{t: t}}
 	a.at(setUpDay)
-	a.App = testutil.NewApp(t, []server.Feature{goalplanning.Feature{
+	a.feature = goalplanning.Feature{
 		Quotes: quotes, Rates: rates, Now: func() time.Time { return *a.now.Load() },
-	}})
+		ScheduleAchievementCheck: func(user uuid.UUID) {
+			if user == a.user {
+				a.checks.Add(1)
+			}
+		},
+	}
+	a.App = testutil.NewApp(t, []server.Feature{a.feature}, mutate...)
 	a.user, a.token = a.env.user("sarah")
 	return a
 }
@@ -1442,7 +1451,7 @@ func TestPlanCountsMoneyByMonth(t *testing.T) {
 	expect("2027-01-20", "2027-01", 600, 417, 12)
 	a.atDay("2027-02-03")
 	a.logged(id, "2027-02-03", 50)
-	expect("2027-02-03", "2027-01", 600, 467, 12)
+	expect("2027-02-03", "2027-01", 600, 417, 12) // the 50 are February's
 	expect("2027-02-08", "2027-02", 1017, 50, 11)
 
 	// Only what was recorded since the goal started counting is saved.
@@ -1553,7 +1562,13 @@ func TestPlanDebtEditedOnAnyDay(t *testing.T) {
 					a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500, "firstPaymentMonth": "2027-03"})
 				}
 				before := a.cardAtMonthStart(edit.open)
-				wantNumber(t, "logged before", &before.LoggedThisMonth, 80*float64(len(edit.logged)))
+				inOpenMonth := 0.0
+				for _, day := range edit.logged {
+					if strings.HasPrefix(day, edit.open) {
+						inOpenMonth += 80
+					}
+				}
+				wantNumber(t, "logged before", &before.LoggedThisMonth, inOpenMonth)
 				balance := 2400.0
 				if strings.HasSuffix(given, "05") {
 					balance = balance*1.015 - 60
@@ -2061,6 +2076,7 @@ func TestPlanScopes(t *testing.T) {
 		{http.MethodPost, previewPath, map[string]any{}, 200},
 		{http.MethodGet, "/v1/yearly-costs", nil, 200},
 		{http.MethodPut, settingsPath, map[string]any{}, 403},
+		{http.MethodPost, closePath("2027-01"), closing(417), 403},
 		{http.MethodPost, "/v1/yearly-costs", cost, 403},
 		{http.MethodPut, "/v1/yearly-costs/" + id, cost, 403},
 		{http.MethodDelete, "/v1/yearly-costs/" + id, nil, 403},
@@ -2093,6 +2109,7 @@ func TestPlanRoutesFollowTheFlag(t *testing.T) {
 	a := newPlanAPI(t, "")
 	for path, method := range maps.All(map[string]string{
 		planPath: http.MethodGet, previewPath: http.MethodPost, settingsPath: http.MethodPut, "/v1/yearly-costs": http.MethodGet,
+		closePath("2027-01"): http.MethodPost,
 	}) {
 		var body any
 		if method != http.MethodGet {

@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+
+	"norviq-api/internal/store/goalplanningdb"
 )
 
 var (
@@ -273,11 +275,12 @@ func wantFinite(t *testing.T, goals []planGoal, available float64, order funding
 	if c := planCoverage(available, need); c < 0 || c > 100 {
 		t.Fatalf("coverage %d: %+v", c, goals)
 	}
-	perGoal, unallocated := splitMonth(goals, available, order)
+	shares, unallocated := splitMonth(goals, nil, available, order)
 	check("the unallocated money", unallocated)
 	for i, o := range runPlan(goals, available, order) {
 		check("a need", goals[i].monthlyNeed())
-		check("a share", perGoal[i])
+		check("a share", shares[i].paid)
+		check("the most it can take", shares[i].most)
 		check("this month", o.thisMonth)
 		for _, v := range o.path {
 			check("a path", v)
@@ -378,15 +381,214 @@ func TestSplitMonth(t *testing.T) {
 		{"no goals", nil, 100, nearestFirst, nil, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			perGoal, unallocated := splitMonth(tc.goals, tc.amount, tc.order)
-			if len(perGoal) != len(tc.want) {
-				t.Fatalf("got %v, want %v", perGoal, tc.want)
+			shares, unallocated := splitMonth(tc.goals, nil, tc.amount, tc.order)
+			if len(shares) != len(tc.want) {
+				t.Fatalf("got %v, want %v", shares, tc.want)
 			}
 			for i, want := range tc.want {
-				nearly(t, fmt.Sprintf("goal %d", i), perGoal[i], want, 0.000_001)
-				nearly(t, "month 1 of the plan", runPlan(tc.goals, tc.amount, tc.order)[i].thisMonth, perGoal[i], 0)
+				nearly(t, fmt.Sprintf("goal %d", i), shares[i].paid, want, 0.000_001)
+				nearly(t, "month 1 of the plan", runPlan(tc.goals, tc.amount, tc.order)[i].thisMonth, shares[i].paid, 0)
 			}
 			nearly(t, "unallocated", unallocated, tc.unallocated, 0.000_001)
+		})
+	}
+}
+
+// Money a goal has already is part of its share, however the goals share.
+func TestSplitMonthAfterEarlierMoney(t *testing.T) {
+	ofThisMonth := func(amounts ...float64) []earlierMoney {
+		var out []earlierMoney
+		for _, amount := range amounts {
+			out = append(out, earlierMoney{thisMonth: amount, uncounted: amount})
+		}
+		return out
+	}
+	payment := card.monthlyNeed()
+	for _, tc := range []struct {
+		name        string
+		goals       []planGoal
+		earlier     []earlierMoney
+		amount      float64
+		order       fundingOrder
+		want        []float64
+		unallocated float64
+	}{
+		{"what is still missing", []planGoal{japan}, ofThisMonth(4900), 500, nearestFirst, []float64{100}, 400},
+		{"full already", []planGoal{japan, kitchen}, ofThisMonth(5200, 0), 500, nearestFirst, []float64{0, 500}, 0},
+		{"the rest of a fixed payment", []planGoal{card}, ofThisMonth(100), 500, nearestFirst, []float64{payment - 100}, 600 - payment},
+		{"more than a fixed payment", []planGoal{card}, ofThisMonth(200), 500, nearestFirst, []float64{0}, 500},
+		{"money of the next month is no payment of this one", []planGoal{card}, []earlierMoney{{uncounted: 100}}, 500, nearestFirst, []float64{payment}, 500 - payment},
+		{"but it fills the goal", []planGoal{japan}, []earlierMoney{{uncounted: 4900}}, 500, nearestFirst, []float64{100}, 400},
+		{"money that is in the value", []planGoal{{kind: planGrowing, value: 900, target: 1000, months: 1}}, []earlierMoney{{thisMonth: 30}}, 500, nearestFirst, []float64{70}, 430},
+		// Japan needs 416.67 a month and the kitchen 555.56, so 3 to 4.
+		{"side by side", []planGoal{japan, kitchen}, ofThisMonth(100, 0), 600, sideBySide, []float64{200, 400}, 0},
+		{"side by side, one is ahead", []planGoal{japan, kitchen}, ofThisMonth(0, 500), 200, sideBySide, []float64{200, 0}, 0},
+		{"side by side, one is nearly full", []planGoal{japan, kitchen}, ofThisMonth(4950, 0), 9000, sideBySide, []float64{50, 8950}, 0},
+		{"side by side, too much", []planGoal{japan, kitchen}, ofThisMonth(4950, 19000), 9000, sideBySide, []float64{50, 1000}, 7950},
+		{"side by side, nothing before", []planGoal{japan, kitchen}, ofThisMonth(0, 0), 14000, sideBySide, []float64{5000, 9000}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shares, unallocated := splitMonth(tc.goals, tc.earlier, tc.amount, tc.order)
+			for i, want := range tc.want {
+				nearly(t, fmt.Sprintf("goal %d", i), shares[i].paid, want, 0.000_001)
+			}
+			nearly(t, "unallocated", unallocated, tc.unallocated, 0.000_001)
+		})
+	}
+}
+
+// However a month's money comes, no goal gets more than it can take, side by
+// side they end up at the same share of their needs, and all of it is somewhere.
+func TestSplitMonthInParts(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+	for range 2000 {
+		goals := randomPlan(r)
+		first, second := 2000*r.Float64(), 2000*r.Float64()
+		for _, order := range fundingOrders {
+			whole, _ := splitMonth(goals, nil, first+second, order)
+			parts, left := splitMonth(goals, nil, first, order)
+			earlier := make([]earlierMoney, len(goals))
+			for i := range parts {
+				earlier[i] = earlierMoney{thisMonth: parts[i].paid, uncounted: parts[i].paid}
+			}
+			rest, unallocated := splitMonth(goals, earlier, left+second, order)
+			sum := unallocated
+			for i := range goals {
+				sum += rest[i].paid
+				nearly(t, "in two parts", parts[i].paid+rest[i].paid, whole[i].paid, 0.006)
+				if rest[i].paid < 0 || rest[i].paid > rest[i].most {
+					t.Errorf("paid %v of at most %v", rest[i].paid, rest[i].most)
+				}
+			}
+			nearly(t, "all of it", sum, left+second, 0.000_01)
+		}
+	}
+}
+
+// The parts are whole cents and add up, and none is more than its goal can take.
+func TestShareOutToTheCent(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 10))
+	isWhole := func(v float64) bool { return math.Abs(v*100-math.Round(v*100)) < 0.000_1 }
+	for range 5000 {
+		var goals []plannedGoal
+		for _, g := range randomPlan(r) {
+			goals = append(goals, plannedGoal{row: &goalplanningdb.FinancialGoal{BaseCurrency: "EUR"}, goal: g, rate: 1})
+		}
+		amount := math.Round(200_000*r.Float64()*r.Float64()) / 100
+		for _, order := range fundingOrders {
+			parts, unallocated := shareOut(goals, amount, "EUR", order)
+			engine := make([]planGoal, len(goals))
+			for i := range goals {
+				engine[i] = goals[i].goal
+			}
+			shares, _ := splitMonth(engine, nil, amount, order)
+			sum := unallocated
+			for i, part := range parts {
+				sum += part
+				if !isWhole(part) || part < 0 || part > shares[i].most+0.005_001 || math.Abs(part-shares[i].paid) > 0.03 {
+					t.Errorf("part %v of %v, at most %v", part, shares[i].paid, shares[i].most)
+				}
+			}
+			if !isWhole(unallocated) || unallocated < 0 {
+				t.Errorf("unallocated %v", unallocated)
+			}
+			nearly(t, "all of it", sum, amount, 0.000_01)
+		}
+	}
+}
+
+// No cent stays while a goal that is paid needs it, unless it is worth less than
+// the smallest amount of the goal's own currency. None gets more than half a
+// cent, or half a unit of its own currency, too much. The amounts are close to
+// all that the goals can take, where some are full and rounding decides.
+func TestShareOutLeavesNoCentAGoalNeeds(t *testing.T) {
+	r := rand.New(rand.NewPCG(11, 12))
+	currencies := []struct {
+		code string
+		rate float64
+	}{{"EUR", 1}, {"EUR", 1}, {"USD", 0.8}, {"HUF", 0.0025}, {"KWD", 3.1}, {"JPY", 0.006}}
+	for n := range 4000 {
+		var goals []plannedGoal
+		var engine []planGoal
+		sameCurrency := true
+		for _, g := range randomPlan(r) {
+			c := currencies[0]
+			if n%2 == 1 {
+				c = currencies[r.IntN(len(currencies))]
+			}
+			sameCurrency = sameCurrency && c.rate == 1
+			goals = append(goals, plannedGoal{row: &goalplanningdb.FinancialGoal{BaseCurrency: c.code}, goal: g, rate: c.rate})
+			engine = append(engine, g)
+		}
+		for _, order := range fundingOrders {
+			all, _ := splitMonth(engine, nil, 1e9, order)
+			most := 0.0
+			for _, share := range all {
+				most += share.most
+			}
+			amount := roundMoney(math.Max(0, most+0.1*r.Float64()-0.07), "EUR")
+			shares, _ := splitMonth(engine, nil, amount, order)
+			parts, unallocated := shareOut(goals, amount, "EUR", order)
+			sum, noise := unallocated, 0.000_01
+			for i, part := range parts {
+				rate := goals[i].rate
+				smallest := 0.01
+				if goals[i].row.BaseCurrency == "JPY" {
+					smallest = 1
+				}
+				half := smallest / 2 * rate
+				sum += part * rate
+				if rate != 1 {
+					noise += 0.005 + half
+				}
+				if part*rate > shares[i].most+math.Max(0.005, half)+0.000_01 {
+					t.Errorf("part %v is worth %v, at most %v", part, part*rate, shares[i].most)
+				}
+				if unallocated >= 2*half-0.000_01 && shares[i].paid > 0 && part*rate < shares[i].most-math.Max(0.005, half)-0.000_01 {
+					t.Errorf("%v of %v stay, and a goal with %v needs %v", unallocated, amount, part*rate, shares[i].most)
+				}
+			}
+			nearly(t, "all of it", sum, amount, noise)
+			if sameCurrency {
+				nearly(t, "all of it, to the cent", roundMoney(sum, "EUR"), amount, 0.000_01)
+			}
+		}
+	}
+}
+
+// The last cents go only to goals that are paid and can use them.
+func TestShareOutTheLastCent(t *testing.T) {
+	goal := func(currency string, rate, target float64) plannedGoal {
+		return plannedGoal{
+			row:  &goalplanningdb.FinancialGoal{BaseCurrency: currency},
+			goal: planGoal{kind: planPlain, target: target, months: 12}, rate: rate,
+		}
+	}
+	euros, dinars, yen := goal("EUR", 1, 900), goal("KWD", 3, 900), goal("JPY", 1, 900)
+	third := goal("EUR", 1, 1.0/3)
+	for _, tc := range []struct {
+		name        string
+		goals       []plannedGoal
+		amount      float64
+		currency    string
+		order       fundingOrder
+		want        []float64
+		unallocated float64
+	}{
+		// A cent is too little for another 0.01 dinars.
+		{"a goal that cannot use it passes it on", []plannedGoal{euros, euros, dinars}, 100, "EUR", sideBySide, []float64{33.33, 33.34, 11.11}, 0},
+		{"nobody can use it", []plannedGoal{dinars, dinars, dinars}, 100, "EUR", sideBySide, []float64{11.11, 11.11, 11.11}, 0.01},
+		// The first three take all of it, but for 1e-16.
+		{"a goal that is not paid", []plannedGoal{third, third, third, euros}, 1, "EUR", nearestFirst, []float64{0.33, 0.33, 0.33, 0}, 0.01},
+		{"half a cent is paid", []plannedGoal{euros, euros}, 0.01, "EUR", sideBySide, []float64{0.01, 0}, 0},
+		{"half a yen is paid", []plannedGoal{yen, yen}, 1, "JPY", sideBySide, []float64{1, 0}, 0},
+		{"a third of a yen is not", []plannedGoal{yen, yen, yen}, 1, "JPY", sideBySide, []float64{0, 0, 0}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts, unallocated := shareOut(tc.goals, tc.amount, tc.currency, tc.order)
+			if !slices.Equal(parts, tc.want) || unallocated != tc.unallocated {
+				t.Errorf("got %v and %v left, want %v and %v", parts, unallocated, tc.want, tc.unallocated)
+			}
 		})
 	}
 }

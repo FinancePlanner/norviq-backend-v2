@@ -209,13 +209,14 @@ func (s *service) applyDebt(ctx context.Context, goal *goalplanningdb.FinancialG
 // monthsLeft is how many monthly payments fit before targetDate. Savings goals
 // and debts count calendar months, so the day of the month never costs one: a
 // goal set on 30 December for December next year has twelve. Invested goals
-// keep Vapor's whole elapsed months.
+// keep Vapor's whole elapsed months. A savings goal or debt whose date is in this
+// month or over is due now, which is one payment.
 func monthsLeft(goal *goalplanningdb.FinancialGoal, from, targetDate time.Time) int {
 	if goalKind(goal.Kind) == kindInvest {
 		return max(0, monthsBetween(from, targetDate))
 	}
 	from, targetDate = from.UTC(), targetDate.UTC()
-	return max(0, (targetDate.Year()-from.Year())*12+int(targetDate.Month())-int(from.Month()))
+	return max(1, (targetDate.Year()-from.Year())*12+int(targetDate.Month())-int(from.Month()))
 }
 
 // goalValue is what a goal is worth today, with the warnings of an estimate.
@@ -242,12 +243,12 @@ const (
 // planQuotes is the batch call of a Quoter, for one plan. A Quoter's own fails
 // as a whole when one symbol fails. Then, and when it has none, each symbol is
 // asked for by itself and those that fail are left out of the answer. The other
-// portfolios of the plan do not ask for any of them again, also not for those
-// there was no time for.
+// portfolios of the plan do not ask for any symbol again, also not for those
+// there was no time for, so a symbol has one price in the whole plan.
 type planQuotes struct {
 	Quoter
 	logger   *slog.Logger
-	single   map[string]*marketdata.QuoteResponse // by symbol the batch call failed for; nil: it has no quote
+	known    map[string]*marketdata.QuoteResponse // by symbol that was asked for; nil: it has no quote
 	deadline time.Time                            // for all quotes, set by the first call
 }
 
@@ -255,7 +256,7 @@ func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketda
 	var out marketdata.QuoteBatchResponse
 	var unknown []string
 	for _, symbol := range symbols {
-		if quote, asked := q.single[symbol]; !asked {
+		if quote, asked := q.known[symbol]; !asked {
 			unknown = append(unknown, symbol)
 		} else if quote != nil {
 			out.Quotes = append(out.Quotes, *quote)
@@ -264,11 +265,15 @@ func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketda
 	if len(unknown) == 0 {
 		return out, nil
 	}
+	if q.known == nil {
+		q.known = map[string]*marketdata.QuoteResponse{}
+	}
 	inTime, cancel := q.limit(ctx)
 	defer cancel()
 	if source, ok := q.Quoter.(portfolio.QuoteSource); ok && inTime.Err() == nil {
 		batch, err := source.QuoteBatch(inTime, unknown)
 		if err == nil {
+			q.keep(unknown, batch.Quotes)
 			out.Quotes = append(out.Quotes, batch.Quotes...)
 			return out, nil
 		}
@@ -281,11 +286,23 @@ func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketda
 	}
 	q.askEach(inTime, unknown)
 	for _, symbol := range unknown {
-		if quote := q.single[symbol]; quote != nil {
+		if quote := q.known[symbol]; quote != nil {
 			out.Quotes = append(out.Quotes, *quote)
 		}
 	}
 	return out, nil
+}
+
+// keep remembers the quotes of a batch call for symbols. The quotes may write a
+// symbol their own way, and valuation compares them normalized.
+func (q *planQuotes) keep(symbols []string, quotes []marketdata.QuoteResponse) {
+	bySymbol := make(map[string]*marketdata.QuoteResponse, len(quotes))
+	for i := range quotes {
+		bySymbol[portfolio.NormalizeSymbol(quotes[i].Symbol)] = &quotes[i]
+	}
+	for _, symbol := range symbols {
+		q.known[symbol] = bySymbol[portfolio.NormalizeSymbol(symbol)]
+	}
 }
 
 // limit is ctx until the time for the quotes of the plan is up.
@@ -298,11 +315,8 @@ func (q *planQuotes) limit(ctx context.Context) (context.Context, context.Cancel
 	return ctx, cancel
 }
 
-// askEach puts the quotes of symbols in single, as far as there is time.
+// askEach puts the quotes of symbols in known, as far as there is time.
 func (q *planQuotes) askEach(ctx context.Context, symbols []string) {
-	if q.single == nil {
-		q.single = map[string]*marketdata.QuoteResponse{}
-	}
 	quotes := make([]*marketdata.QuoteResponse, len(symbols))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, singleQuotesAtOnce)
@@ -321,7 +335,7 @@ func (q *planQuotes) askEach(ctx context.Context, symbols []string) {
 	}
 	wg.Wait()
 	for i, symbol := range symbols {
-		q.single[symbol] = quotes[i]
+		q.known[symbol] = quotes[i]
 	}
 }
 

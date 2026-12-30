@@ -103,6 +103,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.GET("/financial-goals/plan", h.plan, read...)
 	g.POST("/financial-goals/plan/preview", h.previewPlan, read...)
 	g.PUT("/financial-goals/plan/settings", h.savePlanSettings, write...)
+	g.POST("/financial-goals/plan/months/:month/close", h.closePlanMonth, write...)
 	g.GET("/financial-goals/:id", h.get, read...)
 	g.GET("/financial-goals/:id/progress", h.progress, read...)
 	g.GET("/financial-goals/:id/contributions", h.listContributions, read...)
@@ -180,13 +181,17 @@ func (h *handler) overviewFor(ctx context.Context, userID uuid.UUID) (Overview, 
 	if err != nil {
 		return Overview{}, err
 	}
+	plan, err := h.svc.goalPlanFor(ctx, userID, models)
+	if err != nil {
+		return Overview{}, err
+	}
 	items := make([]OverviewItem, 0, len(models))
 	for i := range models {
 		goal, err := h.svc.goalDTO(ctx, h.svc.q, &models[i])
 		if err != nil {
 			return Overview{}, err
 		}
-		progress, err := h.svc.progress(ctx, &models[i], userID, overrides{})
+		progress, err := h.svc.progress(ctx, &models[i], userID, plan)
 		if err != nil {
 			return Overview{}, err
 		}
@@ -381,11 +386,17 @@ func (h *handler) update(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	now := h.svc.now()
+	now, previousKind := h.svc.now(), goal.Kind
 	if err := h.svc.applyInput(ctx, goal, &in, p, now); err != nil {
 		return err
 	}
 	err = h.svc.inTx(ctx, func(q *goalplanningdb.Queries) error {
+		// What was proposed for the old kind can make no sense for the new one.
+		if goal.Kind != previousKind {
+			if err := q.DeleteProposedSuggestions(ctx, goal.ID); err != nil {
+				return err
+			}
+		}
 		if err := q.UpdateFinancialGoal(ctx, goalplanningdb.UpdateFinancialGoalParams{
 			ID: goal.ID, PortfolioListID: goal.PortfolioListID, Name: goal.Name, GoalType: goal.GoalType,
 			TargetAmount: goal.TargetAmount, TargetDate: goal.TargetDate, BaseCurrency: goal.BaseCurrency,
@@ -426,11 +437,26 @@ func (h *handler) progress(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	p, err := h.svc.progress(c.Request().Context(), goal, userID, overrides{})
+	ctx := c.Request().Context()
+	plan, err := h.svc.goalPlanFor(ctx, userID, []goalplanningdb.FinancialGoal{*goal})
+	if err != nil {
+		return err
+	}
+	p, err := h.svc.progress(ctx, goal, userID, plan)
 	if err != nil {
 		return err
 	}
 	return httpx.OK(c, p)
+}
+
+// validWhatIfReturn reports whether a what-if on goal can assume annualReturn. A
+// savings goal takes any rate it can be saved with. The others stay within one
+// percentage point of their own.
+func validWhatIfReturn(goal *goalplanningdb.FinancialGoal, annualReturn float64) bool {
+	if goalKind(goal.Kind) == kindSavings {
+		return within(annualReturn, 0, maximumSavingsReturn)
+	}
+	return finite(annualReturn) && math.Abs(annualReturn-goal.ExpectedAnnualReturn) <= 0.010_001
 }
 
 func (h *handler) whatIf(c *echo.Context) error {
@@ -443,7 +469,7 @@ func (h *handler) whatIf(c *echo.Context) error {
 		return err
 	}
 	if (in.MonthlyContribution != nil && !within(*in.MonthlyContribution, 0, maximumAmount)) ||
-		(in.ExpectedAnnualReturn != nil && !(finite(*in.ExpectedAnnualReturn) && math.Abs(*in.ExpectedAnnualReturn-goal.ExpectedAnnualReturn) <= 0.010_001)) {
+		(in.ExpectedAnnualReturn != nil && !validWhatIfReturn(goal, *in.ExpectedAnnualReturn)) {
 		return httpx.BadRequest("Invalid what-if assumptions")
 	}
 	var targetDate *time.Time
@@ -455,11 +481,15 @@ func (h *handler) whatIf(c *echo.Context) error {
 		targetDate = &parsed
 	}
 	ctx := c.Request().Context()
-	baseline, err := h.svc.progress(ctx, goal, userID, overrides{})
+	plan, err := h.svc.goalPlanFor(ctx, userID, []goalplanningdb.FinancialGoal{*goal})
 	if err != nil {
 		return err
 	}
-	scenario, err := h.svc.progress(ctx, goal, userID, overrides{
+	baseline, err := h.svc.progressAlone(ctx, goal, userID, plan, overrides{})
+	if err != nil {
+		return err
+	}
+	scenario, err := h.svc.progressAlone(ctx, goal, userID, plan, overrides{
 		monthlyContribution: in.MonthlyContribution, expectedAnnualReturn: in.ExpectedAnnualReturn, targetDate: targetDate,
 	})
 	if err != nil {
@@ -542,7 +572,16 @@ func (h *handler) suggestions(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.svc.suggestions(c.Request().Context(), goal, userID)
+	ctx := c.Request().Context()
+	plan, err := h.svc.goalPlanFor(ctx, userID, []goalplanningdb.FinancialGoal{*goal})
+	if err != nil {
+		return err
+	}
+	progress, err := h.svc.progress(ctx, goal, userID, plan)
+	if err != nil {
+		return err
+	}
+	out, err := h.svc.suggestions(ctx, goal, userID, &progress, plan.of(goal))
 	if err != nil {
 		return err
 	}

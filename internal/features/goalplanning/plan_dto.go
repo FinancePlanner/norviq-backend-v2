@@ -104,7 +104,7 @@ type PlanGoal struct {
 	TargetAmount               float64   `json:"targetAmount"`
 	TargetAmountInPlanCurrency float64   `json:"targetAmountInPlanCurrency"`
 	SavedAtMonthStart          float64   `json:"savedAtMonthStart"` // debt: paid off; invested goal: worth today
-	LoggedThisMonth            float64   `json:"loggedThisMonth"`
+	LoggedThisMonth            float64   `json:"loggedThisMonth"`   // dated in the open month
 	TargetMonth                string    `json:"targetMonth"`
 	MonthsLeft                 int       `json:"monthsLeft"`
 	DatePassed                 bool      `json:"datePassed"` // the date is over, and its month is before the open one
@@ -124,8 +124,8 @@ type PlanGoal struct {
 // PlanDebt is what clearing a debt by its date costs, next to paying only the
 // minimum. NewMoney is the part of Payment above the minimum. Balance is what is
 // owed at the start of the open month, so Balance less the goal's
-// LoggedThisMonth is roughly what is owed now. Of a cleared debt only the
-// balance and the minimum are not 0.
+// LoggedThisMonth, and what is logged for the month after, is roughly what is
+// owed now. Of a cleared debt only the balance and the minimum are not 0.
 type PlanDebt struct {
 	Balance              float64  `json:"balance"`
 	MinimumPayment       float64  `json:"minimumPayment"`
@@ -211,6 +211,34 @@ type yearlyCostInput struct {
 	Amount   float64 `json:"amount"`
 	Currency string  `json:"currency"`
 	Month    int     `json:"month"`
+}
+
+// closeMonthInput is what the user confirms when closing a month. Amount is new
+// money, on top of what is logged in that month already. Currency is the plan's
+// currency as the client was shown it.
+type closeMonthInput struct {
+	TransfersDone    bool    `json:"transfersDone"`
+	SpendingNormal   bool    `json:"spendingNormal"`
+	YearlyCostsKnown bool    `json:"yearlyCostsKnown"`
+	Amount           float64 `json:"amount"`
+	Currency         string  `json:"currency"`
+}
+
+// ClosedMonth is what closing a month did, and the plan after it. Logged has the
+// goals that got money. Unallocated, in the plan's currency, is what no goal
+// took: more than they need, or too little to split. It is not logged.
+type ClosedMonth struct {
+	Month       string        `json:"month"`
+	Logged      []LoggedMoney `json:"logged"`
+	Unallocated float64       `json:"unallocated"`
+	Plan        Plan          `json:"plan"`
+}
+
+// LoggedMoney is a contribution to a goal, in the goal's own currency.
+type LoggedMoney struct {
+	GoalID   string  `json:"goalId"`
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
 }
 
 // orEmpty is list, never nil, so that it is [] in JSON.

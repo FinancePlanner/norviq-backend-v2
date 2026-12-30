@@ -216,3 +216,26 @@ func TestDailyJobHandlesEveryKind(t *testing.T) {
 		t.Fatalf("messages %+v", e.pub.messages)
 	}
 }
+
+// Only a warning about an estimated value holds messages back. Why a debt never
+// clears is no reason to hide what was paid off.
+func TestDailyJobMessagesNextToWarnings(t *testing.T) {
+	e := newJobEnv(t)
+	user, estimated := e.seedGoal("House", 150, 100000)
+	e.exec(`INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id)
+		SELECT $1, user_id, 'ZZZZ', 1, 100, '2024-01-01', now(), portfolio_list_id FROM financial_goals WHERE id = $2`, uuid.New(), estimated)
+	debt := uuid.New()
+	e.exec(`INSERT INTO financial_goals (id, user_id, kind, name, target_amount, target_date, base_currency,
+		monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, status,
+		debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at)
+		VALUES ($1, $2, 'debt', 'Card', 2400, now() + interval '1 year', 'EUR', 0, 0, 0, now(), 'active', 0.18, 10, 1700, now())`, debt, user)
+	if err := e.run.runOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.snapshots(estimated) != 1 || e.snapshots(debt) != 1 {
+		t.Fatalf("snapshots %d and %d", e.snapshots(estimated), e.snapshots(debt))
+	}
+	if len(e.pub.messages) != 1 || e.pub.messages[0].Title != "Card: 25% complete" {
+		t.Fatalf("messages %+v", e.pub.messages)
+	}
+}

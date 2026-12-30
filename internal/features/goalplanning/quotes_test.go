@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,6 +132,60 @@ func TestSingleQuotesAreBoundedPerPlan(t *testing.T) {
 				t.Errorf("portfolio %d: quotes for %v, %d asked for, after %v; want %v, %d, %v",
 					i+1, quoted, quotes.asked, time.Since(start), tc.quoted, tc.asked, tc.took)
 			}
+		}
+	})
+}
+
+// batchThenSlow answers a batch call at once, and no call after the first. It
+// leaves out "NONE", and names symbols its own way.
+type batchThenSlow struct{ asked []string }
+
+func (q *batchThenSlow) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	q.asked = append(q.asked, symbols...)
+	if len(q.asked) > len(symbols) {
+		<-ctx.Done()
+		return marketdata.QuoteBatchResponse{}, ctx.Err()
+	}
+	var out marketdata.QuoteBatchResponse
+	for _, symbol := range symbols {
+		if symbol != "NONE" {
+			out.Quotes = append(out.Quotes, marketdata.QuoteResponse{Symbol: strings.ToLower(symbol), CurrentPrice: 150, Currency: "EUR"})
+		}
+	}
+	return out, nil
+}
+
+func (q *batchThenSlow) Quote(ctx context.Context, symbol string) (marketdata.QuoteResponse, error) {
+	q.asked = append(q.asked, symbol)
+	<-ctx.Done()
+	return marketdata.QuoteResponse{}, ctx.Err()
+}
+
+// A symbol has the price of the first portfolio in the others too, also when no
+// time is left to ask for it again. The stored close is 90.
+func TestASymbolHasOnePriceInThePlan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		quotes := &batchThenSlow{}
+		valuation := portfolio.ValuationService{Quotes: quotesOfPlan(quotes), Closes: storedCloses{}}
+		for i, tc := range []struct {
+			symbols []string
+			want    float64
+		}{
+			{[]string{"SAME", "NONE"}, 150 + 90},
+			{[]string{"LATE"}, 90}, // uses up the time
+			{[]string{"SAME", "NONE", "NEW"}, 150 + 90 + 90},
+		} {
+			var stocks []portfoliodb.Stock
+			for _, symbol := range tc.symbols {
+				stocks = append(stocks, portfoliodb.Stock{Symbol: symbol, Shares: 1, BuyPrice: 100})
+			}
+			v, err := valuation.Value(t.Context(), stocks, 0, "EUR", fx.Static(nil), time.Now())
+			if err != nil || v.HoldingsMarketValue != tc.want {
+				t.Errorf("portfolio %d is worth %v, error %v; want %v", i+1, v.HoldingsMarketValue, err, tc.want)
+			}
+		}
+		if want := []string{"SAME", "NONE", "LATE"}; !slices.Equal(quotes.asked, want) {
+			t.Errorf("asked for %v, want %v", quotes.asked, want)
 		}
 	})
 }

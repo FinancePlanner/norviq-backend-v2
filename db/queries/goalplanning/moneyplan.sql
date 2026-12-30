@@ -3,8 +3,9 @@ SELECT * FROM money_plan_settings
 WHERE user_id = $1;
 
 -- name: LockMoneyPlanSettings :exec
--- Serializes the transactions that save one user's settings. A lock on the row
--- would not cover the first save, which has no row yet.
+-- Serializes the transactions that save one user's settings or close a month of
+-- their plan. A lock on the row would not cover the first save, which has no row
+-- yet.
 SELECT pg_advisory_xact_lock(hashtext('money-plan-settings:' || sqlc.arg(user_id)::uuid::text));
 
 -- name: UpsertMoneyPlanSettings :exec
@@ -25,6 +26,25 @@ ON CONFLICT (user_id) DO UPDATE SET
     funding_order = EXCLUDED.funding_order,
     first_month = EXCLUDED.first_month,
     updated_at = EXCLUDED.updated_at;
+
+-- name: LastClosedPlanMonth :one
+SELECT month FROM money_plan_months
+WHERE user_id = $1
+ORDER BY month DESC
+LIMIT 1;
+
+-- name: PlanMonthIsClosed :one
+SELECT EXISTS (
+    SELECT 1 FROM money_plan_months
+    WHERE user_id = $1 AND month = $2
+);
+
+-- name: InsertClosedPlanMonth :exec
+INSERT INTO money_plan_months (
+    user_id, month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9
+);
 
 -- name: ListYearlyCosts :many
 SELECT * FROM yearly_costs

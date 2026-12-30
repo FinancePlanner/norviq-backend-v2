@@ -17,6 +17,8 @@ import (
 // taken to be from before that month's payment.
 const lastDebtPaymentDay = 15
 
+const neverClearsWarning = "The monthly payment doesn't cover the interest, so this debt never clears."
+
 // debtPayment is the level monthly payment that clears balance in months.
 func debtPayment(balance, annualRate float64, months int) float64 {
 	months = max(1, months)
@@ -188,7 +190,7 @@ func (s *service) closeDebtMonths(ctx context.Context, goal *goalplanningdb.Fina
 
 // debtProgress is progress for a debt: the value is what has been paid off,
 // and the planned monthly amount comes on top of the minimum payment.
-func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.FinancialGoal, o overrides) (Progress, error) {
+func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.FinancialGoal, forecast *goalForecast, o overrides) (Progress, error) {
 	now := s.now()
 	targetDate := goal.TargetDate
 	if o.targetDate != nil {
@@ -213,12 +215,9 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 	rate, minimum := debtTerms(goal)
 	paidOff := func(balance float64) float64 { return math.Max(0, goal.TargetAmount-balance) }
 
-	start := now
-	if goal.CreatedAt != nil {
-		start = *goal.CreatedAt
-	}
+	start := lineStart(goal, now)
 	elapsed := max(0, monthsBetween(start, now))
-	remaining := monthsLeft(goal, now, targetDate)
+	remaining := forecast.monthsLeft(goal, now, targetDate)
 	value := paidOff(balance)
 	plannedToday := paidOff(debtBalanceAfter(goal.TargetAmount, rate, minimum+goal.MonthlyContribution, elapsed, nil))
 	projected := paidOff(debtBalanceAfter(balance, rate, minimum+planned, remaining, nil))
@@ -230,6 +229,12 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 		driftMonths = intPtr(*completion - remaining)
 		d := dateString(addMonths(now, *completion))
 		completionDate = &d
+	}
+	warnings := []string{}
+	// A debt can also have no completion because it takes more than a century, or
+	// because nothing at all is paid.
+	if interest := balance * rate / 12; completion == nil && interest > 0 && minimum+planned <= interest {
+		warnings = append(warnings, neverClearsWarning)
 	}
 	return Progress{
 		GoalID:                      apijson.FormatUUID(goal.ID),
@@ -246,7 +251,7 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 		PlannedMonthlyContribution:  planned,
 		ObservedMonthlyContribution: observed,
 		Trajectory:                  debtTrajectory(goal, start, targetDate, balance, minimum+planned, elapsed, snapshots),
-		Warnings:                    []string{},
+		Warnings:                    warnings,
 		CalculatedAt:                timestamp(now),
 	}, nil
 }

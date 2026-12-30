@@ -22,6 +22,8 @@ type Querier interface {
 	DeleteFinancialGoal(ctx context.Context, id uuid.UUID) error
 	DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedContributionParams) (int64, error)
 	DeleteOwnedYearlyCost(ctx context.Context, arg DeleteOwnedYearlyCostParams) (int64, error)
+	DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUID) error
+	DeleteProposedSuggestionsByID(ctx context.Context, arg DeleteProposedSuggestionsByIDParams) error
 	DeleteStaleProposedSuggestions(ctx context.Context, arg DeleteStaleProposedSuggestionsParams) error
 	ExpenseCategoryOwned(ctx context.Context, arg ExpenseCategoryOwnedParams) (bool, error)
 	// PortfolioList.query.filter(userId).sort(\.$isDefault, .descending).first().
@@ -39,16 +41,18 @@ type Querier interface {
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
 	InsertAllocation(ctx context.Context, arg InsertAllocationParams) error
 	InsertCategoryLink(ctx context.Context, arg InsertCategoryLinkParams) error
+	InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) error
 	InsertContribution(ctx context.Context, arg InsertContributionParams) error
 	InsertFinancialGoal(ctx context.Context, arg InsertFinancialGoalParams) error
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error
 	InsertSuggestion(ctx context.Context, arg InsertSuggestionParams) error
 	InsertYearlyCost(ctx context.Context, arg InsertYearlyCostParams) error
+	LastClosedPlanMonth(ctx context.Context, userID uuid.UUID) (time.Time, error)
 	LatestSnapshots(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListActiveFinancialGoalIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	// overview: owned, status == active, sort(\.$targetDate).
 	ListActiveFinancialGoalsByTargetDate(ctx context.Context, userID uuid.UUID) ([]FinancialGoal, error)
-	// GoalPlanningDailyJob: every active goal, no sort.
+	// GoalPlanningDailyJob: every active goal, the goals of a user together.
 	ListAllActiveFinancialGoals(ctx context.Context) ([]FinancialGoal, error)
 	// allocationModels: no sort.
 	ListAllocationsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalPortfolioAllocation, error)
@@ -58,6 +62,7 @@ type Querier interface {
 	ListAllocationsByUser(ctx context.Context, userID uuid.UUID) ([]FinancialGoalPortfolioAllocation, error)
 	// validateAllocationCapacity: rows on the portfolio with their goal's status.
 	ListAllocationsForPortfolio(ctx context.Context, arg ListAllocationsForPortfolioParams) ([]ListAllocationsForPortfolioRow, error)
+	ListAnsweredSuggestionKinds(ctx context.Context, arg ListAnsweredSuggestionKindsParams) ([]string, error)
 	ListCategoryIDsByGoalRole(ctx context.Context, arg ListCategoryIDsByGoalRoleParams) ([]uuid.UUID, error)
 	ListCategoryLinksByGoalSorted(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalExpenseCategoryLink, error)
 	ListContributionAmountsSince(ctx context.Context, arg ListContributionAmountsSinceParams) ([]float64, error)
@@ -101,12 +106,14 @@ type Querier interface {
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
 	ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error)
-	// Serializes the transactions that save one user's settings. A lock on the row
-	// would not cover the first save, which has no row yet.
+	// Serializes the transactions that save one user's settings or close a month of
+	// their plan. A lock on the row would not cover the first save, which has no row
+	// yet.
 	LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error
 	// Serializes the transactions that add a yearly cost for one user, because each
 	// counts the costs first.
 	LockYearlyCosts(ctx context.Context, userID uuid.UUID) error
+	PlanMonthIsClosed(ctx context.Context, arg PlanMonthIsClosedParams) (bool, error)
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)
 	PruneDailySnapshots(ctx context.Context, cutoff time.Time) error
 	SnapshotExistsSince(ctx context.Context, arg SnapshotExistsSinceParams) (bool, error)

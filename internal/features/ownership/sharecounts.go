@@ -138,6 +138,10 @@ const (
 	documentPage = archivesURL + "/%d/%s/%s"
 	// A count read this recently is not read again.
 	countFresh = 7 * 24 * time.Hour
+	// A count from more months than this before the period is not used. A company
+	// that stopped reporting keeps its last count for good, and no longer has
+	// that many shares. One that reports once a year stays within it.
+	maxCountMonths = 15
 	// With this many filings tried and more than half failed, the SEC or the
 	// reading of it is broken.
 	minFilingsToJudge = 20
@@ -310,6 +314,12 @@ func (s *ShareCounts) row(cik int64, name string, facts []CountFact, old ownersh
 	out.SourceUrl = ref(from.SourceURL)
 	out.SharesOutstanding, out.SharesAsOf, out.SplitAfter = &shares, &asOf, splitAfter
 	return out, false
+}
+
+// countTooOld reports whether a count is from before the month end maxCountMonths
+// before period, itself a month end.
+func countTooOld(asOf, period time.Time) bool {
+	return asOf.Before(time.Date(period.Year(), period.Month()-maxCountMonths+1, 0, 0, 0, 0, 0, period.Location()))
 }
 
 // sameDay reports whether the stored date is d's day.

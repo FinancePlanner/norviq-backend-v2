@@ -132,8 +132,9 @@ type outstanding struct {
 	source *string
 }
 
-// shareCounts reads the counts Refresh stored for a period and its splits. One
-// that is still from another split could not be read again, and is left out.
+// shareCounts reads the counts Refresh stored for a period and its splits,
+// leaving out those too old. One that is still from another split could not be
+// read again, and is left out too.
 func (im *Importer) shareCounts(ctx context.Context, ciks []int64, period time.Time, splits map[int64]float64) (map[int64]outstanding, error) {
 	rows, err := ownershipdb.New(im.db).Companies(ctx, ciks)
 	if err != nil {
@@ -142,7 +143,8 @@ func (im *Importer) shareCounts(ctx context.Context, ciks []int64, period time.T
 	out := make(map[int64]outstanding, len(rows))
 	for i := range rows {
 		c := &rows[i]
-		if c.SharesOutstanding == nil || c.SplitAfter <= 0 || !sameDay(c.Period, period) || c.SplitInQuarter != splits[c.Cik] {
+		if c.SharesOutstanding == nil || c.SplitAfter <= 0 || !sameDay(c.Period, period) || c.SplitInQuarter != splits[c.Cik] ||
+			c.SharesAsOf == nil || countTooOld(*c.SharesAsOf, period) {
 			continue
 		}
 		out[c.Cik] = outstanding{

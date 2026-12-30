@@ -302,7 +302,7 @@ func TestImportTwiceIsTheSame(t *testing.T) {
 		}
 	}
 	w.want("imports", `SELECT concat_ws(' ', newest_file, periods, rule_version) FROM own_imports ORDER BY id LIMIT 1`,
-		fileQ3+" {2026-06-30,2026-09-30} 5")
+		fileQ3+" {2026-06-30,2026-09-30} 6")
 	w.want("stocks", `SELECT concat_ws(' ', symbol, name, kind, cik, shares_outstanding, shares_as_of) FROM own_stocks ORDER BY 1`,
 		"AAA N AAA common 1 1000000 2026-10-20", "BBB N BBB common 2")
 	if n := w.downloads(); n != 1 {
@@ -897,6 +897,38 @@ func TestStaleShareCountIsNotUsed(t *testing.T) {
 		}
 		if (got.Company == nil) != (want == "none") {
 			t.Errorf("read with split %s: company %+v", split, got.Company)
+		}
+	}
+}
+
+// A company that stopped reporting keeps its last count for years.
+func TestOldShareCountIsNotUsed(t *testing.T) {
+	a := newAPI(t)
+	w := newWorldOn(t, a.Deps.DB)
+	w.publish(fileQ3, crowd(12, q3, own(aaa, 100), own(bbb, 100)))
+	w.publish(fileQ2, crowd(12, q2, own(aaa, 100), own(bbb, 100)))
+	for counted, want := range map[string]string{"2025-06-30": "0.6", "2025-06-29": "none"} { // of 200,000 shares
+		exec(t, w.db, `DELETE FROM own_companies`)
+		exec(t, w.db, `INSERT INTO own_companies (cik, name, shares_outstanding, shares_as_of, period, checked_at)
+			VALUES (2, 'B Inc', 200000, $1::text::date, '2026-09-30', '2026-12-19')`, counted)
+		r := w.mustRun(ImportOptions{Force: true})
+		got := a.stock("BBB")
+		if got.Institutions == nil || show(got.Institutions.PercentOfCompany) != want || (got.Company == nil) != (want == "none") {
+			t.Errorf("counted %s: %+v, company %+v, want %s%%", counted, got.Institutions, got.Company, want)
+		}
+		if !r.Complete {
+			t.Errorf("counted %s: the import is not complete", counted)
+		}
+	}
+}
+
+// The limit is a month end, whatever its number of days.
+func TestCountTooOld(t *testing.T) {
+	for period, last := range map[string]string{
+		"2026-03-31": "2024-12-31", "2026-06-30": "2025-03-31", "2026-09-30": "2025-06-30", "2026-12-31": "2025-09-30",
+	} {
+		if countTooOld(day(last), day(period)) || !countTooOld(day(last).AddDate(0, 0, -1), day(period)) {
+			t.Errorf("for %s the oldest count is not from %s", period, last)
 		}
 	}
 }

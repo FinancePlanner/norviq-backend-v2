@@ -19,7 +19,8 @@
 -- Such a holding is in no number of own_stock_quarters either, except that
 -- did_not_report counts it.
 -- own_stocks.shares_outstanding is in those units too, and null with its date
--- and source when institutions would hold more than 150% of it.
+-- and source when it is from more than 15 months before the newest period, or
+-- institutions would hold more than 150% of it.
 -- own_stock_quarters is as reported at the time; split_factor is the split
 -- inside that quarter, or how many shares of a new parent each old one became,
 -- which can be any number. The change columns are null for the oldest period and
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS public.own_imports (
 );
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 DROP TABLE IF EXISTS public.own_imports;
 DROP TABLE IF EXISTS public.own_holders;
 DROP TABLE IF EXISTS public.own_stock_quarters;

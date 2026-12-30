@@ -369,6 +369,8 @@ type quarter struct {
 	// in it unless confirmed.
 	worth  []float64
 	doubts map[int][]doubt // by stock
+	// thousands says, by manager, who gives values in thousands.
+	thousands []bool
 }
 
 // load reads a period's positions in the stocks, and with books also those in
@@ -457,9 +459,9 @@ func (d *dataset) quarter(positions []position, stocks int, books bool) *quarter
 		q.first[next] = q.first[stocks]
 	}
 
-	thousands := d.inThousands(q)
+	q.thousands = d.inThousands(q)
 	for s := range stocks {
-		doubts := doubtful(q.of(s), q.price[s], thousands)
+		doubts := doubtful(q.of(s), q.price[s], q.thousands)
 		if len(doubts) > 0 {
 			q.doubts[s] = doubts
 		}

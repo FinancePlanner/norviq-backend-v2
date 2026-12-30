@@ -168,7 +168,9 @@ func (d *dataset) sharedHolders(p int, before, after map[uint32]int64) []float64
 // commonRatio is the ratio most managers moved by, from sorted ones: those that
 // did not trade. Unlike a split's it can be any number, as a new parent's shares
 // are worth what the companies agree on. It is made 1, or a split's, only when
-// so close that a manager without a trade still counts as one.
+// so close that a manager without a trade is within what Compare allows for cash
+// at a split. At 1 Compare allows nothing: there only the very same number of
+// shares counts as no trade.
 func commonRatio(sorted []float64) float64 {
 	// First where they are, then the ones that agree: others there traded a
 	// little. Small holdings are rounded to whole shares, so no single one is

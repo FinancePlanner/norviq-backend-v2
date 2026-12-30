@@ -29,12 +29,14 @@ func (p position) priceRatio(price float64) float64 {
 // thousandth reports whether the value looks as if in thousands, as it once was.
 func thousandth(ratio float64) bool { return ratio >= 0.0007 && ratio <= 0.0014 }
 
-// rightPrice reports whether a position's price over the stock's is one that
-// comes with the right shares. The value can also be in thousands, if that is
-// how the manager reports, or a thousand times too large.
-func rightPrice(ratio float64, thousands bool) bool {
+// believable reports whether a position's price, against the stock's, is one
+// that comes with the right shares. The value can also be in thousands, if that
+// is how the manager reports, a thousand times too large, or by mistake the
+// shares.
+func (p position) believable(price float64, thousands bool) bool {
+	ratio := p.priceRatio(price)
 	switch {
-	case ratio >= minPriceRatio && ratio <= maxPriceRatio, thousands && thousandth(ratio), ratio >= 700 && ratio <= 1400:
+	case p.value == p.shares, ratio >= minPriceRatio && ratio <= maxPriceRatio, thousands && thousandth(ratio), ratio >= 700 && ratio <= 1400:
 		return true
 	}
 	return false
@@ -72,14 +74,13 @@ func (d *dataset) inThousands(q *quarter) []bool {
 	}
 	out := make([]bool, len(d.managers))
 	for m := range out {
-		out[m] = 2*small[m] >= all[m]
+		out[m] = all[m] > 0 && 2*small[m] >= all[m]
 	}
 	return out
 }
 
 // doubtful lists the doubtful ones of a stock's positions. price is the stock's,
-// and thousands is by manager. A value equal to the shares is a mistake in the
-// value.
+// and thousands is by manager.
 func doubtful(positions []position, price float64, thousands []bool) []doubt {
 	if !priced(positions) {
 		return nil
@@ -90,8 +91,7 @@ func doubtful(positions []position, price float64, thousands []bool) []doubt {
 	}
 	var out []doubt
 	for _, p := range positions {
-		if p.value != p.shares && float64(p.shares) >= minDoubtShare*float64(total) &&
-			!rightPrice(p.priceRatio(price), thousands[p.manager]) {
+		if float64(p.shares) >= minDoubtShare*float64(total) && !p.believable(price, thousands[p.manager]) {
 			out = append(out, doubt{manager: p.manager, shares: p.shares})
 		}
 	}
@@ -103,9 +103,15 @@ func amongDoubts(doubts []doubt, manager uint32) bool {
 	return slices.ContainsFunc(doubts, func(x doubt) bool { return x.manager == manager })
 }
 
+// isUnknown reports whether a manager's position is doubtful and not confirmed.
+func isUnknown(doubts []doubt, manager uint32) bool {
+	return slices.ContainsFunc(doubts, func(x doubt) bool { return x.manager == manager && !x.confirmed })
+}
+
 // confirm looks for a stock's doubtful positions of q in a neighboring quarter,
-// where a position that is not doubtful itself confirms one. split is how many
-// shares of q one of the neighbor's is.
+// where a position with a believable price confirms one. That it is not among
+// the doubtful is not enough: a small one never is, nor is one in a stock with
+// few prices. split is how many shares of q one of the neighbor's is.
 func (d *dataset) confirm(q, neighbor *quarter, stock int, split float64) {
 	doubts := q.doubts[stock]
 	for i := range doubts {
@@ -117,7 +123,7 @@ func (d *dataset) confirm(q, neighbor *quarter, stock int, split float64) {
 		x.confirmed = slices.ContainsFunc(neighbor.of(stock), func(p position) bool {
 			ratio := float64(x.shares) / (float64(p.shares) * split)
 			return d.managers[p.manager] == key && ratio <= maxConfirmRatio && ratio >= 1/maxConfirmRatio &&
-				!amongDoubts(neighbor.doubts[stock], p.manager)
+				p.believable(neighbor.price[stock], neighbor.thousands[p.manager])
 		})
 		if x.confirmed && q.worth != nil {
 			q.worth[key] += float64(x.shares) * q.price[stock]

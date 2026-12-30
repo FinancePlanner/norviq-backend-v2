@@ -17156,8 +17156,9 @@ components:
       type: object
       description: >-
         The company behind a common stock. Absent when its share count is
-        unknown or so low that institutions would hold more than 150% of it,
-        when its share classes are not worth the same (`unequal_classes`), and
+        unknown, from more than 15 months before the end of the quarter (the
+        company stopped reporting) or so low that institutions would hold more
+        than 150% of it, when its share classes are not worth the same (`unequal_classes`), and
         for ADRs and funds.
       properties:
         sharesOutstanding:

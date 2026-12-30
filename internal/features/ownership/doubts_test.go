@@ -173,7 +173,7 @@ func TestDoubtfulInAQuarter(t *testing.T) {
 		q1, q2, q3 held
 		totals     []string
 		toQ2, toQ3 string
-		history    string
+		history    string // empty when it is not listed, being unknown in both newest
 		confirmed  int
 	}{
 		"in the newest": {
@@ -220,7 +220,7 @@ func TestDoubtfulInAQuarter(t *testing.T) {
 		"two doubtful do not confirm each other": {
 			own(aaa, 100), odd(9000), odd(9000),
 			[]string{"2100 21", "2000 20", "2000 20"},
-			"0.00 0 0 0 0 1 1", "0.00 0 0 0 0 0 1", "{100,NULL,NULL}", 0,
+			"0.00 0 0 0 0 1 1", "0.00 0 0 0 0 0 1", "", 0,
 		},
 		"a chain is confirmed only next to a sure one": {
 			own(aaa, 9000), odd(9000), odd(9000),
@@ -240,8 +240,9 @@ func TestDoubtfulInAQuarter(t *testing.T) {
 			w.wantTotals(c.totals...)
 			w.wantChange(q2, c.toQ2)
 			w.wantChange(q3, c.toQ3)
-			// It may be too small to be listed when it is unknown in both newest.
-			if got := w.lines(`SELECT shares::text FROM own_holders WHERE manager_id = '900'`); len(got) > 0 || !strings.HasSuffix(c.history, "NULL,NULL}") {
+			if c.history == "" {
+				w.want("the manager", `SELECT shares::text FROM own_holders WHERE manager_id = '900'`)
+			} else {
 				w.wantHistory("900", c.history)
 			}
 			doubtful := 0
@@ -251,6 +252,94 @@ func TestDoubtfulInAQuarter(t *testing.T) {
 				}
 			}
 			w.wantDoubts(doubtful, c.confirmed)
+		})
+	}
+}
+
+// Only a holding with a believable price confirms one, not one that was let
+// through because it is small or the price is not known well enough.
+func TestWhatConfirmsADoubtfulHolding(t *testing.T) {
+	const ccc = "000000042"
+	thousands := func(code string, shares int64) held { return held{code: code, shares: shares, value: shares / 100} }
+	for name, c := range map[string]struct {
+		before    []held // manager 900's in the older quarter
+		others    int    // that hold AAA there, 20 if zero
+		each      int64  // what they hold, 100 if zero
+		price     int64  // and at what price, $10 if zero
+		confirmed bool
+	}{
+		"the right price":                  {before: []held{own(aaa, 9000)}, confirmed: true},
+		"a thousand times too large":       {before: []held{{code: aaa, shares: 9000, value: 90_000_000}}, confirmed: true},
+		"value is the shares":              {before: []held{{code: aaa, shares: 9000, value: 9000}}, confirmed: true},
+		"in thousands":                     {before: []held{thousands(aaa, 9000)}, confirmed: true},
+		"small, the right price":           {before: []held{own(aaa, 9000)}, each: 100_000, confirmed: true},
+		"small, a wrong price":             {before: []held{odd(9000)}, each: 100_000},
+		"small, no value":                  {before: []held{{code: aaa, shares: 9000}}, each: 100_000},
+		"small, dollars otherwise":         {before: []held{thousands(aaa, 9000), own(bbb, 10), own(ccc, 10)}, each: 100_000},
+		"the right price of the quarter":   {before: []held{at(aaa, 100, 9000)}, price: 100, confirmed: true},
+		"right only for the other quarter": {before: []held{own(aaa, 9000)}, each: 100_000, price: 100},
+		"few prices, the right one":        {before: []held{own(aaa, 9000)}, others: 8, confirmed: true},
+		"few prices, a wrong one":          {before: []held{odd(9000)}, others: 8},
+		"few prices, thousands":            {before: []held{thousands(aaa, 9000), thousands(bbb, 1000)}, others: 8, confirmed: true},
+		"few prices, thousands only now":   {before: []held{thousands(aaa, 9000)}, others: 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.figi.answers[ccc] = match("CCC", "Common Stock")
+			others := crowd(20, q2, at(aaa, max(c.price, 10), max(c.each, 100)), own(bbb, 100), own(ccc, 100))
+			if c.others > 0 {
+				for i := range others[c.others:] {
+					others[c.others+i].rows = others[c.others+i].rows[1:]
+				}
+			}
+			w.publish(fileQ3, crowd(20, q3, own(aaa, 100)), []filed{hr("900", q3, odd(9000))})
+			w.publish(fileQ2, others, []filed{hr("900", q2, c.before...)})
+			w.mustRun(ImportOptions{})
+			if c.confirmed {
+				w.wantHistory("900", "{9000,9000}")
+				w.wantDoubts(1, 1)
+			} else {
+				w.wantHistory("900", "{9000,NULL}")
+				w.wantDoubts(1, 0)
+			}
+		})
+	}
+}
+
+// A group that fell sharply is told from all it holds, also in a stock that
+// waits for an older quarter, and with its confirmed holdings.
+func TestWarnsOfAGroupThatFell(t *testing.T) {
+	const vanguard = "102909"
+	for name, c := range map[string]struct {
+		q1, q2, q3 held // the group's
+		other      held // another manager's in q2; a doubtful one makes the stock wait
+		warns      bool
+	}{
+		"fell":                         {own(aaa, 9000), own(aaa, 9000), own(aaa, 100), own(aaa, 100), true},
+		"did not":                      {own(aaa, 9000), own(aaa, 9000), own(aaa, 9000), own(aaa, 100), false},
+		"fell in a stock that waits":   {own(aaa, 9000), own(aaa, 9000), own(aaa, 100), odd(9000), true},
+		"did not in one that waits":    {own(aaa, 9000), own(aaa, 9000), own(aaa, 9000), odd(9000), false},
+		"confirmed now":                {own(aaa, 9000), own(aaa, 9000), odd(9000), own(aaa, 100), false},
+		"confirmed before":             {own(aaa, 9000), odd(9000), own(aaa, 100), own(aaa, 100), true},
+		"not confirmed, so not a fall": {own(aaa, 100), odd(9000), own(aaa, 100), own(aaa, 100), false},
+		// What it holds is not known, which is worth a look as well.
+		"not confirmed now": {own(aaa, 9000), own(aaa, 9000), odd(90_000), own(aaa, 100), true},
+		// Two shares now for one before.
+		"half, after a split": {at(aaa, 20, 9000), at(aaa, 20, 9000), own(aaa, 9000), at(aaa, 20, 100), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.publish(fileQ3, crowd(20, q3, own(aaa, 100), own(bbb, 100)), []filed{hr(vanguard, q3, c.q3)})
+			before := own(aaa, 100)
+			if c.q2.value == c.q2.shares*20 {
+				before = at(aaa, 20, 50)
+			}
+			w.publish(fileQ2, crowd(20, q2, before, own(bbb, 100)), []filed{hr(vanguard, q2, c.q2), hr("900", q2, c.other)})
+			w.publish(fileQ1, crowd(20, q1, before, own(bbb, 100)), []filed{hr(vanguard, q1, c.q1)})
+			w.mustRun(ImportOptions{Quarters: 3})
+			if got := strings.Contains(w.logs.String(), "a group fell sharply"); got != c.warns {
+				t.Errorf("warned: %v, want %v: %s", got, c.warns, w.logs)
+			}
 		})
 	}
 }

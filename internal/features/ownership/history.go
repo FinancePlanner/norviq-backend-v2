@@ -61,7 +61,12 @@ type builder struct {
 	units     []float64                 // by stock, newest shares for one of the period being filled in
 	holdersAt [][2]int                  // by stock, where its holders start and end
 	now, then map[string]int64          // of the stock at hand
+	groups    map[uint32]*groupMove     // by key
 }
+
+// groupMove is what a group holds in the covered stocks at the end of the newest
+// quarter and of the one before, both in the newest share units and prices.
+type groupMove struct{ before, after float64 }
 
 // history walks from the newest period to the oldest, with two in memory. Where
 // ratios has one, it is the split.
@@ -74,12 +79,19 @@ func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, ratio
 	b := &builder{
 		dataset: d, h: h, ratios: ratios, units: slices.Repeat([]float64{1}, len(stocks)),
 		holdersAt: make([][2]int, len(stocks)), now: map[string]int64{}, then: map[string]int64{},
+		groups: map[uint32]*groupMove{},
+	}
+	for cik, m := range d.managerAt {
+		if key, _ := GroupOf(cik); key != "" {
+			b.groups[d.managers[m]] = &groupMove{}
+		}
 	}
 	cur, err := d.load(ctx, 0, len(stocks), of, true)
 	if err != nil {
 		return nil, err
 	}
-	var newer *quarter // the period after cur, of the waiting stocks
+	worth := [2][]float64{cur.worth} // of the two newest periods
+	var newer *quarter               // the period after cur, of the waiting stocks
 	var waiting []int
 	for p := range d.files {
 		var prev *quarter
@@ -115,12 +127,15 @@ func (d *dataset) history(ctx context.Context, stocks []stock, of []int32, ratio
 			b.add(s, p, cur, prev)
 		}
 		if p == 0 && prev != nil {
-			d.warnOfMoves(ctx, h, cur, prev, log)
+			worth[1] = prev.worth
 		}
 		if newer = nil; len(waiting) > 0 {
 			newer = cur.only(waiting)
 		}
 		cur = prev
+	}
+	if len(d.files) > 1 { // only now, as stocks may have waited
+		b.warnOfMoves(ctx, worth[0], worth[1], log)
 	}
 	return h, nil
 }
@@ -166,6 +181,9 @@ func (b *builder) add(s, p int, cur, prev *quarter) {
 		if _, before := prev.totals(s); !few(before, row.filers) {
 			change := Compare(b.then, b.now, b.hasFiled(p+1, unknownThen), b.hasFiled(p, unknownNow), row.split)
 			row.change = &change
+		}
+		if p == 0 {
+			b.addMoves(s, cur, prev, row.split)
 		}
 	}
 	if row.filers < minFilers {
@@ -232,44 +250,36 @@ func (d *dataset) sharesOf(period int, key uint32, holdings map[string]int64, un
 	return max(int64(math.Round(float64(shares)*units)), min(shares, 1))
 }
 
+// addMoves adds a stock to what the groups hold.
+func (b *builder) addMoves(s int, cur, prev *quarter, split float64) {
+	for _, p := range prev.of(s) {
+		if g := b.groups[b.managers[p.manager]]; g != nil && !isUnknown(prev.doubts[s], p.manager) {
+			g.before += float64(p.shares) * split * cur.price[s]
+		}
+	}
+	for _, p := range cur.of(s) {
+		if g := b.groups[b.managers[p.manager]]; g != nil && !isUnknown(cur.doubts[s], p.manager) {
+			g.after += float64(p.shares) * cur.price[s]
+		}
+	}
+}
+
 // warnOfMoves logs what looks like a manager that changed its filing company,
 // as Vanguard did, or a group with a member missing. GroupOf then needs a look.
-func (d *dataset) warnOfMoves(ctx context.Context, h *history, cur, prev *quarter, log *slog.Logger) {
-	for k, name := range d.names {
+// now and then are what each key holds in all.
+func (b *builder) warnOfMoves(ctx context.Context, now, then []float64, log *slog.Logger) {
+	for k, name := range b.names {
 		switch {
-		case !d.filed[1][k] && cur.worth[k] > bigManager:
-			log.WarnContext(ctx, "ownership: a large manager appeared", "manager", name, "cik", d.keys[k], "usd", cur.worth[k])
-		case !d.filed[0][k] && prev.worth[k] > bigManager:
-			log.WarnContext(ctx, "ownership: a large manager vanished", "manager", name, "cik", d.keys[k], "usd", prev.worth[k])
+		case !b.filed[1][k] && now[k] > bigManager:
+			log.WarnContext(ctx, "ownership: a large manager appeared", "manager", name, "cik", b.keys[k], "usd", now[k])
+		case !b.filed[0][k] && then[k] > bigManager:
+			log.WarnContext(ctx, "ownership: a large manager vanished", "manager", name, "cik", b.keys[k], "usd", then[k])
 		}
 	}
-	// On equal terms: both quarters in the newest share units and prices.
-	groups := map[uint32]bool{}
-	for cik, m := range d.managerAt {
-		if key, _ := GroupOf(cik); key != "" {
-			groups[d.managers[m]] = true
-		}
-	}
-	before, after := map[uint32]float64{}, map[uint32]float64{}
-	for s, covered := range h.covered {
-		if !covered {
-			continue
-		}
-		for _, p := range prev.of(s) {
-			if k := d.managers[p.manager]; groups[k] && !amongDoubts(prev.doubts[s], p.manager) {
-				before[k] += float64(p.shares) * h.split[s] * cur.price[s]
-			}
-		}
-		for _, p := range cur.of(s) {
-			if k := d.managers[p.manager]; groups[k] && !amongDoubts(cur.doubts[s], p.manager) {
-				after[k] += float64(p.shares) * cur.price[s]
-			}
-		}
-	}
-	for k := range groups {
-		if after[k] < before[k]*(1-bigDrop) {
-			log.WarnContext(ctx, "ownership: a group fell sharply; is a member missing?", "manager", d.names[k],
-				"percent", math.Round((after[k]/before[k]-1)*100))
+	for k, g := range b.groups {
+		if g.after < g.before*(1-bigDrop) {
+			log.WarnContext(ctx, "ownership: a group fell sharply; is a member missing?", "manager", b.names[k],
+				"percent", math.Round((g.after/g.before-1)*100))
 		}
 	}
 }

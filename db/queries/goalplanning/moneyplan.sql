@@ -41,3 +41,32 @@ WHERE id = $1 AND user_id = $2;
 -- name: DeleteOwnedYearlyCost :execrows
 DELETE FROM yearly_costs
 WHERE id = $1 AND user_id = $2;
+
+-- name: ListMonthlySpending :many
+-- What the user spent, own share only, by month and stored pillar, from from_day
+-- up to but not including before_day. month counts as year*12 + month-1. Only
+-- months with an expense have rows.
+SELECT (extract(year FROM occurred_on) * 12 + extract(month FROM occurred_on) - 1)::int AS month,
+       pillar,
+       sum(CASE WHEN split_mode = 'shared' THEN amount * (user_share_percent / 100) ELSE amount END)::double precision AS spent
+FROM expenses
+WHERE user_id = sqlc.arg(user_id)
+  AND occurred_on >= sqlc.arg(from_day)::date
+  AND occurred_on < sqlc.arg(before_day)::date
+GROUP BY 1, 2
+ORDER BY 1, 2;
+
+-- name: ListPlanBudgets :many
+-- Every budget of the user, oldest first.
+SELECT id, month_start, net_salary, currency_code FROM budget_snapshots
+WHERE user_id = $1
+ORDER BY month_start;
+
+-- name: ListPlannedByPillar :many
+-- What a budget plans to spend, own share only, by stored pillar.
+SELECT pillar,
+       sum(CASE WHEN split_mode = 'shared' THEN planned_amount * (user_share_percent / 100) ELSE planned_amount END)::double precision AS planned
+FROM budget_plan_items
+WHERE user_id = $1 AND snapshot_id = $2
+GROUP BY pillar
+ORDER BY pillar;

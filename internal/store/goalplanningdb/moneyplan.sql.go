@@ -96,6 +96,132 @@ func (q *Queries) InsertYearlyCost(ctx context.Context, arg InsertYearlyCostPara
 	return err
 }
 
+const listMonthlySpending = `-- name: ListMonthlySpending :many
+SELECT (extract(year FROM occurred_on) * 12 + extract(month FROM occurred_on) - 1)::int AS month,
+       pillar,
+       sum(CASE WHEN split_mode = 'shared' THEN amount * (user_share_percent / 100) ELSE amount END)::double precision AS spent
+FROM expenses
+WHERE user_id = $1
+  AND occurred_on >= $2::date
+  AND occurred_on < $3::date
+GROUP BY 1, 2
+ORDER BY 1, 2
+`
+
+type ListMonthlySpendingParams struct {
+	UserID    uuid.UUID
+	FromDay   time.Time
+	BeforeDay time.Time
+}
+
+type ListMonthlySpendingRow struct {
+	Month  int32
+	Pillar string
+	Spent  float64
+}
+
+// What the user spent, own share only, by month and stored pillar, from from_day
+// up to but not including before_day. month counts as year*12 + month-1. Only
+// months with an expense have rows.
+func (q *Queries) ListMonthlySpending(ctx context.Context, arg ListMonthlySpendingParams) ([]ListMonthlySpendingRow, error) {
+	rows, err := q.db.Query(ctx, listMonthlySpending, arg.UserID, arg.FromDay, arg.BeforeDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMonthlySpendingRow{}
+	for rows.Next() {
+		var i ListMonthlySpendingRow
+		if err := rows.Scan(&i.Month, &i.Pillar, &i.Spent); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPlanBudgets = `-- name: ListPlanBudgets :many
+SELECT id, month_start, net_salary, currency_code FROM budget_snapshots
+WHERE user_id = $1
+ORDER BY month_start
+`
+
+type ListPlanBudgetsRow struct {
+	ID           uuid.UUID
+	MonthStart   time.Time
+	NetSalary    float64
+	CurrencyCode string
+}
+
+// Every budget of the user, oldest first.
+func (q *Queries) ListPlanBudgets(ctx context.Context, userID uuid.UUID) ([]ListPlanBudgetsRow, error) {
+	rows, err := q.db.Query(ctx, listPlanBudgets, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlanBudgetsRow{}
+	for rows.Next() {
+		var i ListPlanBudgetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MonthStart,
+			&i.NetSalary,
+			&i.CurrencyCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPlannedByPillar = `-- name: ListPlannedByPillar :many
+SELECT pillar,
+       sum(CASE WHEN split_mode = 'shared' THEN planned_amount * (user_share_percent / 100) ELSE planned_amount END)::double precision AS planned
+FROM budget_plan_items
+WHERE user_id = $1 AND snapshot_id = $2
+GROUP BY pillar
+ORDER BY pillar
+`
+
+type ListPlannedByPillarParams struct {
+	UserID     uuid.UUID
+	SnapshotID uuid.UUID
+}
+
+type ListPlannedByPillarRow struct {
+	Pillar  string
+	Planned float64
+}
+
+// What a budget plans to spend, own share only, by stored pillar.
+func (q *Queries) ListPlannedByPillar(ctx context.Context, arg ListPlannedByPillarParams) ([]ListPlannedByPillarRow, error) {
+	rows, err := q.db.Query(ctx, listPlannedByPillar, arg.UserID, arg.SnapshotID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlannedByPillarRow{}
+	for rows.Next() {
+		var i ListPlannedByPillarRow
+		if err := rows.Scan(&i.Pillar, &i.Planned); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listYearlyCosts = `-- name: ListYearlyCosts :many
 SELECT id, user_id, name, amount, currency, month, created_at, updated_at FROM yearly_costs
 WHERE user_id = $1

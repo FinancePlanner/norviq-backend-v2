@@ -1,0 +1,378 @@
+package goalplanning
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"math"
+	"slices"
+	"time"
+
+	"norviq-api/internal/features/expenses"
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/store/goalplanningdb"
+
+	"github.com/google/uuid"
+)
+
+// The real number: what a user has left in a month, from the budgets and
+// expenses of the last year, or from the figures they entered themselves.
+
+// surplusMonths is how many finished months the real number looks back.
+const surplusMonths = 12
+
+// converter turns amounts into the plan's currency at one day's rates. It keeps
+// the rate of each currency, and which currencies had none.
+type converter struct {
+	rates fx.Rates
+	to    string
+	day   time.Time
+	seen  map[string]conversion // by currency as given
+}
+
+// conversion is how one currency becomes the plan's.
+type conversion struct {
+	iso    string  // the code as given when it is not a currency code
+	factor float64 // 0: no rate
+	exact  bool    // the plan's own currency, or its minor unit
+}
+
+// newConverter converts into to, an ISO code, at the rates of day.
+func newConverter(rates fx.Rates, to string, day time.Time) *converter {
+	return &converter{rates: rates, to: to, day: day, seen: map[string]conversion{}}
+}
+
+// into is amount in the plan's currency. ok is false when the currency has no
+// rate; it is then in missing.
+func (c *converter) into(ctx context.Context, amount float64, currency string) (value float64, ok bool, err error) {
+	conv, seen := c.seen[currency]
+	if !seen {
+		if conv, err = c.lookup(ctx, currency); err != nil {
+			return 0, false, err
+		}
+		c.seen[currency] = conv
+	}
+	if conv.factor == 0 {
+		return 0, false, nil
+	}
+	return amount * conv.factor, true, nil
+}
+
+func (c *converter) lookup(ctx context.Context, currency string) (conversion, error) {
+	iso, unit, ok := fx.Normalize(currency)
+	if !ok {
+		return conversion{iso: currency}, nil
+	}
+	if iso == c.to {
+		return conversion{iso: iso, factor: unit, exact: true}, nil
+	}
+	// Without valuation the rates answer 1 for every pair.
+	if !fx.Converting(c.rates) || !fx.Supported(iso) {
+		return conversion{iso: iso}, nil
+	}
+	rate, err := c.rates.Rate(ctx, iso, c.to, c.day)
+	if errors.Is(err, fx.ErrMissing) {
+		return conversion{iso: iso}, nil
+	}
+	if err != nil {
+		return conversion{}, err
+	}
+	return conversion{iso: iso, factor: rate.Value * unit}, nil
+}
+
+// missing lists the currencies that had no rate, sorted.
+func (c *converter) missing() []string {
+	codes := map[string]struct{}{}
+	for _, conv := range c.seen {
+		if conv.factor == 0 {
+			codes[conv.iso] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(codes))
+}
+
+// approximate reports whether any amount was converted at a rate.
+func (c *converter) approximate() bool {
+	for _, conv := range c.seen {
+		if conv.factor != 0 && !conv.exact {
+			return true
+		}
+	}
+	return false
+}
+
+// monthRecord is a finished month with at least one expense, in the plan's
+// currency.
+type monthRecord struct {
+	month           calendarMonth
+	spending        map[string]float64 // own share by pillar
+	salary          *float64           // nil: no budget that month
+	currencyGuessed bool               // the month has no budget to name its currency
+}
+
+// yearlyCost is a cost that comes once a year, in the plan's currency. month
+// counts from 1.
+type yearlyCost struct {
+	name   string
+	amount float64
+	month  int
+}
+
+// surplusInput is what the real number is calculated from.
+type surplusInput struct {
+	records          []monthRecord   // months of the window, oldest first
+	window           []calendarMonth // the finished months looked at
+	latestSalary     *float64
+	income, spending *float64 // the user's own monthly figures
+	yearly           []yearlyCost
+}
+
+// realNumber is what is left in a month, and where it comes from. All amounts
+// are monthly.
+type realNumber struct {
+	amount                         *float64 // nil: income or spending unknown
+	income, spending               *float64 // nil: unknown
+	incomeEntered, spendingEntered bool
+	futureYou                      float64 // average, not part of spending
+	yearlyNotInSpending            float64 // yearly costs of months without data
+
+	monthsUsed, monthsWithoutSpending, monthsWithGuessedCurrency []calendarMonth
+}
+
+// finishedMonths is the window of the real number: the months before the one
+// now falls in, oldest first.
+func finishedMonths(now time.Time) []calendarMonth {
+	months := make([]calendarMonth, surplusMonths)
+	for i := range months {
+		months[i] = monthOf(now) - surplusMonths + calendarMonth(i)
+	}
+	return months
+}
+
+// surplus is income less spending in an average month. Money put into Future
+// You is not spending: it is what the goals are paid from.
+func surplus(in surplusInput) realNumber {
+	out := realNumber{
+		income: in.income, incomeEntered: in.income != nil,
+		spending: in.spending, spendingEntered: in.spending != nil,
+	}
+	used := map[calendarMonth]bool{}
+	hasData := map[int]bool{} // by month of the year, from 1
+	var spent, futureYou, salaries float64
+	budgets := 0
+	for _, r := range in.records {
+		used[r.month] = true
+		hasData[int(r.month.start().Month())] = true
+		out.monthsUsed = append(out.monthsUsed, r.month)
+		if r.currencyGuessed {
+			out.monthsWithGuessedCurrency = append(out.monthsWithGuessedCurrency, r.month)
+		}
+		// In a fixed order, so that the same records always give the same sum.
+		for _, pillar := range slices.Sorted(maps.Keys(r.spending)) {
+			if pillar == string(expenses.PillarFutureYou) {
+				futureYou += r.spending[pillar]
+			} else {
+				spent += r.spending[pillar]
+			}
+		}
+		if r.salary != nil {
+			salaries += *r.salary
+			budgets++
+		}
+	}
+	for _, m := range in.window {
+		if !used[m] {
+			out.monthsWithoutSpending = append(out.monthsWithoutSpending, m)
+		}
+	}
+
+	if months := float64(len(in.records)); months > 0 {
+		out.futureYou = futureYou / months
+		if !out.spendingEntered {
+			average := spent / months
+			out.spending = &average
+			for _, cost := range in.yearly {
+				if !hasData[cost.month] {
+					out.yearlyNotInSpending += cost.amount / 12
+				}
+			}
+		}
+	}
+	if !out.incomeEntered {
+		salary := in.latestSalary
+		if budgets > 0 {
+			average := salaries / float64(budgets)
+			salary = &average
+		}
+		if salary != nil && *salary > 0 {
+			out.income = salary
+		}
+	}
+	if out.income != nil && out.spending != nil {
+		amount := *out.income - *out.spending - out.yearlyNotInSpending
+		out.amount = &amount
+	}
+	return out
+}
+
+// typicalMonth is a month as the budget plans it, next to the real number. All
+// amounts are monthly and in the plan's currency.
+type typicalMonth struct {
+	takeHome, fundamentals, fun, other float64
+	left                               float64 // before Future You
+	gap                                float64 // how much more is left than in reality
+	yearlyCosts                        float64 // all yearly costs, per month
+	notFound                           float64 // the gap that yearly costs do not explain
+	matchesYear                        bool    // reality leaves as much, or more
+}
+
+// against completes the planned month with the real number and the yearly costs.
+func (m typicalMonth) against(real float64, yearly []yearlyCost) typicalMonth {
+	for _, cost := range yearly {
+		m.yearlyCosts += cost.amount / 12
+	}
+	m.left = m.takeHome - m.fundamentals - m.fun - m.other
+	noise := needNoise(m.takeHome)
+	if m.gap = m.left - real; math.Abs(m.gap) <= noise {
+		m.gap = 0
+	}
+	if m.notFound = m.gap - m.yearlyCosts; m.notFound <= noise {
+		m.notFound = 0
+	}
+	m.matchesYear = m.gap <= 0
+	return m
+}
+
+// canonicalPillar is a stored pillar as the expenses feature reads it.
+func canonicalPillar(raw string) string {
+	if p, ok := expenses.ParsePillar(raw); ok {
+		return string(p)
+	}
+	return raw
+}
+
+// nearestBudget is the budget closest to month m, the earlier one of two as
+// close, or nil. budgets are oldest first.
+func nearestBudget(budgets []goalplanningdb.ListPlanBudgetsRow, m calendarMonth) *goalplanningdb.ListPlanBudgetsRow {
+	var nearest *goalplanningdb.ListPlanBudgetsRow
+	best := 0
+	for i := range budgets {
+		distance := abs(int(monthOf(budgets[i].MonthStart) - m))
+		if nearest == nil || distance < best {
+			nearest, best = &budgets[i], distance
+		}
+	}
+	return nearest
+}
+
+// latestBudget is the budget of month m, else the last one before it, or nil.
+// budgets are oldest first.
+func latestBudget(budgets []goalplanningdb.ListPlanBudgetsRow, m calendarMonth) *goalplanningdb.ListPlanBudgetsRow {
+	var latest *goalplanningdb.ListPlanBudgetsRow
+	for i := range budgets {
+		if monthOf(budgets[i].MonthStart) <= m {
+			latest = &budgets[i]
+		}
+	}
+	return latest
+}
+
+// loadRecords reads the finished months that have expenses, oldest first, and
+// the salary of the current or latest past budget. Expenses do not store their
+// currency: it is their month's budget's, else the nearest budget's, else the
+// plan's. A month in a currency without a rate is left out.
+func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Time, c *converter) (records []monthRecord, latestSalary *float64, err error) {
+	budgets, err := s.q.ListPlanBudgets(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	thisMonth := monthOf(now)
+	rows, err := s.q.ListMonthlySpending(ctx, goalplanningdb.ListMonthlySpendingParams{
+		UserID: userID, FromDay: finishedMonths(now)[0].start(), BeforeDay: thisMonth.start(),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	for len(rows) > 0 {
+		r := monthRecord{month: calendarMonth(rows[0].Month), spending: map[string]float64{}}
+		currency := c.to
+		budget := nearestBudget(budgets, r.month)
+		if budget != nil {
+			currency = budget.CurrencyCode
+		}
+		r.currencyGuessed = budget == nil || monthOf(budget.MonthStart) != r.month
+		if !r.currencyGuessed {
+			salary, _, err := c.into(ctx, budget.NetSalary, currency)
+			if err != nil {
+				return nil, nil, err
+			}
+			r.salary = &salary
+		}
+		hasRate := true
+		for len(rows) > 0 && calendarMonth(rows[0].Month) == r.month {
+			spent, ok, err := c.into(ctx, rows[0].Spent, currency)
+			if err != nil {
+				return nil, nil, err
+			}
+			hasRate = ok
+			r.spending[canonicalPillar(rows[0].Pillar)] += spent
+			rows = rows[1:]
+		}
+		if hasRate {
+			records = append(records, r)
+		}
+	}
+	if budget := latestBudget(budgets, thisMonth); budget != nil {
+		salary, ok, err := c.into(ctx, budget.NetSalary, budget.CurrencyCode)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			latestSalary = &salary
+		}
+	}
+	return records, latestSalary, nil
+}
+
+// loadTypicalMonth is the current budget, else the latest past one, next to the
+// real number. It is nil without a budget, without a real number, or when the
+// budget's currency has no rate.
+func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, real *float64, yearly []yearlyCost) (*typicalMonth, error) {
+	if real == nil {
+		return nil, nil
+	}
+	budgets, err := s.q.ListPlanBudgets(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	budget := latestBudget(budgets, monthOf(now))
+	if budget == nil {
+		return nil, nil
+	}
+	var m typicalMonth
+	var ok bool
+	if m.takeHome, ok, err = c.into(ctx, budget.NetSalary, budget.CurrencyCode); err != nil || !ok {
+		return nil, err
+	}
+	items, err := s.q.ListPlannedByPillar(ctx, goalplanningdb.ListPlannedByPillarParams{UserID: userID, SnapshotID: budget.ID})
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		planned, _, err := c.into(ctx, item.Planned, budget.CurrencyCode)
+		if err != nil {
+			return nil, err
+		}
+		switch canonicalPillar(item.Pillar) {
+		case string(expenses.PillarFutureYou):
+		case string(expenses.PillarFundamentals):
+			m.fundamentals += planned
+		case string(expenses.PillarFun):
+			m.fun += planned
+		default:
+			m.other += planned
+		}
+	}
+	m = m.against(*real, yearly)
+	return &m, nil
+}

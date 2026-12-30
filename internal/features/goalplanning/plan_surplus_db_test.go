@@ -1,0 +1,356 @@
+package goalplanning
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"norviq-api/internal/features/expenses"
+	"norviq-api/internal/features/portfolio"
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/server"
+	"norviq-api/internal/store/goalplanningdb"
+	"norviq-api/internal/testutil"
+
+	"github.com/google/uuid"
+)
+
+// planNow is in January 2027, so the window is the year 2026.
+var planNow = time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)
+
+type planEnv struct {
+	*testutil.App
+	t    *testing.T
+	s    *service
+	user uuid.UUID
+}
+
+func newPlanEnv(t *testing.T) *planEnv {
+	t.Helper()
+	app := testutil.NewApp(t, []server.Feature{Feature{}})
+	return &planEnv{
+		App: app, t: t, user: app.CreateUser("sarah@example.com"),
+		// Every instant must come from the now argument.
+		s: &service{db: app.Deps.DB, q: goalplanningdb.New(app.Deps.DB), now: func() time.Time {
+			t.Error("the plan read the clock")
+			return time.Time{}
+		}},
+	}
+}
+
+func (e *planEnv) exec(sql string, args ...any) {
+	e.t.Helper()
+	if _, err := e.Deps.DB.Exec(context.Background(), sql, args...); err != nil {
+		e.t.Fatalf("exec %s: %v", sql, err)
+	}
+}
+
+func (e *planEnv) budget(m, currency string, salary float64) uuid.UUID {
+	e.t.Helper()
+	id := uuid.New()
+	e.exec(`INSERT INTO budget_snapshots (id, user_id, month_start, net_salary, target_shares, currency_code)
+		VALUES ($1, $2, $3, $4, '{}', $5)`, id, e.user, month(e.t, m).start(), salary, currency)
+	return id
+}
+
+// split is how an amount is shared: "personal" or "shared", and the own share.
+type split struct {
+	mode  string
+	share float64
+}
+
+var (
+	personal = split{"personal", 100}
+	// A personal amount counts in full, whatever share is stored with it.
+	personalWithShare = split{"personal", 30}
+	shared40          = split{"shared", 40}
+)
+
+func (e *planEnv) planned(snapshot uuid.UUID, pillar string, value float64, s split) {
+	e.t.Helper()
+	e.exec(`INSERT INTO budget_plan_items (id, snapshot_id, user_id, title, planned_amount, pillar, split_mode, user_share_percent)
+		VALUES ($1, $2, $3, 'Item', $4, $5, $6, $7)`, uuid.New(), snapshot, e.user, value, pillar, s.mode, s.share)
+}
+
+func (e *planEnv) spent(day, pillar string, value float64, s split) {
+	e.t.Helper()
+	e.exec(`INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on, split_mode, user_share_percent)
+		VALUES ($1, $2, 'Expense', $3, $4, $5::date, $6, $7)`, uuid.New(), e.user, value, pillar, day, s.mode, s.share)
+}
+
+func (e *planEnv) rate(day, quote, rate string) {
+	e.t.Helper()
+	e.exec(`INSERT INTO fx_daily_rates (id, date, base, quote, rate) VALUES ($1, $2::date, 'EUR', $3, $4::numeric)`, uuid.New(), day, quote, rate)
+}
+
+func (e *planEnv) records(c *converter) ([]monthRecord, *float64) {
+	e.t.Helper()
+	records, latest, err := e.s.loadRecords(context.Background(), e.user, planNow, c)
+	if err != nil {
+		e.t.Fatalf("loadRecords: %v", err)
+	}
+	return records, latest
+}
+
+func (e *planEnv) typical(c *converter, real *float64, yearly ...yearlyCost) *typicalMonth {
+	e.t.Helper()
+	got, err := e.s.loadTypicalMonth(context.Background(), e.user, planNow, c, real, yearly)
+	if err != nil {
+		e.t.Fatalf("loadTypicalMonth: %v", err)
+	}
+	return got
+}
+
+func euros() *converter { return newConverter(fx.Passthrough{}, "EUR", planNow) }
+
+func recordMonths(records []monthRecord) []calendarMonth {
+	var out []calendarMonth
+	for _, r := range records {
+		out = append(out, r.month)
+	}
+	return out
+}
+
+func expectSpending(t *testing.T, r monthRecord, want map[string]float64) {
+	t.Helper()
+	for pillar := range r.spending {
+		if _, ok := want[pillar]; !ok {
+			t.Errorf("%s: unexpected pillar %q: %v", r.month, pillar, r.spending[pillar])
+		}
+	}
+	for pillar, v := range want {
+		if !closeTo(r.spending[pillar], v) {
+			t.Errorf("%s: %s = %v, want %v", r.month, pillar, r.spending[pillar], v)
+		}
+	}
+}
+
+func TestRecordsMatchMonthlyReports(t *testing.T) {
+	e := newPlanEnv(t)
+	for i, m := range []string{"2026-10", "2026-11", "2026-12"} {
+		e.budget(m, "EUR", 3000+100*float64(i))
+		extra := float64(i) * 10.1
+		e.spent(m+"-01", "fundamentals", 900.55+extra, personal)
+		e.spent(m+"-28", "Fundamentals", 12.3, personalWithShare)
+		e.spent(m+"-15", "fundamentals", 333.33, shared40)
+		e.spent(m+"-15", "fun", 80, shared40)
+		e.spent(m+"-15", "fun", 19.99+extra, personal)
+		e.spent(m+"-20", "future_you", 200, personal)
+		e.spent(m+"-20", "futureYou", 50, shared40)
+		e.spent(m+"-21", "Pet care", 45.5, personal)
+		e.spent(m+"-22", "--", 7, personal) // no canonical form
+	}
+	svc, err := expenses.SharedService(e.Deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := month(t, "2026-01").start(), month(t, "2027-01").start().AddDate(0, 0, -1)
+	reports, err := svc.GetMonthlyReports(context.Background(), e.Deps.DB, e.user, &from, &to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _ := e.records(euros())
+	if len(reports) != 3 || len(records) != 3 {
+		t.Fatalf("%d reports and %d records, want 3 of each", len(reports), len(records))
+	}
+	for i, r := range records {
+		report := reports[i]
+		if r.month.String() != report.MonthStart[:7] {
+			t.Fatalf("record %s against report %s", r.month, report.MonthStart)
+		}
+		total := 0.0
+		for _, v := range r.spending {
+			total += v
+		}
+		if !closeTo(total, report.MyActual) {
+			t.Errorf("%s: total %v, want %v", r.month, total, report.MyActual)
+		}
+		// The report also lists the standard pillars without spending.
+		want := map[string]float64{}
+		for pillar, v := range report.MyPillarActuals {
+			if v != 0 {
+				want[pillar] = v
+			}
+		}
+		expectSpending(t, r, want)
+		if want["futureYou"] != 220 || want["petCare"] != 45.5 || want["--"] != 7 {
+			t.Errorf("%s: the report has %v", r.month, want)
+		}
+		expectAmount(t, r.month.String()+" salary", r.salary, &report.Salary)
+		if r.currencyGuessed {
+			t.Errorf("%s: currency guessed despite a budget", r.month)
+		}
+	}
+}
+
+func TestMonthWithoutBudgetStillCounts(t *testing.T) {
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	e := newPlanEnv(t)
+	e.rate("2027-01-15", "USD", "1.25")
+	e.budget("2026-03", "USD", 2500)
+	e.budget("2026-07", "EUR", 3000)
+	for _, day := range []string{"2026-01-10", "2026-03-10", "2026-05-10", "2026-06-10", "2026-12-10"} {
+		e.spent(day, "fun", 100, personal)
+	}
+	records, _ := e.records(newConverter(portfolio.RatesFor(e.Deps.DB), "EUR", planNow))
+	want := []struct {
+		month   string
+		fun     float64
+		salary  *float64
+		guessed bool
+	}{
+		{"2026-01", 80, nil, true}, // March is the nearest budget
+		{"2026-03", 80, amount(2000), false},
+		{"2026-05", 80, nil, true},  // March and July are as near: the earlier one
+		{"2026-06", 100, nil, true}, // July is nearer
+		{"2026-12", 100, nil, true},
+	}
+	if len(records) != len(want) {
+		t.Fatalf("records for %v", monthTexts(recordMonths(records)))
+	}
+	for i, w := range want {
+		r := records[i]
+		if r.month.String() != w.month || r.currencyGuessed != w.guessed || !sameAmount(r.salary, w.salary) {
+			t.Errorf("record %d = %s, guessed %v, salary %v, want %+v", i, r.month, r.currencyGuessed, show(r.salary), w)
+		}
+		expectSpending(t, r, map[string]float64{"fun": w.fun})
+	}
+	got := surplus(surplusInput{records: records, window: finishedMonths(planNow)})
+	expectMonths(t, "monthsWithGuessedCurrency", got.monthsWithGuessedCurrency, "2026-01", "2026-05", "2026-06", "2026-12")
+}
+
+func TestNoBudgetAtAll(t *testing.T) {
+	e := newPlanEnv(t)
+	e.spent("2026-12-10", "fun", 100, personal)
+	c := euros()
+	records, latest := e.records(c)
+	if len(records) != 1 || !records[0].currencyGuessed || records[0].salary != nil || latest != nil {
+		t.Fatalf("records %+v, latest salary %v", records, show(latest))
+	}
+	expectSpending(t, records[0], map[string]float64{"fun": 100}) // in the plan currency
+	if got := e.typical(c, amount(500)); got != nil {
+		t.Errorf("typical month without a budget = %+v, want nil", got)
+	}
+}
+
+func TestCurrentMonthNeverCounts(t *testing.T) {
+	e := newPlanEnv(t)
+	e.budget("2026-12", "EUR", 3000)
+	e.budget("2027-01", "EUR", 3200)
+	e.budget("2027-02", "EUR", 9000)
+	e.spent("2025-12-31", "fun", 1, personal)
+	e.spent("2026-01-01", "fun", 10, personal)
+	e.spent("2026-12-31", "fun", 100, personal)
+	e.spent("2027-01-01", "fun", 1000, personal)
+	e.spent("2027-02-01", "fun", 10000, personal)
+	other := e.CreateUser("other@example.com")
+	e.exec(`INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on) VALUES ($1, $2, 'Theirs', 5, 'fun', '2026-06-10')`, uuid.New(), other)
+
+	records, latest := e.records(euros())
+	expectMonths(t, "months", recordMonths(records), "2026-01", "2026-12")
+	if len(records) == 2 {
+		expectSpending(t, records[0], map[string]float64{"fun": 10})
+		expectSpending(t, records[1], map[string]float64{"fun": 100})
+	}
+	// This month's salary is known; next month's budget is only a plan.
+	expectAmount(t, "latest salary", latest, amount(3200))
+}
+
+func TestCopiedSalaryMonthsNeverCount(t *testing.T) {
+	e := newPlanEnv(t)
+	for _, m := range finishedMonths(planNow) {
+		e.budget(m.String(), "EUR", 3260)
+	}
+	records, latest := e.records(euros())
+	if len(records) != 0 {
+		t.Errorf("records for %v, want none", monthTexts(recordMonths(records)))
+	}
+	expectAmount(t, "latest salary", latest, amount(3260))
+	got := surplus(surplusInput{records: records, latestSalary: latest, window: finishedMonths(planNow)})
+	expectAmount(t, "amount", got.amount, nil)
+}
+
+func TestSpendingInAnotherCurrency(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		flag     string
+		withRate bool
+		counts   bool
+	}{
+		{"with a rate", "true", true, true},
+		{"without a rate", "true", false, false},
+		{"valuation off", "false", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FX_VALUATION_ENABLED", tc.flag)
+			e := newPlanEnv(t)
+			if tc.withRate {
+				e.rate("2026-11-30", "USD", "2") // the month's own rate is not used
+				e.rate("2027-01-15", "USD", "1.25")
+			}
+			november := e.budget("2026-11", "USD", 3000)
+			e.planned(november, "fun", 1000, personal)
+			e.spent("2026-11-10", "fun", 1250, personal)
+			e.budget("2026-10", "EUR", 3000)
+			e.spent("2026-10-10", "fun", 500, personal)
+
+			c := newConverter(portfolio.RatesFor(e.Deps.DB), "EUR", planNow)
+			records, latest := e.records(c)
+			typical := e.typical(c, amount(100))
+			if !tc.counts {
+				expectMonths(t, "months", recordMonths(records), "2026-10")
+				expectAmount(t, "latest salary", latest, nil)
+				if typical != nil {
+					t.Errorf("typical month = %+v, want nil", typical)
+				}
+				if got := c.missing(); !slices.Equal(got, []string{"USD"}) || c.approximate() {
+					t.Errorf("missing %v, approximate %v, want USD, false", got, c.approximate())
+				}
+				return
+			}
+			expectMonths(t, "months", recordMonths(records), "2026-10", "2026-11")
+			if len(records) == 2 {
+				expectSpending(t, records[1], map[string]float64{"fun": 1000})
+				expectAmount(t, "salary", records[1].salary, amount(2400))
+			}
+			expectAmount(t, "latest salary", latest, amount(2400))
+			if typical == nil || !closeTo(typical.takeHome, 2400) || !closeTo(typical.fun, 800) {
+				t.Errorf("typical month = %+v, want take-home 2400 and Fun 800", typical)
+			}
+			if len(c.missing()) != 0 || !c.approximate() {
+				t.Errorf("missing %v, approximate %v, want none, true", c.missing(), c.approximate())
+			}
+		})
+	}
+}
+
+func TestTypicalMonthSarah(t *testing.T) {
+	e := newPlanEnv(t)
+	past := e.budget("2026-12", "EUR", 3260)
+	e.planned(past, "fundamentals", 1000, personalWithShare)
+	e.planned(past, "Fundamentals", 1865, shared40) // 746
+	e.planned(past, "fun", 750, personal)
+	e.planned(past, "future_you", 400, personal)
+	e.planned(e.budget("2026-11", "EUR", 1), "fun", 1, personal)
+	e.planned(e.budget("2027-02", "EUR", 2), "fun", 2, personal)
+
+	got := e.typical(euros(), amount(514), yearlyCost{name: "Car insurance", amount: 600, month: 3})
+	want := typicalMonth{takeHome: 3260, fundamentals: 1746, fun: 750, left: 764, gap: 250, yearlyCosts: 50, notFound: 200}
+	if got == nil || *got != want {
+		t.Fatalf("typical month = %+v, want %+v", got, want)
+	}
+	if got := e.typical(euros(), nil); got != nil {
+		t.Errorf("typical month without a real number = %+v, want nil", got)
+	}
+
+	// This month's budget comes before the latest past one.
+	current := e.budget("2027-01", "EUR", 3000)
+	e.planned(current, "fun", 500, personal)
+	e.planned(current, "pets", 300, shared40)
+	got = e.typical(euros(), amount(514))
+	want = typicalMonth{takeHome: 3000, fun: 500, other: 120, left: 2380, gap: 1866, notFound: 1866}
+	if got == nil || *got != want {
+		t.Errorf("typical month = %+v, want %+v", got, want)
+	}
+}

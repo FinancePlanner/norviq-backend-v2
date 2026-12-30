@@ -74,18 +74,16 @@ func (h *handlers) comparison(c *echo.Context) error {
 		return err
 	}
 	lang := marketbrief.ResolveLanguage(httpx.QueryString(c, "lang"))
-	// Not canceled when the caller leaves or a company is refused: what is
-	// asked for may be shared with another request, and is kept for the next.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request().Context()), comparisonTimeout)
+	ctx, cancel := context.WithTimeout(c.Request().Context(), comparisonTimeout)
 	defer cancel()
 
 	columns := make([]figures, len(symbols))
 	logos := make([][]byte, len(symbols))
-	var g errgroup.Group
+	g, gctx := errgroup.WithContext(ctx)
 	for i, symbol := range symbols {
 		g.Go(func() (err error) {
-			if columns[i], err = companyFigures(ctx, symbol, h.reports, h.companies, h.now()); err == nil {
-				logos[i] = h.logos.get(ctx, columns[i].logo)
+			if columns[i], err = companyFigures(gctx, symbol, h.reports, h.companies, h.now()); err == nil {
+				logos[i] = h.logos.get(gctx, columns[i].logo)
 			}
 			return err
 		})
@@ -111,27 +109,26 @@ func (h *handlers) comparison(c *echo.Context) error {
 }
 
 // pricedSession is the trading day all prices are of, as of the oldest one.
-// Prices of different days are an error: one of them is late, or, days behind,
-// of a company that is no longer traded.
+// Prices of different days are an error, and so are those from before the last
+// session that has ended: the market data service answers with old ones when
+// its provider fails.
 func pricedSession(columns []figures, now time.Time) (session, error) {
 	ny := newYork()
-	oldest, newest := 0, 0
+	from, to := columns[0].pricedAt, columns[0].pricedAt
 	for i := range columns {
-		if columns[i].pricedAt.Before(columns[oldest].pricedAt) {
-			oldest = i
-		}
-		if columns[i].pricedAt.After(columns[newest].pricedAt) {
-			newest = i
+		if t := columns[i].pricedAt; t.Before(from) {
+			from = t
+		} else if t.After(to) {
+			to = t
 		}
 	}
-	from, to := columns[oldest].pricedAt.In(ny), columns[newest].pricedAt.In(ny)
+	from, to = from.In(ny), to.In(ny)
 	s := session{day: from.Format(time.DateOnly), fetched: from}
 	if s.day != to.Format(time.DateOnly) {
-		// Longer than any closed weekend.
-		if to.Sub(from) > 5*24*time.Hour {
-			return session{}, &errNotCovered{columns[oldest].symbol, "it has not traded since " + s.day}
-		}
 		return session{}, errors.New("prices are of different days")
+	}
+	if s.day < lastSession(now) {
+		return session{}, errors.New("prices are old: " + s.day)
 	}
 	end := marketbrief.NYSEClose(s.day)
 	s.over = !now.Before(end.Add(settleTime))
@@ -141,6 +138,18 @@ func pricedSession(columns []figures, now time.Time) (session, error) {
 		s.fetched = now.In(ny)
 	}
 	return s, nil
+}
+
+// lastSession is the newest trading day that has ended by now.
+func lastSession(now time.Time) string {
+	day := now.In(newYork())
+	for {
+		d := day.Format(time.DateOnly)
+		if marketbrief.NYSETradingDay(d) && !now.Before(marketbrief.NYSEClose(d).Add(settleTime)) {
+			return d
+		}
+		day = day.AddDate(0, 0, -1)
+	}
 }
 
 func buildComparison(columns []figures, logos [][]byte, s session, lang string) export.MarketImage {

@@ -49,6 +49,9 @@ type Service struct {
 	largeCapsFlight       singleflight.Group
 }
 
+// sharedFetchTimeout ends a fetch that several callers wait for.
+const sharedFetchTimeout = 20 * time.Second
+
 // ProviderYahoo is the provider name stored with Yahoo's daily bars.
 const ProviderYahoo = "yahoo"
 
@@ -860,6 +863,9 @@ func (s *Service) BasicFinancials(ctx context.Context, rawSymbol string) (BasicF
 		}
 	}
 	v, err, _ := s.basicFinancialsFlight.Do(providerName+":"+symbol, func() (any, error) {
+		// The first caller may leave while others wait for the same answer.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedFetchTimeout)
+		defer cancel()
 		return s.fetchBasicFinancials(ctx, symbol, providerName, key)
 	})
 	if err == nil {

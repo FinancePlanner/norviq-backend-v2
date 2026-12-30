@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,12 +75,10 @@ func companyFigures(ctx context.Context, symbol string, reports ReportSource, co
 		profile marketdata.CompanyProfileResponse
 		basics  marketdata.BasicFinancialsResponse
 	)
-	// A failure does not cancel the others: they may be shared with another
-	// request.
-	var g errgroup.Group
-	g.Go(func() (err error) { quote, err = companies.Quote(ctx, symbol); return err })
-	g.Go(func() (err error) { profile, err = companies.Profile(ctx, symbol); return err })
-	g.Go(func() (err error) { basics, err = companies.BasicFinancials(ctx, symbol); return err })
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { quote, err = companies.Quote(gctx, symbol); return err })
+	g.Go(func() (err error) { profile, err = companies.Profile(gctx, symbol); return err })
+	g.Go(func() (err error) { basics, err = companies.BasicFinancials(gctx, symbol); return err })
 	if err := g.Wait(); err != nil {
 		if e, ok := errors.AsType[*httpx.Error](err); ok && e.Status == http.StatusNotFound {
 			return refuse(e.Reason)
@@ -143,27 +142,25 @@ func within(v, reference, share float64) bool {
 
 // plausibleValue reports that price times shares is the market value one of
 // the stated ones says. Those may be a day old, so the previous close may fit
-// in place of the price, unless the two are so far apart that the shares were
-// split in between.
+// in place of the price. After a move that looks like a split that proves
+// nothing: the shares may be those from before it.
 func plausibleValue(q marketdata.QuoteResponse, shares float64, stated ...float64) bool {
 	if q.CurrentPrice <= 0 || shares <= 0 {
 		return false
 	}
-	prices := []float64{q.CurrentPrice}
-	if q.PreviousClose != nil {
-		if !within(q.CurrentPrice, *q.PreviousClose, 0.4) {
-			return false
-		}
-		prices = append(prices, *q.PreviousClose)
+	fits := func(price float64) bool {
+		return slices.ContainsFunc(stated, func(value float64) bool { return within(price*shares, value, sameValue) })
 	}
-	for _, price := range prices {
-		for _, value := range stated {
-			if within(price*shares, value, sameValue) {
-				return true
-			}
-		}
-	}
-	return false
+	return fits(q.CurrentPrice) ||
+		q.PreviousClose != nil && !likeSplit(q.CurrentPrice, *q.PreviousClose) && fits(*q.PreviousClose)
+}
+
+// likeSplit reports a move of more than 40%, or one that fits a split of three
+// for two, four for three or five for four.
+func likeSplit(price, previous float64) bool {
+	return !within(price, previous, 0.4) || slices.ContainsFunc([]float64{2.0 / 3, 3.0 / 4, 4.0 / 5}, func(ratio float64) bool {
+		return within(price, previous*ratio, 0.02)
+	})
 }
 
 // Banks and brokers state their revenue after the interest they pay, the
@@ -193,17 +190,11 @@ func pickRevenue(amounts []filings.Amount, reference float64, industry string, f
 		return 0, false
 	}
 	for _, fits := range rules {
+		// The preferred tag first, with either figure: a part of the revenue
+		// may be as large now as the whole was a quarter earlier.
 		for _, a := range amounts {
-			if a.Value > 0 && fits(a, a.Value) {
-				return a.Value, true
-			}
-		}
-		if !fresh {
-			continue
-		}
-		for _, a := range amounts {
-			// One quarter does not change a year's revenue by more than this.
-			if a.Before != nil && fits(a, *a.Before) && within(a.Value, *a.Before, 0.3) {
+			// One quarter does not change a year's revenue by more than 30%.
+			if a.Value > 0 && (fits(a, a.Value) || fresh && a.Before != nil && fits(a, *a.Before) && within(a.Value, *a.Before, 0.3)) {
 				return a.Value, true
 			}
 		}
@@ -222,12 +213,7 @@ func pickNetIncome(amounts []filings.Amount, reference float64, fresh bool) (flo
 		return v <= 0 && a.Tag != filings.TagProfitLoss
 	}
 	for _, a := range amounts {
-		if fits(a, a.Value) {
-			return a.Value, true
-		}
-	}
-	for _, a := range amounts {
-		if fresh && a.Before != nil && fits(a, *a.Before) {
+		if fits(a, a.Value) || fresh && a.Before != nil && fits(a, *a.Before) {
 			return a.Value, true
 		}
 	}

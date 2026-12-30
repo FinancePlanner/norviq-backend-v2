@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,6 +268,7 @@ func TestCompanyFigures(t *testing.T) {
 			*f.profile.MarketCapitalization /= 1.25
 			*f.profile.ShareOutstanding /= 1.25
 		}, true},
+		"a small split, likewise":                   {func(f *firm) { f.quote.CurrentPrice, f.quote.PreviousClose = 100/1.5, ptr(100.0) }, false},
 		"a split, with yesterday's price as it was": {func(f *firm) { f.quote.CurrentPrice, f.quote.PreviousClose = 10, ptr(100.0) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -331,9 +331,11 @@ func TestPickRevenue(t *testing.T) {
 		"no sales yet":                 {[]filings.Amount{a(filings.TagRevenues, 0)}, 0, "", false, 0},
 		// The older figure of a part does not beat the newest total.
 		"the newest figure first": {[]filings.Amount{before(filings.TagRevenues, 97, 104), before(contracts, 88, 99)}, 99, "", true, 97},
-		"a quarter behind":        {[]filings.Amount{before(filings.TagRevenues, 120, 100)}, 100, "", true, 120},
-		"but not for long":        {[]filings.Amount{before(filings.TagRevenues, 120, 100)}, 100, "", false, 0},
-		"nor by any amount":       {[]filings.Amount{before(filings.TagRevenues, 300, 100)}, 100, "", true, 0},
+		// A part may be as large now as the whole was a quarter earlier.
+		"nor a part":        {[]filings.Amount{before(filings.TagRevenues, 120, 100), before(contracts, 100, 84)}, 100, "", true, 120},
+		"a quarter behind":  {[]filings.Amount{before(filings.TagRevenues, 120, 100)}, 100, "", true, 120},
+		"but not for long":  {[]filings.Amount{before(filings.TagRevenues, 120, 100)}, 100, "", false, 0},
+		"nor by any amount": {[]filings.Amount{before(filings.TagRevenues, 300, 100)}, 100, "", true, 0},
 	} {
 		if got, ok := pickRevenue(c.amounts, c.reference, c.industry, c.fresh); ok != (c.want != 0) || ok && got != c.want {
 			t.Errorf("%s: %v %v, want %v", name, got, ok, c.want)
@@ -349,7 +351,8 @@ func TestPickNetIncome(t *testing.T) {
 		fresh     bool
 		want      float64 // 0: refused
 	}{
-		"the shareholders' part":            {[]filings.Amount{{Tag: own, Value: 3.56}, {Tag: filings.TagProfitLoss, Value: 6.86}}, 3.5, false, 3.56},
+		"the shareholders' part":                       {[]filings.Amount{{Tag: own, Value: 3.56}, {Tag: filings.TagProfitLoss, Value: 6.86}}, 3.5, false, 3.56},
+		"a quarter behind, not the other owners' part": {[]filings.Amount{{Tag: own, Value: 80, Before: ptr(90.0)}, {Tag: filings.TagProfitLoss, Value: 88, Before: ptr(99.0)}}, 90, true, 80},
 		"a loss":                            {[]filings.Amount{{Tag: own, Value: -3}}, 0, false, -3},
 		"a loss with other owners' part":    {[]filings.Amount{{Tag: filings.TagProfitLoss, Value: -3}}, 0, false, 0},
 		"a profit the provider knows not":   {[]filings.Amount{{Tag: own, Value: 40, Before: ptr(38.0)}}, 0, true, 0},
@@ -416,17 +419,16 @@ func TestPricedSession(t *testing.T) {
 		"during the day, the oldest": {[]string{"2026-12-28 14:05", "2026-12-28 14:03"}, "2026-12-28 14:06", "28 December 2026, 14:03 New York, market open"},
 		"an old price is no close":   {[]string{"2026-12-28 16:00", "2026-12-28 11:00"}, "2026-12-28 18:00", "28 December 2026, 11:00 New York"},
 		"different days":             {[]string{"2026-12-28 16:00", "2026-12-24 13:00"}, "2026-12-28 18:00", ""},
-		"no longer traded":           {[]string{"2026-12-28 16:00", "2026-11-13 16:00"}, "2026-12-28 18:00", "S1"},
+		"both old, as in an outage":  {[]string{"2026-12-21 16:00", "2026-12-21 16:00"}, "2026-12-28 11:00", ""},
+		"yesterday's, before trades": {[]string{"2026-12-24 13:00", "2026-12-24 13:00"}, "2026-12-28 09:31", "Close of 24 December 2026"},
 	} {
 		var columns []figures
-		for i, p := range c.prices {
-			columns = append(columns, figures{symbol: "S" + strconv.Itoa(i), pricedAt: ny(t, p)})
+		for _, p := range c.prices {
+			columns = append(columns, figures{pricedAt: ny(t, p)})
 		}
 		s, err := pricedSession(columns, ny(t, c.now))
 		got := ""
-		if e, ok := errors.AsType[*errNotCovered](err); ok {
-			got = e.symbol
-		} else if err == nil {
+		if err == nil {
 			got = s.dateLine(wordsEN)
 		}
 		if got != c.want {

@@ -55,6 +55,14 @@ func TestTwelveMonths(t *testing.T) {
 		},
 		"last year's part again, unchanged": {append(year(), again(280)), "2026-09-30", 540, true},
 		// A unit was sold: the year still has it, last year's part no longer.
+		// Sold before the annual report: that one has the year without the unit,
+		// and the year before restated the same way.
+		"a year that was filed without the unit": {
+			append(year(), again(180),
+				fact{Start: "2024-01-01", End: "2024-12-31", Value: 380, Form: "10-K", Filed: "2024-12-31"},
+				fact{Start: "2024-01-01", End: "2024-12-31", Value: 280, Form: "10-K", Filed: "2025-12-31"}),
+			"2026-09-30", 400 + 420 - 180, true,
+		},
 		"last year's part without a unit": {append(year(), again(180)), "2026-09-30", 0, false},
 		"and the year without it": {
 			append(year(), again(180), fact{Start: "2025-01-01", End: "2025-12-31", Value: 270, Form: "10-K/A", Filed: "2026-11-20"}),

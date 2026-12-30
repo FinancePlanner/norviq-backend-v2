@@ -2601,12 +2601,11 @@ paths:
           description: >-
             A company is not covered (code `comparison_not_covered`);
             `details.symbol` names it. Its main figures are missing, in doubt
-            or restated since its last annual report, or its shares no longer
-            trade
+            or restated since its last annual report
         '429':
           description: Too many requests
         '502':
-          description: Company figures or prices are temporarily unavailable
+          description: Company figures or current prices of one trading day are temporarily unavailable
         '503':
           description: Too many images are being drawn; try again shortly
   /v1/market/share/{card}:

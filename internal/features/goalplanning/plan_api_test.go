@@ -1761,7 +1761,6 @@ func TestSettings(t *testing.T) {
 	}
 }
 
-// The user confirms the figure they saw, so they send it.
 // Two saves at the same moment each keep what the other one changed. The first
 // save of a user has no row to lock yet.
 func TestSettingsSavedAtTheSameTime(t *testing.T) {
@@ -1796,6 +1795,7 @@ func TestSettingsSavedAtTheSameTime(t *testing.T) {
 	save(int(a.Deps.DB.Config().MaxConns))
 }
 
+// The user confirms the figure they saw, so they send it.
 func TestConfirmTheBudgetsIncome(t *testing.T) {
 	a, _, _ := sarah(t)
 	for method, path := range map[string]string{http.MethodPut: settingsPath, http.MethodPost: previewPath} {

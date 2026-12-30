@@ -10229,9 +10229,11 @@ paths:
       operationId: listFinancialGoalSuggestions
       tags: [GoalPlanning]
       description: >
-        The proposed suggestions, stored for a day. A goal that changes its kind loses them. For a goal that
-        is projected as in the money plan there is no `increase_contribution` and no `reduce_contribution`,
-        because the plan shares the money that is there whatever the goal's own contribution.
+        The proposed suggestions, stored for a day. A goal that changes its kind loses them. A kind that was
+        accepted or dismissed is not proposed again for that goal until 7 days after that suggestion's
+        `createdAt`. For a goal that is projected as in the money plan there is no `increase_contribution` and
+        no `reduce_contribution`, because the plan shares the money that is there whatever the goal's own
+        contribution. Its stored suggestions are replaced as soon as they no longer fit the plan.
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Deterministic adjustment options, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/GoalSuggestion' } } } } } }
   /v1/financial-goals/{id}/suggestions/{suggestionId}/accept:
@@ -12481,20 +12483,32 @@ components:
           description: >
             Where the planned line is today. It starts from the starting capital when the goal is created, or
             when an invested goal becomes a savings goal.
-        projectedValueAtTarget: { type: number, format: double }
+        projectedValueAtTarget:
+          type: number
+          format: double
+          description: >
+            On the money plan, the value at the end of the month of the goal's date, or today's value when that
+            month is over.
         projectedCompletionDate:
           type: string
           format: date
           nullable: true
-          description: On the money plan, the last day of the month in which the goal is complete.
-        driftAmount: { type: number, format: double }
+          description: >
+            On the money plan, the last day of the month in which the goal is complete, or today when that day
+            is over.
+        driftAmount:
+          type: number
+          format: double
+          description: >
+            `projectedValueAtTarget` less `targetAmount`. On the money plan it is 0 or more for a goal that is
+            complete in time, unless the month of its date is over.
         driftMonths:
           type: integer
           nullable: true
           description: >
             Payments until the goal is complete, less those left up to its date. A savings goal or debt whose
-            date is in this month or over has one payment left. On the money plan the payments count from the
-            open month.
+            date is in this month or over has one payment left. On the money plan, the month in which the goal
+            is complete less the month of its date.
         driftState:
           type: string
           enum: [ahead, on_track, behind, complete, insufficient_data]

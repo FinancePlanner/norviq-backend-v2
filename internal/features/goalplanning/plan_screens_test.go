@@ -32,16 +32,25 @@ type queryLog struct {
 	mu     sync.Mutex
 	counts map[string]int
 	total  int
+	before func(name string) // called before a query runs, if set
 }
 
 var queryName = regexp.MustCompile(`-- name: (\w+)`)
 
 func (l *queryLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.total++
+	name := ""
 	if m := queryName.FindStringSubmatch(q.SQL); m != nil {
-		l.counts[m[1]]++
+		name = m[1]
+	}
+	l.mu.Lock()
+	l.total++
+	if name != "" {
+		l.counts[name]++
+	}
+	before := l.before
+	l.mu.Unlock()
+	if before != nil {
+		before(name)
 	}
 	return ctx
 }
@@ -333,7 +342,7 @@ func (a *planAPI) expectAgreement() {
 	for i := range items {
 		screens[items[i].ID] = items[i].Progress
 	}
-	compared, goals := 0, a.plan().Goals
+	today, compared, goals := a.now.Load().Format(time.DateOnly), 0, a.plan().Goals
 	for i := range goals {
 		g := &goals[i]
 		p := screens[g.ID]
@@ -351,7 +360,7 @@ func (a *planAPI) expectAgreement() {
 			if err != nil {
 				a.t.Fatal(err)
 			}
-			completion = finish.AddDate(0, 1, -1).Format(time.DateOnly)
+			completion = max(finish.AddDate(0, 1, -1).Format(time.DateOnly), today)
 			switch {
 			case *g.Late:
 				state = "behind"
@@ -364,9 +373,13 @@ func (a *planAPI) expectAgreement() {
 		if p.DriftState != state || text(p.ProjectedCompletionDate) != completion {
 			a.t.Errorf("%s: the screens say %s, %s; the plan %s, %s", g.Name, p.DriftState, text(p.ProjectedCompletionDate), state, completion)
 		}
-		last := p.Trajectory[len(p.Trajectory)-1].ProjectedValue
-		if !g.DatePassed && p.ProjectedValueAtTarget != last {
-			a.t.Errorf("%s: %v at its date, and the line ends at %v", g.Name, p.ProjectedValueAtTarget, last)
+		if g.TargetMonth > today[:7] {
+			if point := pointOf(a.t, p, g.TargetMonth); p.ProjectedValueAtTarget != point.ProjectedValue {
+				a.t.Errorf("%s: %v at its date, and the line has %v", g.Name, p.ProjectedValueAtTarget, point.ProjectedValue)
+			}
+		}
+		if g.TargetMonth >= today[:7] { // see TestDateThatIsOverInAnOpenMonth
+			expectNoContradiction(a.t, g.Name, p)
 		}
 		if p.DriftAmount != p.ProjectedValueAtTarget-p.TargetAmount {
 			a.t.Errorf("%s: drift %v of %v", g.Name, p.DriftAmount, p.ProjectedValueAtTarget)
@@ -374,6 +387,45 @@ func (a *planAPI) expectAgreement() {
 	}
 	if compared == 0 {
 		a.t.Error("no goal was compared")
+	}
+}
+
+// expectNoContradiction compares the state, the months and the amount of a drift.
+func expectNoContradiction(t *testing.T, name string, p goalplanning.Progress) {
+	t.Helper()
+	months := 0
+	if p.DriftMonths != nil {
+		months = *p.DriftMonths
+	}
+	var ok bool
+	switch p.DriftState {
+	case "behind":
+		ok = months > 0 && p.DriftAmount < 0
+	case "on_track":
+		ok = p.DriftMonths != nil && months == 0 && p.DriftAmount >= 0
+	case "ahead":
+		ok = months < 0 && p.DriftAmount >= 0
+	case "insufficient_data":
+		ok = p.DriftMonths == nil && p.DriftAmount < 0
+	}
+	if !ok {
+		t.Errorf("%s: %s by %s months and %v", name, p.DriftState, text(p.DriftMonths), p.DriftAmount)
+	}
+}
+
+// expectJobAgreement runs the daily job as if it had not run today, and compares
+// what it stores with /progress, which expectAgreement compares with the plan.
+func (a *planAPI) expectJobAgreement() {
+	a.t.Helper()
+	a.exec(`DELETE FROM financial_goal_progress_snapshots`)
+	a.mustRunJob()
+	goals := a.plan().Goals
+	for i := range goals {
+		g := &goals[i]
+		p := a.progress(a.token, g.ID)
+		if state, projected := a.snapshot(g.ID); state != p.DriftState || projected != p.ProjectedValueAtTarget {
+			a.t.Errorf("%s: the job stored %s, %v; /progress %s, %v", g.Name, state, projected, p.DriftState, p.ProjectedValueAtTarget)
+		}
 	}
 }
 
@@ -438,29 +490,45 @@ func TestScreensAgreeWithThePlanOnAnyDay(t *testing.T) {
 	a.invested("Fund", 100, main)
 	a.goal(by("2027-12-31", debtBody("Card", 2400, 60, 160)))
 	a.goal(by("2028-06-30", savingsBody("Japan", 5000, 0)))
+	a.goal(by("2027-02-28", savingsBody("Bike", 400, 0)))
+	a.goal(by("2027-04-30", savingsBody("Tent", 80, 0)))
 	dollars := by("2027-06-30", savingsBody("New York", 3000, 200))
 	dollars["baseCurrency"] = "USD"
 	a.goal(dollars)
 	rate := by("2028-12-31", savingsBody("Deposit", 8000, 500))
 	rate["expectedAnnualReturn"] = 0.03
 	deposit := a.goal(rate)
+	states := map[string]bool{}
+	check := func() {
+		t.Helper()
+		a.expectAgreement()
+		a.expectJobAgreement()
+		items := a.overview().Items // the invested goal too
+		for i := range items {
+			expectNoContradiction(t, items[i].Goal.Name, items[i].Progress)
+			states[items[i].Progress.DriftState] = true
+		}
+	}
 	for _, order := range []string{"nearest_first", "side_by_side"} {
 		a.at(setUpDay)
 		a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2000, "fundingOrder": order, "firstPaymentMonth": "2027-01"})
 		for _, day := range []string{"2026-12-30", "2027-01-02", "2027-01-31", "2027-02-03", "2027-02-08"} {
 			a.atDay(day)
-			a.expectAgreement()
+			check()
 			if t.Failed() {
 				t.Fatalf("on %s, %s", day, order)
 			}
 		}
 		a.logged(deposit, "2027-02-08", 300)
-		a.expectAgreement()
+		check()
 	}
 	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 900})
-	a.expectAgreement()
+	check()
 	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 1000})
-	a.expectAgreement()
+	check()
+	if len(states) != 4 {
+		t.Errorf("states %v, want all but complete", states)
+	}
 }
 
 // On 2 January the plan counts January as a payment, and the screens without a
@@ -654,8 +722,7 @@ func TestScreensOfAGoalWhoseDateIsOver(t *testing.T) {
 	a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2000})
 	a.atDay("2027-03-10")
 	p := a.progress(a.token, id)
-	// March to June, counted from a payment that is due now.
-	wantState(t, "the goal", p, "behind", "2027-06-30", "3")
+	wantState(t, "the goal", p, "behind", "2027-06-30", "5")
 	// Its line ended in January, so it has what is there today.
 	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 1000)
 	wantNumber(t, "the goal misses", &p.DriftAmount, -4000)
@@ -665,9 +732,9 @@ func TestScreensOfAGoalWhoseDateIsOver(t *testing.T) {
 	}
 	a.expectAgreement()
 
-	// One payment is enough, and it still comes too late.
+	// One payment is enough, and it still comes two months late.
 	a.save(map[string]any{"monthlyIncome": 9000, "monthlySpending": 2000})
-	wantState(t, "with more money", a.progress(a.token, id), "behind", "2027-03-31", "0")
+	wantState(t, "with more money", a.progress(a.token, id), "behind", "2027-03-31", "2")
 	a.expectAgreement()
 }
 
@@ -718,6 +785,7 @@ func TestLineOfAGoalForThisMonth(t *testing.T) {
 	wantProjected(t, p, "2027-01", 0)
 	wantProjected(t, p, "2027-02", 1000)
 	wantState(t, "the goal", p, "behind", "2027-10-31", "9")
+	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 500)
 	a.expectAgreement()
 }
 
@@ -731,8 +799,60 @@ func TestLineThatEndsThisMonth(t *testing.T) {
 	p := a.progress(a.token, id)
 	wantState(t, "the goal", p, "on_track", "2027-01-31", "0")
 	wantProjected(t, p, "2027-01", 4600)
+	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 5000)
+	wantNumber(t, "the goal misses", &p.DriftAmount, 0)
+	a.expectAgreement()
+}
+
+// The date is in December, and the plan starts in January.
+func TestDateBeforeTheFirstPayment(t *testing.T) {
+	a := newPlanAPI(t, "")
+	id := a.goal(by("2026-12-31", savingsBody("Soon", 5000, 4600)))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	p := a.progress(a.token, id)
+	wantState(t, "the goal", p, "behind", "2027-01-31", "1")
+	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 4600)
+	a.expectAgreement()
+}
+
+// On 3 January December is still open. A goal that its payment completes is not
+// complete yet, so it cannot have been complete in December.
+func TestCompletionIsNeverBeforeToday(t *testing.T) {
+	a := newPlanAPI(t, "")
+	a.atDay("2026-12-10")
+	id := a.goal(by("2027-06-30", savingsBody("Bike", 5000, 4800)))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500, "firstPaymentMonth": "2026-12"})
+	wantState(t, "in December", a.progress(a.token, id), "ahead", "2026-12-31", "-6")
+	a.atDay("2027-01-03")
+	if p := a.plan(); p.OpenMonth != "2026-12" || text(p.Goals[0].FinishMonth) != "2026-12" {
+		t.Fatalf("plan %+v", p)
+	}
+	wantState(t, "in January", a.progress(a.token, id), "ahead", "2027-01-03", "-6")
+	a.expectAgreement()
+}
+
+// Here the figures do not fit together. The goal is complete by its date in the
+// plan, but that date is over, so the amount is today's.
+func TestDateThatIsOverInAnOpenMonth(t *testing.T) {
+	a := newPlanAPI(t, "")
+	id := a.goal(by("2027-01-31", savingsBody("Soon", 5000, 4600)))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	a.atDay("2027-02-03")
+	p := a.progress(a.token, id)
+	wantState(t, "the goal", p, "on_track", "2027-02-03", "0")
 	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 4600)
 	wantNumber(t, "the goal misses", &p.DriftAmount, -400)
+	a.expectAgreement()
+
+	// December's payment clears this debt, but it counts from the 10th on.
+	b := newPlanAPI(t, "")
+	b.atDay("2026-12-10")
+	card := b.goal(by("2026-12-31", with(debtBody("Card", 2400, 60, 0), "debtBalance", 40)))
+	b.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	b.atDay("2027-01-03")
+	p = b.progress(b.token, card)
+	wantState(t, "the debt", p, "complete", "2027-01-03", "0")
+	wantNumber(t, "the debt misses", &p.DriftAmount, -40)
 }
 
 // With the nearest date first, Japan is ahead and the kitchen behind. Paying
@@ -768,6 +888,108 @@ func TestSuggestionsOnThePlan(t *testing.T) {
 	if again := a.suggestions(kitchen); len(again) != 1 || again[0].ID != got[0].ID {
 		t.Errorf("the second time %+v", again)
 	}
+}
+
+// A kind the user answered is not offered for a week, counted from the day it was
+// proposed.
+func TestAnsweredSuggestionsStayAway(t *testing.T) {
+	for _, onPlan := range []bool{true, false} {
+		for _, answer := range []string{"dismiss", "accept"} {
+			t.Run(fmt.Sprintf("%s, on the plan: %v", answer, onPlan), func(t *testing.T) {
+				a := newPlanAPI(t, "")
+				id := a.goal(by("2029-12-31", savingsBody("Kitchen", 20000, 0)))
+				kinds := []string{"increase_contribution", "extend_target_date"}
+				if onPlan {
+					a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 600})
+					kinds = kinds[1:]
+				}
+				got := a.suggestions(id)
+				wantList(t, "at first", kindsOf(got), kinds...)
+				for i := range got {
+					s := &got[i]
+					if r := a.Do(http.MethodPost, a.goalPath(id)+"/suggestions/"+s.ID+"/"+answer, a.token, nil); r.Status >= 300 {
+						t.Fatalf("%s: %d %s", answer, r.Status, r.Body)
+					}
+				}
+				nothing := func(when string) {
+					t.Helper()
+					wantList(t, when, kindsOf(a.suggestions(id)))
+				}
+				nothing("once answered")
+				a.mustRunJob()
+				nothing("after the job")
+				if onPlan {
+					a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 700})
+					nothing("with another number of months")
+				}
+				a.at(setUpDay.AddDate(0, 0, 7).Add(-time.Minute))
+				nothing("after almost a week")
+
+				r := a.Do(http.MethodGet, a.goalPath(id)+"/adjustment-drafts", a.token, nil)
+				expectStatus(t, r, http.StatusOK, "")
+				var drafts []goalplanning.AdjustmentDraft
+				r.JSON(t, &drafts)
+				want := 0
+				if answer == "accept" {
+					want = len(kinds)
+				}
+				if len(drafts) != want {
+					t.Errorf("%d drafts, want %d", len(drafts), want)
+				}
+				a.at(setUpDay.AddDate(0, 0, 7))
+				wantList(t, "after a week", kindsOf(a.suggestions(id)), kinds...)
+			})
+		}
+	}
+}
+
+// What is stored for a goal on the plan fits what the plan does today.
+func TestStoredSuggestionsFollowThePlan(t *testing.T) {
+	a := newPlanAPI(t, "")
+	category := a.category(a.user)
+	a.exec(`INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on, category_id, created_at)
+		VALUES ($1, $2, 'Dinner', 900, 'fun', '2026-12-20', $3, '2026-12-20')`, uuid.New(), a.user, category)
+	body := by("2029-12-31", savingsBody("Kitchen", 20000, 0))
+	body["expenseCategoryLinks"] = []any{map[string]any{"id": uuid.NewString(), "categoryId": category.String(), "role": "reduction_candidate"}}
+	id := a.goal(body)
+	settings := func(spending int) {
+		a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": spending})
+	}
+	settings(600) // 50 months of 400, and there are 36
+	first := a.suggestions(id)
+	wantList(t, "at first", kindsOf(first), "reduce_spending", "extend_target_date")
+	if again := a.suggestions(id); len(again) != 2 || again[0].ID != first[0].ID || again[1].ID != first[1].ID {
+		t.Errorf("without a change %+v, want %+v", again, first)
+	}
+
+	settings(500) // 40 months
+	second := a.suggestions(id)
+	if len(second) != 2 || second[0].ID != first[0].ID || second[1].ID == first[1].ID || text(second[1].EstimatedMonthsChanged) != "4" {
+		t.Errorf("with 40 months %+v, before %+v", second, first)
+	}
+	wantList(t, "stored", a.stored(id), "extend_target_date proposed", "reduce_spending proposed")
+
+	settings(200) // 25 months
+	wantState(t, "the kitchen", a.progress(a.token, id), "ahead", "2029-01-31", "-11")
+	wantList(t, "when it is ahead", kindsOf(a.suggestions(id)))
+	wantList(t, "stored when it is ahead", a.stored(id))
+}
+
+// Two requests at once: what the other one stored since this one read is not
+// this one's to delete.
+func TestSuggestionsOfAnotherRequestStay(t *testing.T) {
+	a, log := newLoggedPlanAPI(t)
+	id := a.goal(by("2029-12-31", savingsBody("Kitchen", 20000, 0)))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 600})
+	a.suggested(id, "reduce_contribution", "proposed")
+	var once sync.Once
+	log.before = func(name string) {
+		if strings.HasPrefix(name, "DeleteProposedSuggestions") {
+			once.Do(func() { a.suggested(id, "rebalance_allocation", "proposed") })
+		}
+	}
+	wantList(t, "answer", kindsOf(a.suggestions(id)), "extend_target_date")
+	wantList(t, "stored", a.stored(id), "extend_target_date proposed", "rebalance_allocation proposed")
 }
 
 func TestDailyJobFollowsThePlan(t *testing.T) {
@@ -934,6 +1156,28 @@ func TestScreensWithoutAPlanThatFails(t *testing.T) {
 	if state, _ := a.snapshot(goals[0]); state != "on_track" {
 		t.Errorf("the job stored %s", state)
 	}
+}
+
+// A goal alone can be ahead where the plan has it behind, so while the plan fails
+// nobody is told to pay less.
+func TestNoAheadMessageWhenThePlanFails(t *testing.T) {
+	ahead := by("2028-12-31", savingsBody("Bike", 5000, 0)) // 12 payments of 417, and 24 months
+	twoDays := func(a *planAPI) (titles []string) {
+		for day := range 2 {
+			a.at(setUpDay.AddDate(0, 0, day))
+			titles = append(titles, a.mustRunJob().titles()...)
+		}
+		return titles
+	}
+	a, rates, _, _ := newBrokenPlanAPI(t)
+	a.grantPro(a.user)
+	a.goal(ahead)
+	rates.breakWith(errors.New("rates are down"), nil)
+	wantList(t, "without the plan that fails", twoDays(a), "New York needs attention")
+
+	b := newPlanAPI(t, "")
+	b.goal(ahead)
+	wantList(t, "without a plan", twoDays(b), "Bike is ahead")
 }
 
 func TestACanceledPlanIsAnError(t *testing.T) {

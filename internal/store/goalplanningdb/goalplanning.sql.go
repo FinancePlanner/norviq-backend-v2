@@ -106,6 +106,21 @@ func (q *Queries) DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUI
 	return err
 }
 
+const deleteProposedSuggestionsByID = `-- name: DeleteProposedSuggestionsByID :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed' AND id = ANY($2::uuid[])
+`
+
+type DeleteProposedSuggestionsByIDParams struct {
+	GoalID uuid.UUID
+	Ids    []uuid.UUID
+}
+
+func (q *Queries) DeleteProposedSuggestionsByID(ctx context.Context, arg DeleteProposedSuggestionsByIDParams) error {
+	_, err := q.db.Exec(ctx, deleteProposedSuggestionsByID, arg.GoalID, arg.Ids)
+	return err
+}
+
 const deleteStaleProposedSuggestions = `-- name: DeleteStaleProposedSuggestions :exec
 DELETE FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed' AND created_at < $2::timestamptz
@@ -765,6 +780,36 @@ func (q *Queries) ListAllocationsForPortfolio(ctx context.Context, arg ListAlloc
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnsweredSuggestionKinds = `-- name: ListAnsweredSuggestionKinds :many
+SELECT DISTINCT kind FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status IN ('accepted', 'dismissed') AND created_at > $2::timestamptz
+`
+
+type ListAnsweredSuggestionKindsParams struct {
+	GoalID uuid.UUID
+	Since  time.Time
+}
+
+func (q *Queries) ListAnsweredSuggestionKinds(ctx context.Context, arg ListAnsweredSuggestionKindsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAnsweredSuggestionKinds, arg.GoalID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			return nil, err
+		}
+		items = append(items, kind)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

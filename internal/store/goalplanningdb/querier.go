@@ -23,6 +23,7 @@ type Querier interface {
 	DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedContributionParams) (int64, error)
 	DeleteOwnedYearlyCost(ctx context.Context, arg DeleteOwnedYearlyCostParams) (int64, error)
 	DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUID) error
+	DeleteProposedSuggestionsByID(ctx context.Context, arg DeleteProposedSuggestionsByIDParams) error
 	DeleteStaleProposedSuggestions(ctx context.Context, arg DeleteStaleProposedSuggestionsParams) error
 	ExpenseCategoryOwned(ctx context.Context, arg ExpenseCategoryOwnedParams) (bool, error)
 	// PortfolioList.query.filter(userId).sort(\.$isDefault, .descending).first().
@@ -61,6 +62,7 @@ type Querier interface {
 	ListAllocationsByUser(ctx context.Context, userID uuid.UUID) ([]FinancialGoalPortfolioAllocation, error)
 	// validateAllocationCapacity: rows on the portfolio with their goal's status.
 	ListAllocationsForPortfolio(ctx context.Context, arg ListAllocationsForPortfolioParams) ([]ListAllocationsForPortfolioRow, error)
+	ListAnsweredSuggestionKinds(ctx context.Context, arg ListAnsweredSuggestionKindsParams) ([]string, error)
 	ListCategoryIDsByGoalRole(ctx context.Context, arg ListCategoryIDsByGoalRoleParams) ([]uuid.UUID, error)
 	ListCategoryLinksByGoalSorted(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalExpenseCategoryLink, error)
 	ListContributionAmountsSince(ctx context.Context, arg ListContributionAmountsSinceParams) ([]float64, error)

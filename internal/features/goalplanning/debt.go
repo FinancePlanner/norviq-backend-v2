@@ -17,6 +17,8 @@ import (
 // taken to be from before that month's payment.
 const lastDebtPaymentDay = 15
 
+const neverClearsWarning = "The monthly payment doesn't cover the interest, so this debt never clears."
+
 // debtPayment is the level monthly payment that clears balance in months.
 func debtPayment(balance, annualRate float64, months int) float64 {
 	months = max(1, months)
@@ -232,7 +234,7 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 	// A debt can also have no completion because it takes more than a century, or
 	// because nothing at all is paid.
 	if interest := balance * rate / 12; completion == nil && interest > 0 && minimum+planned <= interest {
-		warnings = append(warnings, "The monthly payment doesn't cover the interest, so this debt never clears.")
+		warnings = append(warnings, neverClearsWarning)
 	}
 	return Progress{
 		GoalID:                      apijson.FormatUUID(goal.ID),

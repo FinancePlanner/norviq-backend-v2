@@ -4,7 +4,11 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"reflect"
 	"testing"
+	"time"
+
+	"norviq-api/internal/store/goalplanningdb"
 )
 
 func nearly(t *testing.T, name string, got, want, tolerance float64) {
@@ -110,6 +114,26 @@ func TestDebtInterestIsExact(t *testing.T) {
 				t.Fatalf("%v over %d months: never clears on a minimum of %v", rate, months, g.minimum)
 			}
 			nearly(t, fmt.Sprintf("on the minimum, %v over %d months", rate, months), *d.InterestOnMinimum, want, 0.01)
+		}
+	}
+}
+
+// Savings and debts have no other warning today. Should one come, the plan has
+// no reason to hide it.
+func TestThePlanKeepsOtherWarnings(t *testing.T) {
+	now := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	goal := &goalplanningdb.FinancialGoal{TargetAmount: 2400, TargetDate: now.AddDate(1, 0, 0), CreatedAt: &now}
+	forecast := &goalForecast{open: monthOf(now), path: []float64{0}}
+	const never = "The monthly payment doesn't cover the interest, so this debt never clears."
+	for _, tc := range []struct{ has, want []string }{
+		{[]string{"Estimated.", never}, []string{"Estimated."}},
+		{[]string{never}, []string{}},
+		{[]string{}, []string{}},
+	} {
+		p := Progress{Warnings: tc.has}
+		forecast.project(&p, goal, now)
+		if !reflect.DeepEqual(p.Warnings, tc.want) {
+			t.Errorf("warnings %#v, want %#v", p.Warnings, tc.want)
 		}
 	}
 }

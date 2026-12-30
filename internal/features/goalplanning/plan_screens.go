@@ -19,6 +19,7 @@ import (
 // goalPlan is what a plan does for the savings goals and debts on it. A nil one
 // has no goals.
 type goalPlan struct {
+	failed    bool // it could not be calculated, so it has no goals either
 	forecasts map[uuid.UUID]*goalForecast
 }
 
@@ -48,7 +49,7 @@ func canBeOnPlan(goal *goalplanningdb.FinancialGoal) bool {
 
 // goalPlanFor is the plan behind goals, which are of one user. It is nil when
 // none of them can be on it, before the user has saved settings, and while the
-// money available is unknown. It is also nil when the plan cannot be calculated:
+// money available is unknown. When the plan cannot be calculated it has no goals:
 // the screens then show each goal alone. A request that was canceled or ran out
 // of time gets its error.
 func (s *service) goalPlanFor(ctx context.Context, userID uuid.UUID, goals []goalplanningdb.FinancialGoal) (*goalPlan, error) {
@@ -64,7 +65,7 @@ func (s *service) goalPlanFor(ctx context.Context, userID uuid.UUID, goals []goa
 		if s.valuation.Logger != nil {
 			s.valuation.Logger.Error("money plan failed, goals are shown without it", "user_id", apijson.FormatUUID(userID), "error", err)
 		}
-		return nil, nil
+		return &goalPlan{failed: true}, nil
 	}
 	return plan, nil
 }
@@ -150,15 +151,8 @@ func (f *goalForecast) state(targetDate time.Time) string {
 	}
 }
 
-// monthsLate is how much later targetDate has to be for a goal that is behind.
-// It is more than the drift when that date is before the open month, because one
-// payment is due then all the same.
-func (f *goalForecast) monthsLate(targetDate time.Time) int {
-	return int(paymentMonth(f.open, *f.finish) - monthOf(targetDate))
-}
-
-// valueAfter is what the goal has at the end of month, which is not before the
-// open one. current is its value today.
+// valueAfter is what the goal has at the end of month, which is not before this
+// one. current is its value today.
 func (f *goalForecast) valueAfter(month calendarMonth, target, current float64) float64 {
 	payments := int(month-f.open) + 1
 	if f.finish != nil && payments >= *f.finish {
@@ -174,36 +168,39 @@ func (f *goalForecast) valueAfter(month calendarMonth, target, current float64) 
 // project replaces the projection of p, which is that of goal alone, with the
 // one of the plan. What the goal has and what was planned stay.
 func (f *goalForecast) project(p *Progress, goal *goalplanningdb.FinancialGoal, now time.Time) {
+	thisMonth, target := monthOf(now), monthOf(goal.TargetDate)
 	p.ProjectedCompletionDate, p.DriftMonths, p.DriftState = nil, nil, f.state(goal.TargetDate)
 	if f.finish != nil {
-		p.DriftMonths = intPtr(*f.finish - f.monthsLeft(goal, now, goal.TargetDate))
-		done := (paymentMonth(f.open, *f.finish) + 1).start().AddDate(0, 0, -1)
-		if *f.finish == 0 && done.Before(now) {
+		finish := paymentMonth(f.open, *f.finish)
+		p.DriftMonths = intPtr(int(finish - target))
+		// The open month can be over.
+		done := (finish + 1).start().AddDate(0, 0, -1)
+		if done.Before(now) {
 			done = now
 		}
 		date := dateString(done)
 		p.ProjectedCompletionDate = &date
 	}
 
-	// The points of a line are one calendar month apart.
-	thisMonth, firstPoint := monthOf(now), monthOf(lineStart(goal, now))
-	atDate := p.CurrentValue // for a line that ended before this month
+	// The points of a line are one calendar month apart. That of this month is
+	// today's value.
+	firstPoint := monthOf(lineStart(goal, now))
 	for i := range p.Trajectory {
-		month := firstPoint + calendarMonth(i)
-		if month < thisMonth {
-			continue
+		switch month := firstPoint + calendarMonth(i); {
+		case month == thisMonth:
+			p.Trajectory[i].ProjectedValue = p.CurrentValue
+		case month > thisMonth:
+			p.Trajectory[i].ProjectedValue = f.valueAfter(month, goal.TargetAmount, p.CurrentValue)
 		}
-		value := p.CurrentValue
-		if month > thisMonth {
-			value = f.valueAfter(month, goal.TargetAmount, p.CurrentValue)
-		}
-		p.Trajectory[i].ProjectedValue = value
-		atDate = value
 	}
-	p.ProjectedValueAtTarget = atDate
-	p.DriftAmount = atDate - goal.TargetAmount
+	// The value at the date is that at the end of its month, unless that is over.
+	p.ProjectedValueAtTarget = p.CurrentValue
+	if target >= thisMonth {
+		p.ProjectedValueAtTarget = f.valueAfter(target, goal.TargetAmount, p.CurrentValue)
+	}
+	p.DriftAmount = p.ProjectedValueAtTarget - goal.TargetAmount
 
-	// The only warning of these goals is about their own monthly payment. With no
-	// completion on the plan, its money is short.
-	p.Warnings = []string{}
+	// This one is about the goal's own monthly payment. With no completion on the
+	// plan, its money is short.
+	p.Warnings = slices.DeleteFunc(p.Warnings, func(w string) bool { return w == neverClearsWarning })
 }

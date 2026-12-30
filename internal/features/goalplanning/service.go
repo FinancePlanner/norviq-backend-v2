@@ -630,16 +630,17 @@ func replaceLinks(ctx context.Context, q *goalplanningdb.Queries, goalID, userID
 	return nil
 }
 
-// changesNoPlan reports whether a suggestion of this kind has no effect on a
-// plan. It shares the money that is there, whatever a goal's own contribution.
-func changesNoPlan(kind string) bool {
-	return kind == kindIncreaseContribution || kind == kindReduceContribution
-}
+// answeredSuggestionQuiet is how long a kind of suggestion that the user accepted
+// or dismissed is not made again for that goal. It counts from the day it was
+// made, because the day of the answer is not stored.
+const answeredSuggestionQuiet = 7 * 24 * time.Hour
 
 // suggestions is GoalPlanningService.suggestions for a goal with this progress.
-// forecast is nil when the goal is not on the plan.
+// forecast is nil when the goal is not on the plan. What is proposed stays for a
+// day. On the plan it only does while it is what would be proposed now.
 func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, progress *Progress, forecast *goalForecast) ([]Suggestion, error) {
-	cutoff := s.now().Add(-86400 * time.Second)
+	now := s.now()
+	cutoff := now.Add(-86400 * time.Second)
 	if err := s.q.DeleteStaleProposedSuggestions(ctx, goalplanningdb.DeleteStaleProposedSuggestionsParams{GoalID: goal.ID, Cutoff: cutoff}); err != nil {
 		return nil, err
 	}
@@ -647,21 +648,68 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 	if err != nil {
 		return nil, err
 	}
-	if forecast != nil && slices.ContainsFunc(existing, func(g goalplanningdb.FinancialGoalSuggestion) bool { return changesNoPlan(g.Kind) }) {
-		// They are from before the goal was on the plan, and so are the others.
-		if err := s.q.DeleteProposedSuggestions(ctx, goal.ID); err != nil {
+	if forecast == nil && len(existing) > 0 {
+		return s.suggestionDTOs(existing), nil
+	}
+	suggested, err := s.newSuggestions(ctx, goal, userID, progress, forecast)
+	if err != nil {
+		return nil, err
+	}
+	answered, err := s.q.ListAnsweredSuggestionKinds(ctx, goalplanningdb.ListAnsweredSuggestionKindsParams{GoalID: goal.ID, Since: now.Add(-answeredSuggestionQuiet)})
+	if err != nil {
+		return nil, err
+	}
+	suggested = slices.DeleteFunc(suggested, func(g goalplanningdb.FinancialGoalSuggestion) bool { return slices.Contains(answered, g.Kind) })
+
+	// Delete only what was read above. Another request can have stored and
+	// returned its own since.
+	var outdated []uuid.UUID
+	kept := map[string]*goalplanningdb.FinancialGoalSuggestion{}
+	for i := range existing {
+		e := &existing[i]
+		if slices.ContainsFunc(suggested, func(g goalplanningdb.FinancialGoalSuggestion) bool {
+			return g.Kind == e.Kind && equalPtr(g.EstimatedMonthsChanged, e.EstimatedMonthsChanged)
+		}) {
+			kept[e.Kind] = e
+		} else {
+			outdated = append(outdated, e.ID)
+		}
+	}
+	if len(outdated) > 0 {
+		if err := s.q.DeleteProposedSuggestionsByID(ctx, goalplanningdb.DeleteProposedSuggestionsByIDParams{GoalID: goal.ID, Ids: outdated}); err != nil {
 			return nil, err
 		}
-		existing = nil
 	}
-	if len(existing) > 0 {
-		out := make([]Suggestion, 0, len(existing))
-		for i := range existing {
-			out = append(out, s.suggestionDTO(&existing[i]))
+	for i := range suggested {
+		g := &suggested[i]
+		if e := kept[g.Kind]; e != nil {
+			*g = *e
+			continue
 		}
-		return out, nil
+		created := s.now()
+		g.CreatedAt = &created
+		if err := s.q.InsertSuggestion(ctx, goalplanningdb.InsertSuggestionParams{
+			ID: g.ID, GoalID: g.GoalID, UserID: g.UserID, Kind: g.Kind, Title: g.Title, Explanation: g.Explanation,
+			MonthlyAmount: g.MonthlyAmount, AllocationPercentage: g.AllocationPercentage,
+			EstimatedMonthsChanged: g.EstimatedMonthsChanged, Status: g.Status, CreatedAt: g.CreatedAt,
+		}); err != nil {
+			return nil, err
+		}
 	}
+	return s.suggestionDTOs(suggested), nil
+}
 
+func equalPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// newSuggestions is what can be proposed for a goal now, at most one of each
+// kind. A plan shares the money that is there whatever a goal's own contribution,
+// so on it there is no advice to pay more or less into one goal.
+func (s *service) newSuggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, progress *Progress, forecast *goalForecast) ([]goalplanningdb.FinancialGoalSuggestion, error) {
 	var generated []goalplanningdb.FinancialGoalSuggestion
 	add := func(kind, title, explanation string, monthly, allocationPct *float64, months *int) {
 		var m *int64
@@ -716,16 +764,13 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 				"A scenario up to one percentage point above the "+goal.RiskProfile+" return assumption remains inside the configured guardrail. Review a rebalance draft before applying trades.",
 				nil, &one, nil)
 		}
-		extend, changed := 1, progress.DriftMonths
-		if forecast != nil {
-			changed = intPtr(forecast.monthsLate(goal.TargetDate))
-		}
-		if changed != nil {
-			extend = *changed
+		extend := 1
+		if progress.DriftMonths != nil {
+			extend = *progress.DriftMonths
 		}
 		add(kindExtendTargetDate, "Consider a later target date",
 			fmt.Sprintf("Extending the target by %d months preserves the current contribution trajectory.", max(1, extend)),
-			nil, nil, changed)
+			nil, nil, progress.DriftMonths)
 	case progress.DriftState == driftAhead && forecast == nil && goal.MonthlyContribution > 0:
 		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
 		required, err := s.requiredMonthly(ctx, goal, progress, months)
@@ -739,28 +784,20 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 				&reduction, nil, nil)
 		}
 	}
-	out := make([]Suggestion, 0, len(generated))
-	for i := range generated {
-		g := &generated[i]
-		now := s.now()
-		g.CreatedAt = &now
-		if err := s.q.InsertSuggestion(ctx, goalplanningdb.InsertSuggestionParams{
-			ID: g.ID, GoalID: g.GoalID, UserID: g.UserID, Kind: g.Kind, Title: g.Title, Explanation: g.Explanation,
-			MonthlyAmount: g.MonthlyAmount, AllocationPercentage: g.AllocationPercentage,
-			EstimatedMonthsChanged: g.EstimatedMonthsChanged, Status: g.Status, CreatedAt: g.CreatedAt,
-		}); err != nil {
-			return nil, err
-		}
-	}
-	for i := range generated {
-		out = append(out, s.suggestionDTO(&generated[i]))
-	}
-	return out, nil
+	return generated, nil
 }
 
 // money is GoalPlanningService.money.
 func money(value float64, currency string) string {
 	return strings.ToUpper(currency) + " " + fmt.Sprintf("%.0f", value)
+}
+
+func (s *service) suggestionDTOs(rows []goalplanningdb.FinancialGoalSuggestion) []Suggestion {
+	out := make([]Suggestion, 0, len(rows))
+	for i := range rows {
+		out = append(out, s.suggestionDTO(&rows[i]))
+	}
+	return out
 }
 
 // suggestionDTO is GoalPlanningService.suggestionDTO.

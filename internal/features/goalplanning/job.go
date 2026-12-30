@@ -181,8 +181,9 @@ func (j *dailyRunner) evaluate(ctx context.Context, goal *goalplanningdb.Financi
 		return err
 	}
 	// On the plan the goal with the nearest date is ahead because it gets the
-	// money first. Paying less into it helps no goal.
-	if progress.DriftState == driftAhead && plan.of(goal) != nil {
+	// money first. Paying less into it helps no goal. While the plan fails, nobody
+	// knows whether the goal is on it.
+	if progress.DriftState == driftAhead && plan != nil && (plan.failed || plan.of(goal) != nil) {
 		return nil
 	}
 	return j.publishDrift(ctx, &progress, previous, goal)

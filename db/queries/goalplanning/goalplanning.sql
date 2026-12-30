@@ -211,6 +211,14 @@ WHERE goal_id = $1 AND status = 'proposed' AND created_at < sqlc.arg(cutoff)::ti
 DELETE FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed';
 
+-- name: DeleteProposedSuggestionsByID :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed' AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListAnsweredSuggestionKinds :many
+SELECT DISTINCT kind FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status IN ('accepted', 'dismissed') AND created_at > sqlc.arg(since)::timestamptz;
+
 -- name: ListProposedSuggestions :many
 SELECT * FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed'

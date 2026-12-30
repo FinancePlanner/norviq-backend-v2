@@ -468,8 +468,8 @@ func (e *env) seedMoney(t *testing.T) {
 	contribution("cccccccc-0000-4000-8000-000000000005", savingsGoalID, other, 8, "2026-10-01T00:00:00Z", "stray")
 	contribution("cccccccc-0000-4000-8000-000000000006", otherGoalID, e.user, 9, "2026-10-01T00:00:00Z", "stray")
 
-	e.exec(t, `INSERT INTO money_plan_settings (user_id, currency, income_monthly, income_confirmed_at, guess_monthly, extra_monthly, funding_order, first_month, created_at, updated_at)
-		VALUES ($1, 'EUR', 2400, '2026-10-02T12:00:00Z', 300.5, 50, 'side_by_side', '2026-11-01', '2026-10-02T12:00:00Z', '2026-10-03T12:00:00Z')`, e.user)
+	e.exec(t, `INSERT INTO money_plan_settings (user_id, currency, income_monthly, income_confirmed_at, spending_monthly, guess_monthly, extra_monthly, funding_order, first_month, created_at, updated_at)
+		VALUES ($1, 'EUR', 2400, '2026-10-02T12:00:00Z', 1450.25, 300.5, 50, 'side_by_side', '2026-11-01', '2026-10-02T12:00:00Z', '2026-10-03T12:00:00Z')`, e.user)
 	e.exec(t, `INSERT INTO money_plan_settings (user_id, currency, first_month) VALUES ($1, 'GBP', '2026-11-01')`, other)
 
 	cost := func(id string, user uuid.UUID, name string, month int) {
@@ -592,16 +592,16 @@ func TestMoneyPlanExport(t *testing.T) {
 	e.seedMoney(t)
 
 	cost := func(id, name, month string) string {
-		return `"yearly_cost","EUR","","","","","","","","DDDDDDDD-0000-4000-8000-00000000000` + id + `","` + name + `","120.0","` + month +
+		return `"yearly_cost","EUR","","","","","","","","DDDDDDDD-0000-4000-8000-00000000000` + id + `","` + name + `","120.0","","` + month +
 			`","","","","","","2026-10-04T00:00:00Z","2026-10-04T00:00:00Z"` + "\n"
 	}
 	want := "\ufeffrecord,currency,monthlyIncome,incomeConfirmedAt,monthlySpending,guess,extraPerMonth,fundingOrder,firstPaymentMonth," +
-		"id,name,amount,month,transfersDone,spendingNormal,yearlyCostsKnown,unallocated,closedAt,createdAt,updatedAt\n" +
-		`"settings","EUR","2400.0","2026-10-02T12:00:00Z","","300.5","50.0","side_by_side","2026-11",` +
-		`"","","","","","","","","","2026-10-02T12:00:00Z","2026-10-03T12:00:00Z"` + "\n" +
+		"id,name,amount,month,monthOfYear,transfersDone,spendingNormal,yearlyCostsKnown,unallocated,closedAt,createdAt,updatedAt\n" +
+		`"settings","EUR","2400.0","2026-10-02T12:00:00Z","1450.25","300.5","50.0","side_by_side","2026-11",` +
+		`"","","","","","","","","","","2026-10-02T12:00:00Z","2026-10-03T12:00:00Z"` + "\n" +
 		cost("5", "'=fee", "3") + cost("2", "'@x", "3") + cost("3", "'@x", "3") + cost("1", "'\tTax", "9") +
-		`"closed_month","EUR","","","","","","","","","","150.75","2026-10","true","false","true","0.0","2026-12-01T07:00:00Z","",""` + "\n" +
-		`"closed_month","EUR","","","","","","","","","","200.0","2026-11","true","false","true","0.0","2026-12-01T07:00:00Z","",""` + "\n"
+		`"closed_month","EUR","","","","","","","","","","150.75","2026-10","","true","false","true","0.0","2026-12-01T07:00:00Z","",""` + "\n" +
+		`"closed_month","EUR","","","","","","","","","","200.0","2026-11","","true","false","true","0.0","2026-12-01T07:00:00Z","",""` + "\n"
 	if got := e.download(t, "moneyPlan", "csv"); got != want {
 		t.Errorf("csv %q", got)
 	}
@@ -612,7 +612,7 @@ func TestMoneyPlanExport(t *testing.T) {
 			`"createdAt" : "2026-10-04T00:00:00Z"`,
 			`"currency" : "EUR"`,
 			`"id" : "DDDDDDDD-0000-4000-8000-00000000000` + id + `"`,
-			`"month" : ` + month,
+			`"monthOfYear" : ` + month,
 			`"name" : "` + name + `"`,
 			`"record" : "yearly_cost"`,
 			`"updatedAt" : "2026-10-04T00:00:00Z"`,
@@ -641,6 +641,7 @@ func TestMoneyPlanExport(t *testing.T) {
 			`"guess" : 300.5`,
 			`"incomeConfirmedAt" : "2026-10-02T12:00:00Z"`,
 			`"monthlyIncome" : 2400`,
+			`"monthlySpending" : 1450.25`,
 			`"record" : "settings"`,
 			`"updatedAt" : "2026-10-03T12:00:00Z"`,
 		},
@@ -649,6 +650,25 @@ func TestMoneyPlanExport(t *testing.T) {
 	)
 	if got := e.download(t, "moneyPlan", "json"); got != want {
 		t.Errorf("json %s", got)
+	}
+}
+
+// No currency can run as a formula either. The JSON keeps it as stored.
+func TestMoneyExportsGuardCurrencies(t *testing.T) {
+	e := newEnv(t)
+	e.seedMoney(t)
+	e.exec(t, `UPDATE financial_goals SET base_currency = '+EU'`)
+	for _, table := range []string{"money_plan_settings", "yearly_costs", "money_plan_months"} {
+		e.exec(t, `UPDATE `+table+` SET currency = '+EU'`)
+	}
+	for kind, records := range map[string]int{"financialGoals": 2, "goalContributions": 3, "moneyPlan": 7} {
+		got := e.download(t, kind, "csv")
+		if guarded, all := strings.Count(got, `"'+EU"`), strings.Count(got, "+EU"); guarded != records || all != records {
+			t.Errorf("%s: %d of %d currencies are guarded, want %d: %q", kind, guarded, all, records, got)
+		}
+		if got := e.download(t, kind, "json"); strings.Count(got, `urrency" : "+EU"`) != records {
+			t.Errorf("%s json %s", kind, got)
+		}
 	}
 }
 

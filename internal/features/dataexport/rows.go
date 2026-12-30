@@ -437,9 +437,9 @@ func columnsRow(names []string, columns map[string]column) row {
 	cells := make([]string, len(names))
 	fs := make([]jsonField, 0, len(columns))
 	for i, name := range names {
-		c, ok := columns[name]
+		c := columns[name]
 		cells[i] = c.csv
-		if ok && c.raw != "" {
+		if c.raw != "" {
 			fs = append(fs, jsonField{name, c.raw})
 		}
 	}
@@ -519,13 +519,13 @@ func goalContributionRows(ctx context.Context, q *dataexportdb.Queries, userID u
 // plan export: settings, yearly_cost and closed_month.
 var moneyPlanColumns = []string{
 	"record", "currency", "monthlyIncome", "incomeConfirmedAt", "monthlySpending", "guess", "extraPerMonth",
-	"fundingOrder", "firstPaymentMonth", "id", "name", "amount", "month", "transfersDone", "spendingNormal",
-	"yearlyCostsKnown", "unallocated", "closedAt", "createdAt", "updatedAt",
+	"fundingOrder", "firstPaymentMonth", "id", "name", "amount", "month", "monthOfYear", "transfersDone",
+	"spendingNormal", "yearlyCostsKnown", "unallocated", "closedAt", "createdAt", "updatedAt",
 }
 
 // moneyPlanRows is the plan's settings, then its yearly costs by month and
-// name, then the closed months in order. month is the number 1 to 12 of a
-// yearly cost and "2027-01" of a closed month.
+// name, then the closed months in order. monthOfYear is the month of a yearly
+// cost, 1 to 12, and month is a closed month like "2027-01".
 func moneyPlanRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID) ([]row, error) {
 	settings, err := q.MoneyPlanSettingsForExport(ctx, userID)
 	if err != nil {
@@ -559,14 +559,14 @@ func moneyPlanRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUI
 	for i := range costs {
 		c := &costs[i]
 		out = append(out, columnsRow(moneyPlanColumns, map[string]column{
-			"record":    plainColumn("yearly_cost"),
-			"id":        plainColumn(idString(c.ID)),
-			"name":      textColumn(c.Name),
-			"amount":    numColumn(c.Amount),
-			"currency":  textColumn(c.Currency),
-			"month":     intColumn(int(c.Month)),
-			"createdAt": timeColumn(c.CreatedAt),
-			"updatedAt": timeColumn(c.UpdatedAt),
+			"record":      plainColumn("yearly_cost"),
+			"id":          plainColumn(idString(c.ID)),
+			"name":        textColumn(c.Name),
+			"amount":      numColumn(c.Amount),
+			"currency":    textColumn(c.Currency),
+			"monthOfYear": intColumn(int(c.Month)),
+			"createdAt":   timeColumn(c.CreatedAt),
+			"updatedAt":   timeColumn(c.UpdatedAt),
 		}))
 	}
 	for i := range months {

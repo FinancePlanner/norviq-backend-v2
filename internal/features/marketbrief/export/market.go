@@ -98,7 +98,7 @@ func DrawMarket(s Surface, m MarketImage) {
 	s.FillRect(0, 0, w, h, Dark.Page)
 	left, right := margin, w-margin
 	width := right - left
-	headerBottom := drawHeader(s, left, right, l.top, l.logoH, l.brandSize, m.Edition, l.editionSize)
+	headerBottom := drawHeader(s, right, l.top, l.logoH, l.brandSize, m.Edition, l.editionSize)
 	bottom := drawFooter(s, Doc{Provenance: m.Note, URL: m.URL}, left, right, l) - l.blockGap
 
 	dateBase := headerBottom + l.dateGap

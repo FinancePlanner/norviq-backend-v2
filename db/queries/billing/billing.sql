@@ -58,6 +58,14 @@ SELECT EXISTS (
     SELECT 1 FROM coupon_redemptions WHERE user_id = $1 AND coupon_id = $2
 );
 
+-- name: HasLifetimeCoupon :one
+SELECT EXISTS (
+    SELECT 1
+    FROM coupon_redemptions r
+    JOIN coupons c ON c.id = r.coupon_id
+    WHERE r.user_id = $1 AND c.grant_type = 'lifetime_pro'
+);
+
 -- name: InsertCouponRedemption :exec
 INSERT INTO coupon_redemptions (
     id, user_id, coupon_id, code, trial_days_granted, discount_percentage, discount_amount, currency, redeemed_at

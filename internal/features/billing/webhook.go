@@ -473,7 +473,5 @@ func revokeTransferredEntitlement(ctx context.Context, q *billingdb.Queries, now
 	if ent.SubscriptionID == nil || *ent.SubscriptionID != subscriptionID {
 		return nil
 	}
-	return q.UpdateEntitlement(ctx, billingdb.UpdateEntitlementParams{
-		ID: ent.ID, UserID: ent.UserID, Level: "free", SubscriptionID: nil, UpdatedAt: &now,
-	})
+	return upsertEntitlement(ctx, q, now, *previous, "free", nil)
 }

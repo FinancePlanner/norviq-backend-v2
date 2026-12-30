@@ -42,7 +42,7 @@ func DrawOG(s Surface, d Doc) {
 	ruleX := colX - ogGutter
 	leftW := ruleX - ogGutter - margin
 
-	y := drawHeader(s, margin, ruleX-ogGutter, ogTop, ogLogoH, ogBrandSize, "", 0)
+	y := drawHeader(s, ruleX-ogGutter, ogTop, ogLogoH, ogBrandSize, "", 0)
 	urlBase := ogBottom - ogURLSize*descent
 
 	// The headline keeps two whole lines by stepping its size down before it

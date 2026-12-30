@@ -9905,6 +9905,64 @@ paths:
       tags: [GoalPlanning]
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Multi-goal overview, content: { application/json: { schema: { $ref: '#/components/schemas/GoalOverview' } } } } }
+  /v1/financial-goals/plan:
+    get:
+      operationId: getMoneyPlan
+      tags: [GoalPlanning]
+      summary: What all active goals cost each month, and whether the money covers it
+      description: >
+        Works for every user, also before anything is saved: `isSetUp` is then false and `needs` lists
+        what is missing. The plan is in the display currency the user chose, else in the currency of the
+        saved settings. Only before the first save, and without a chosen currency, it depends on the
+        default portfolio or on `Accept-Language`. Nothing is written. Requires `goals:read`.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: The plan, content: { application/json: { schema: { $ref: '#/components/schemas/MoneyPlan' } } } }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+  /v1/financial-goals/plan/preview:
+    post:
+      operationId: previewMoneyPlan
+      tags: [GoalPlanning]
+      summary: The plan with changes that are not stored
+      description: >
+        Only the fields that are sent change. A goal can be tried as active beyond the limit of active
+        goals, because nothing is written. Requires `goals:read`.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MoneyPlanPreviewInput' } } } }
+      responses:
+        '200': { description: The plan with the changes, content: { application/json: { schema: { $ref: '#/components/schemas/MoneyPlan' } } } }
+        '400': { description: The body cannot be read }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '404': { description: No goal of the caller has one of the ids }
+        '409': { description: "`settings.currency` was sent and is no longer the currency of the plan. Load the plan again." }
+        '422': { description: "A value is out of range, a target date is not in the future, `targetAmount` was sent for a debt, or `confirmIncome` without `monthlyIncome`" }
+  /v1/financial-goals/plan/settings:
+    put:
+      operationId: saveMoneyPlanSettings
+      tags: [GoalPlanning]
+      summary: Save the settings of the plan
+      description: >
+        Replaces all settings. What is absent or null is cleared, except `fundingOrder` and
+        `firstPaymentMonth`, which stay as they are. Requires `goals:write`.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MoneyPlanSettingsInput'
+                - type: object
+                  required: [currency]
+      responses:
+        '200': { description: The plan with the saved settings, content: { application/json: { schema: { $ref: '#/components/schemas/MoneyPlan' } } } }
+        '400': { description: "The body cannot be read, or `currency` is missing" }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '409': { description: "`currency` is no longer the currency of the plan. Nothing is stored. Load the plan again." }
+        '422': { description: "An amount or the first payment month is out of range, or `confirmIncome` without `monthlyIncome`" }
   /v1/financial-goals/bulk:
     patch:
       operationId: bulkUpdateFinancialGoals
@@ -9981,6 +10039,57 @@ paths:
       tags: [GoalPlanning]
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Staged drafts awaiting confirmation, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/GoalAdjustmentDraft' } } } } } }
+  /v1/yearly-costs:
+    get:
+      operationId: listYearlyCosts
+      tags: [GoalPlanning]
+      summary: The costs that come once a year, by month
+      description: Requires `goals:read`.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: The caller's yearly costs, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/YearlyCost' } } } } }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+    post:
+      operationId: createYearlyCost
+      tags: [GoalPlanning]
+      summary: Add a yearly cost
+      description: A user can have at most 100. Requires `goals:write`.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/YearlyCostInput' } } } }
+      responses:
+        '200': { description: The created cost, content: { application/json: { schema: { $ref: '#/components/schemas/YearlyCost' } } } }
+        '400': { description: The body cannot be read }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '422': { description: "A value is out of range, the currency is not supported, or the caller has 100 yearly costs already" }
+  /v1/yearly-costs/{id}:
+    parameters: [{ $ref: '#/components/parameters/ScenarioResourceID' }]
+    put:
+      operationId: updateYearlyCost
+      tags: [GoalPlanning]
+      summary: Replace a yearly cost
+      description: Requires `goals:write`.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/YearlyCostInput' } } } }
+      responses:
+        '200': { description: The changed cost, content: { application/json: { schema: { $ref: '#/components/schemas/YearlyCost' } } } }
+        '400': { description: The body cannot be read }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '404': { description: The caller has no such yearly cost }
+        '422': { description: A value is out of range or the currency is not supported }
+    delete:
+      operationId: deleteYearlyCost
+      tags: [GoalPlanning]
+      summary: Delete a yearly cost
+      description: Requires `goals:write`.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Deleted }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '404': { description: The caller has no such yearly cost }
   /v1/scenarios/catalog:
     get:
       operationId: getScenarioCatalog
@@ -11937,11 +12046,11 @@ components:
       properties:
         name: { type: string, minLength: 1 }
         goalType: { type: string, enum: [retirement, home_purchase, financial_independence, education, emergency_fund, investment_target, custom] }
-        targetAmount: { type: number, format: double, minimum: 0, exclusiveMinimum: true }
+        targetAmount: { type: number, format: double, minimum: 0, exclusiveMinimum: true, maximum: 1000000000000 }
         targetDate: { type: string, format: date }
         baseCurrency: { type: string, minLength: 3, maxLength: 3 }
-        startingCapital: { type: number, format: double, minimum: 0 }
-        monthlyContribution: { type: number, format: double, minimum: 0 }
+        startingCapital: { type: number, format: double, minimum: 0, maximum: 1000000000000 }
+        monthlyContribution: { type: number, format: double, minimum: 0, maximum: 1000000000000 }
         annualContributionGrowth: { type: number, format: double }
         inflationAssumption: { type: number, format: double }
         riskProfile: { type: string, enum: [conservative, moderate, aggressive] }
@@ -11951,8 +12060,8 @@ components:
         expenseCategoryLinks: { type: array, items: { $ref: '#/components/schemas/GoalExpenseCategoryLink' } }
         kind: { type: string, enum: [invest, savings, debt], description: "invest is worth its portfolios. savings is worth startingCapital plus the money logged. debt is a balance with interest. Left out on create it is invest; left out on update the goal keeps its kind. Only invest takes portfolioAllocations. A debt never changes kind." }
         debtAnnualRate: { type: number, format: double, minimum: 0, maximum: 1, description: Required to create a debt. Charged monthly as a twelfth. }
-        debtMinimumPayment: { type: number, format: double, minimum: 0, description: "Required to create a debt. monthlyContribution comes on top of it. A new rate or minimum applies from the running month on." }
-        debtBalance: { type: number, format: double, minimum: 0, description: "What is owed today. Responses carry an estimate from the last balance given, the interest, the minimum payment and the money logged. Log only what is paid above the minimum. Send another number to correct it, and only when the user changed it: an older estimate sent back counts as a correction. Defaults to targetAmount on create." }
+        debtMinimumPayment: { type: number, format: double, minimum: 0, maximum: 1000000000000, description: "Required to create a debt. monthlyContribution comes on top of it. A new rate or minimum applies from the running month on." }
+        debtBalance: { type: number, format: double, minimum: 0, maximum: 1000000000000, description: "What is owed today. Responses carry an estimate from the last balance given, the interest, the minimum payment and the money logged. Log only what is paid above the minimum. Send another number to correct it, and only when the user changed it: an older estimate sent back counts as a correction. Defaults to targetAmount on create." }
     FinancialGoal:
       allOf:
         - $ref: '#/components/schemas/FinancialGoalInput'
@@ -12035,7 +12144,7 @@ components:
     GoalWhatIfRequest:
       type: object
       properties:
-        monthlyContribution: { type: number, format: double, minimum: 0, nullable: true }
+        monthlyContribution: { type: number, format: double, minimum: 0, maximum: 1000000000000, nullable: true }
         expectedAnnualReturn: { type: number, format: double, nullable: true }
         targetDate: { type: string, format: date, nullable: true }
     GoalWhatIfResponse:
@@ -12048,7 +12157,7 @@ components:
       type: object
       required: [amount, occurredAt]
       properties:
-        amount: { type: number, format: double, minimum: 0, exclusiveMinimum: true }
+        amount: { type: number, format: double, minimum: 0, exclusiveMinimum: true, maximum: 1000000000000 }
         occurredAt: { type: string, format: date }
         note: { type: string, nullable: true }
     GoalContribution:
@@ -12089,6 +12198,174 @@ components:
       properties:
         goalIds: { type: array, minItems: 1, items: { type: string, format: uuid } }
         status: { type: string, enum: [active, paused, completed, archived] }
+    MoneyPlan:
+      type: object
+      description: >
+        What all active goals cost each month, and whether the money available covers it. Amounts are in
+        `currency` and per month unless a field says otherwise. A number that is not known is null, never
+        0, and a list is never null. The money available is known when the income and the spending are;
+        until then `available`, `difference`, `coveragePercent` and `extraToCover` are null. Months are
+        written as `2027-01` and change in UTC.
+      required: [currency, approximate, missingCurrencies, calculatedAt, isSetUp, needs, openMonth, openUntil, firstPaymentMonth, fundingOrder, realNumber, extraPerMonth, available, need, difference, coveragePercent, extraToCover, goals, parked, leftOut, typicalMonth, yearlyCosts]
+      properties:
+        currency: { type: string, description: The currency of the plan. Send it back when saving settings. }
+        approximate: { type: boolean, description: An amount was converted at an exchange rate }
+        missingCurrencies: { type: array, items: { type: string }, description: "Currencies without an exchange rate. What is in them is not counted. A display currency the user chose is here when the saved settings cannot be converted to it; the plan then stays in the currency of the settings." }
+        calculatedAt: { type: string, format: date-time }
+        isSetUp: { type: boolean, description: The user has saved settings }
+        needs: { type: array, items: { type: string, enum: [income, spending, goals] }, description: "What the plan still needs from the user: an income, spending, or an active goal" }
+        openMonth: { type: string, example: "2027-01", description: The month the plan works on. It is payment number 1. }
+        openUntil: { type: string, format: date, description: "The last day the open month stays open, the 7th of the next month" }
+        firstPaymentMonth: { type: string, example: "2027-01" }
+        fundingOrder: { type: string, enum: [nearest_first, side_by_side], description: "How goals without a fixed payment share the money. nearest_first gives it all to the goal with the nearest date, then goes on to the next. side_by_side pays into all of them, in proportion to their needs. Debts and goals with a yearly return get their fixed payment first." }
+        realNumber: { $ref: '#/components/schemas/MoneyPlanRealNumber' }
+        extraPerMonth: { type: number, format: double, description: "Money the user puts towards the goals on top of the real number, 0 if none" }
+        available: { type: number, format: double, nullable: true, description: The real number and extraPerMonth. Null while the real number is unknown. }
+        need: { type: number, format: double, nullable: true, description: What the goals need together. Null when no active goal is counted. }
+        difference: { type: number, format: double, nullable: true, description: "available less need, or all of available when need is null. Null while the money available is unknown." }
+        coveragePercent: { type: integer, nullable: true, minimum: 0, maximum: 100, description: "The share of need that available covers, rounded down: 100 only when it is enough. Null when need or the money available is unknown." }
+        extraToCover: { type: number, format: double, nullable: true, description: "The money missing to cover need, rounded up to a whole unit. 0 when it is covered. Null while the money available is unknown." }
+        goals: { type: array, items: { $ref: '#/components/schemas/MoneyPlanGoal' }, description: "The active goals, by target month. The older of two in the same month comes first." }
+        parked: { type: array, items: { $ref: '#/components/schemas/MoneyPlanParkedGoal' }, description: The paused goals. They take no money. }
+        leftOut: { type: array, items: { $ref: '#/components/schemas/MoneyPlanLeftOutGoal' }, description: Active goals the plan cannot count }
+        typicalMonth: { nullable: true, allOf: [{ $ref: '#/components/schemas/MoneyPlanTypicalMonth' }], description: "Null while the real number is unknown, without a budget that has a salary and a planned item, when the currency of that budget has no exchange rate, and when one of its amounts is above 1000000000000." }
+        yearlyCosts: { type: array, items: { $ref: '#/components/schemas/YearlyCost' }, description: "All yearly costs, each in its own currency" }
+    MoneyPlanRealNumber:
+      type: object
+      description: >
+        What is left in an average month: income less spending, from the budgets and expenses of the last
+        twelve finished months or from the figures the user entered. Amounts are in the currency of the
+        plan. When a month's spending, a salary or a yearly cost is above 1000000000000, none of the
+        recorded figures are used and only entered ones count.
+      required: [amount, monthlyIncome, incomeSource, incomeConfirmedAt, askIncomeAgain, monthlySpending, spendingSource, futureYou, yearlyCostsNotInSpending, guess, guessDifference, monthsUsed, monthsWithoutSpending, monthsWithoutRate, monthsWithGuessedCurrency]
+      properties:
+        amount: { type: number, format: double, nullable: true, description: "monthlyIncome less monthlySpending and yearlyCostsNotInSpending. It can be negative. Null while the income or the spending is unknown." }
+        monthlyIncome: { type: number, format: double, nullable: true, description: "Null when none was entered and no budget has a salary above 0" }
+        incomeSource: { type: string, nullable: true, enum: [budget, entered, null], description: "budget is the average salary of the budgets, entered is the user's own figure. Null while the income is unknown." }
+        incomeConfirmedAt: { type: string, format: date-time, nullable: true, description: When the user last entered or confirmed the income. Null without an entered income. }
+        askIncomeAgain: { type: boolean, description: The income was never confirmed or more than twelve months ago }
+        monthlySpending: { type: number, format: double, nullable: true, description: "Without the money put into the pillar Future You. Null when none was entered and no finished month can be used." }
+        spendingSource: { type: string, nullable: true, enum: [recorded, entered, null], description: "recorded is the average of the expenses, entered is the user's own figure. Null while the spending is unknown." }
+        futureYou: { type: number, format: double, description: What went into the pillar Future You in an average month. It is not part of the spending. }
+        yearlyCostsNotInSpending: { type: number, format: double, description: "A twelfth of the yearly costs of months that were not used, which the recorded spending cannot contain. 0 with entered spending." }
+        guess: { type: number, format: double, nullable: true, description: What the user guessed is left in a month. Null when there is no guess. }
+        guessDifference: { type: number, format: double, nullable: true, description: amount less guess. Null when one of them is. }
+        monthsUsed: { type: array, items: { type: string }, description: The finished months that have expenses and were counted }
+        monthsWithoutSpending: { type: array, items: { type: string } }
+        monthsWithoutRate: { type: array, items: { type: string }, description: Months with expenses in a currency without an exchange rate. They are not counted. }
+        monthsWithGuessedCurrency: { type: array, items: { type: string }, description: "Months without a budget. Their expenses are taken to be in the currency of the nearest budget, or of the plan if there is none." }
+    MoneyPlanGoal:
+      type: object
+      description: >
+        An active goal at the start of the open month. Amounts are in the currency of the plan, except
+        `targetAmount` and `highestPrice`.
+      required: [id, name, kind, currency, targetAmount, targetAmountInPlanCurrency, savedAtMonthStart, loggedThisMonth, targetMonth, monthsLeft, datePassed, complete, monthlyNeed, thisMonth, finishMonth, late, unpricedSymbols, isEstimate, highestPrice, earliestMonth]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { type: string, enum: [invest, savings, debt] }
+        currency: { type: string, description: The goal's own currency }
+        targetAmount: { type: number, format: double, description: In the goal's own currency. For a debt it is the balance it started with. }
+        targetAmountInPlanCurrency: { type: number, format: double }
+        savedAtMonthStart: { type: number, format: double, description: "What was saved when the open month began. For a debt it is what was paid off by then. For an invested goal it is what its holdings are worth today, because no earlier value is stored, so it moves with the prices during the month and already contains what was logged." }
+        loggedThisMonth: { type: number, format: double, description: Money logged with a date in the open month or later }
+        targetMonth: { type: string, example: "2027-12" }
+        monthsLeft: { type: integer, minimum: 1, maximum: 1200, description: "Payments from the open month to targetMonth, both included. 1 when the date has passed." }
+        datePassed: { type: boolean, description: targetMonth is before the open month }
+        complete: { type: boolean, description: The goal needs no more money }
+        monthlyNeed: { type: number, format: double, description: "The level payment that completes the goal by its date. For a debt it comes on top of the minimum payment. 0 for a complete goal." }
+        thisMonth: { type: number, format: double, nullable: true, description: What the goal gets in the open month of the money available. Null while that is unknown. }
+        finishMonth: { type: string, nullable: true, example: "2027-10", description: "The month whose payment completes the goal. Null while the money available is unknown, for a complete goal, and when the goal does not finish within 1200 months." }
+        late: { type: boolean, nullable: true, description: "The goal finishes after targetMonth or not at all. False for a complete goal. Null for any other goal while the money available is unknown." }
+        unpricedSymbols: { type: array, items: { type: string }, description: "Holdings of an invested goal without a price. They are not in savedAtMonthStart. Empty for the other kinds." }
+        isEstimate: { type: boolean, description: "True for an invested goal, whose return is an assumption" }
+        suggestedPlace: { type: string, enum: [savings, invested], description: "Where the money could be kept: savings with less than 60 payments left, else invested. Absent for a debt." }
+        highestPrice: { type: number, format: double, nullable: true, description: "The highest target amount the plan covers with nothing else changed, in the goal's own currency and a multiple of 50. Null while the money available is unknown, for a debt, and when no price is low enough." }
+        earliestMonth: { type: string, nullable: true, example: "2031-01", description: "The earliest target month the plan covers with nothing else changed. Null while the money available is unknown, and when no date within 1200 months works." }
+        debt: { $ref: '#/components/schemas/MoneyPlanDebt' }
+    MoneyPlanDebt:
+      type: object
+      description: What clearing a debt by its date costs, next to paying only the minimum. Absent for the other kinds. Amounts are in the currency of the plan.
+      required: [balance, minimumPayment, payment, newMoney, interest, monthsOnMinimum, interestOnMinimum, neverClearsOnMinimum]
+      properties:
+        balance: { type: number, format: double, description: "What is owed at the start of the open month, worked out from the last balance given. Less the goal's loggedThisMonth it is roughly what is owed now." }
+        minimumPayment: { type: number, format: double, description: The minimum payment. It is part of the spending and not of the plan's money. }
+        payment: { type: number, format: double, description: minimumPayment and newMoney }
+        newMoney: { type: number, format: double, description: "What comes on top of the minimum, the goal's monthlyNeed" }
+        interest: { type: number, format: double, description: "In total, until the debt is cleared with payment" }
+        monthsOnMinimum: { type: integer, nullable: true, description: Payments until the minimum alone clears the debt. Null when it never does. }
+        interestOnMinimum: { type: number, format: double, nullable: true, description: "In total, paying only the minimum. Null when that never clears the debt." }
+        neverClearsOnMinimum: { type: boolean, description: "The minimum does not cover the interest, or takes more than 1200 months" }
+    MoneyPlanParkedGoal:
+      type: object
+      required: [id, name, kind, currency, targetAmount, targetMonth]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { type: string, enum: [invest, savings, debt] }
+        currency: { type: string }
+        targetAmount: { type: number, format: double, description: In the goal's own currency }
+        targetMonth: { type: string, example: "2027-12" }
+    MoneyPlanLeftOutGoal:
+      type: object
+      required: [id, name, reason]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        reason: { type: string, enum: [no_exchange_rate, no_price, amount_too_large], description: "no_exchange_rate: the goal or one of its portfolios is in a currency without a rate. no_price: none of its holdings has a price. amount_too_large: an amount stored for it, or the value of its holdings, is above 1000000000000." }
+    MoneyPlanTypicalMonth:
+      type: object
+      description: The newest budget that has a salary and a plan, next to the real number. All amounts are per month and in the currency of the plan.
+      required: [takeHome, fundamentals, fun, other, left, gap, yearlyCosts, notFound, matchesYear]
+      properties:
+        takeHome: { type: number, format: double }
+        fundamentals: { type: number, format: double }
+        fun: { type: number, format: double }
+        other: { type: number, format: double, description: Planned items in no known pillar }
+        left: { type: number, format: double, description: takeHome less what is planned. Future You is not taken off. }
+        gap: { type: number, format: double, description: How much more is left as planned than in reality }
+        yearlyCosts: { type: number, format: double, description: A twelfth of all yearly costs }
+        notFound: { type: number, format: double, description: "The part of gap that yearly costs do not explain, at least 0" }
+        matchesYear: { type: boolean, description: In reality as much is left as planned or more }
+    MoneyPlanSettingsInput:
+      type: object
+      properties:
+        currency: { type: string, description: "The currency of the plan as the client was shown it, which the amounts are in. Required when saving, optional in a preview. Another one than the plan's answers 409." }
+        monthlyIncome: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: Without it the salaries of the budgets count }
+        confirmIncome: { type: boolean, nullable: true, description: "monthlyIncome is still right, also when it did not change. Not accepted without it." }
+        monthlySpending: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: Without it the recorded expenses count }
+        guess: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: What the user thinks is left in a month }
+        extraPerMonth: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: Money for the goals on top of the real number }
+        fundingOrder: { type: string, nullable: true, enum: [nearest_first, side_by_side, null] }
+        firstPaymentMonth: { type: string, nullable: true, example: "2027-01", description: "This month, the next one, or the one that is stored" }
+    MoneyPlanPreviewInput:
+      type: object
+      properties:
+        settings: { nullable: true, allOf: [{ $ref: '#/components/schemas/MoneyPlanSettingsInput' }] }
+        goals: { type: array, items: { $ref: '#/components/schemas/MoneyPlanGoalChange' } }
+    MoneyPlanGoalChange:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+        targetAmount: { type: number, format: double, nullable: true, minimum: 0, exclusiveMinimum: true, maximum: 1000000000000, description: In the goal's own currency. Not accepted for a debt. }
+        targetDate: { type: string, format: date, nullable: true }
+        status: { type: string, nullable: true, enum: [active, paused, completed, archived, null] }
+    YearlyCostInput:
+      type: object
+      required: [name, amount, currency, month]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        amount: { type: number, format: double, minimum: 0, exclusiveMinimum: true, maximum: 1000000000000 }
+        currency: { type: string, minLength: 3, maxLength: 3, description: A supported ISO code }
+        month: { type: integer, minimum: 1, maximum: 12, description: The month it comes in every year }
+    YearlyCost:
+      allOf:
+        - $ref: '#/components/schemas/YearlyCostInput'
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
     ScenarioInput:
       type: object
       required: [portfolioListId, name, kind, configuration]

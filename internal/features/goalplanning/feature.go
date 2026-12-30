@@ -442,7 +442,7 @@ func (h *handler) whatIf(c *echo.Context) error {
 	if err := swiftjson.DecodeRequest(c, &in); err != nil {
 		return err
 	}
-	if (in.MonthlyContribution != nil && !(finite(*in.MonthlyContribution) && *in.MonthlyContribution >= 0)) ||
+	if (in.MonthlyContribution != nil && !within(*in.MonthlyContribution, 0, maximumAmount)) ||
 		(in.ExpectedAnnualReturn != nil && !(finite(*in.ExpectedAnnualReturn) && math.Abs(*in.ExpectedAnnualReturn-goal.ExpectedAnnualReturn) <= 0.010_001)) {
 		return httpx.BadRequest("Invalid what-if assumptions")
 	}
@@ -496,6 +496,9 @@ func (h *handler) createContribution(c *echo.Context) error {
 	occurredAt, ok := parseDate(in.OccurredAt)
 	if !(in.Amount > 0) || !finite(in.Amount) || !ok || occurredAt.After(h.svc.now()) {
 		return httpx.BadRequest("Contribution must be positive and cannot be in the future")
+	}
+	if in.Amount > maximumAmount {
+		return errInvalidAmount
 	}
 	var note *string
 	if in.Note != nil {

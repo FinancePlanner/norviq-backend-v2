@@ -194,8 +194,9 @@ func (b *planBasis) incomeChanged(ctx context.Context, stored *float64, currency
 }
 
 // convertStored is a stored amount in the plan's currency, or nil when there is
-// none. One that no save accepts counts as none. Zero needs no rate. loadPlanBasis has seen to it that there is one: a
-// saved figure must not get lost.
+// none. One too large for any save to accept counts as none. Zero needs no rate.
+// loadPlanBasis has seen to it that there is one: a saved figure must not get
+// lost.
 func convertStored(ctx context.Context, c *converter, amount *float64, currency string) (*float64, error) {
 	if amount == nil || *amount == 0 {
 		return amount, nil

@@ -116,8 +116,8 @@ func validateDebt(in *goalInput, existing *goalplanningdb.FinancialGoal) error {
 		return httpx.Unprocessable("A debt needs a yearly rate and a minimum payment")
 	}
 	if (in.DebtAnnualRate != nil && !(finite(*in.DebtAnnualRate) && within(*in.DebtAnnualRate, 0, 1))) ||
-		(in.DebtMinimumPayment != nil && !(finite(*in.DebtMinimumPayment) && *in.DebtMinimumPayment >= 0)) ||
-		(in.DebtBalance != nil && !(finite(*in.DebtBalance) && *in.DebtBalance >= 0)) {
+		(in.DebtMinimumPayment != nil && !within(*in.DebtMinimumPayment, 0, maximumAmount)) ||
+		(in.DebtBalance != nil && !within(*in.DebtBalance, 0, maximumAmount)) {
 		return httpx.Unprocessable("A debt's rate, minimum payment or balance is out of range")
 	}
 	return nil

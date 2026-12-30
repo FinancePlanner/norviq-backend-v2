@@ -432,7 +432,8 @@ func snapshotValues(snapshots []goalplanningdb.FinancialGoalProgressSnapshot) ma
 	return byMonth
 }
 
-// validateInput is FinancialGoalInput.validate().
+// validateInput is FinancialGoalInput.validate(), with an upper limit on the
+// amounts.
 func validateInput(in *goalInput) error {
 	if strings.TrimSpace(in.Name) == "" {
 		return errInvalidName
@@ -440,8 +441,8 @@ func validateInput(in *goalInput) error {
 	if utf8.RuneCountInString(in.BaseCurrency) != 3 {
 		return errInvalidCurrency
 	}
-	if !finite(in.TargetAmount) || !finite(in.StartingCapital) || !finite(in.MonthlyContribution) ||
-		!(in.TargetAmount > 0) || !(in.StartingCapital >= 0) || !(in.MonthlyContribution >= 0) {
+	if !(in.TargetAmount > 0) || !within(in.TargetAmount, 0, maximumAmount) ||
+		!within(in.StartingCapital, 0, maximumAmount) || !within(in.MonthlyContribution, 0, maximumAmount) {
 		return errInvalidAmount
 	}
 	if !finite(in.AnnualContributionGrowth) || !finite(in.InflationAssumption) ||

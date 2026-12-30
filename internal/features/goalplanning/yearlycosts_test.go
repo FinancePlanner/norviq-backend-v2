@@ -91,6 +91,7 @@ func TestYearlyCostLimits(t *testing.T) {
 	}{
 		"80 characters":       {costBody(eighty, 1, "EUR", 1), 200},
 		"81 characters":       {costBody(eighty+"é", 1, "EUR", 1), 422},
+		"a NUL in the name":   {costBody("Hol\x00iday", 1, "EUR", 1), 422},
 		"no name":             {costBody("  ", 1, "EUR", 1), 422},
 		"an amount of 0":      {costBody("Cost", 0, "EUR", 1), 422},
 		"a negative amount":   {costBody("Cost", -1, "EUR", 1), 422},

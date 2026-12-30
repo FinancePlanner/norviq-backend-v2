@@ -32,6 +32,10 @@ func (in *yearlyCostInput) validate() error {
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > maximumYearlyCostName {
 		return httpx.Unprocessable("A yearly cost needs a name of at most 80 characters")
 	}
+	if strings.ContainsRune(in.Name, 0) {
+		// The database cannot store it.
+		return httpx.Unprocessable("The name of a yearly cost has a character that is not allowed")
+	}
 	if !(in.Amount > 0) || in.Amount > maximumAmount {
 		return httpx.Unprocessable("The amount of a yearly cost is out of range")
 	}

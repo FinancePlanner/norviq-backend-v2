@@ -120,6 +120,13 @@ type goalInput struct {
 	Status                   goalStatus          `json:"status"`
 	PortfolioAllocations     []allocationInput   `json:"portfolioAllocations"`
 	ExpenseCategoryLinks     []categoryLinkInput `json:"expenseCategoryLinks"`
+
+	// Not in the Swift type. A client that does not know kinds sends none of
+	// these: it creates invested goals, and its edits keep the stored kind.
+	Kind               *goalKind `json:"kind"`
+	DebtAnnualRate     *float64  `json:"debtAnnualRate"`
+	DebtMinimumPayment *float64  `json:"debtMinimumPayment"`
+	DebtBalance        *float64  `json:"debtBalance"`
 }
 
 // configuredReturn is input.expectedAnnualReturn ?? riskProfile.defaultAnnualReturn.
@@ -182,6 +189,10 @@ type FinancialGoal struct {
 	Status                   string                `json:"status"`
 	PortfolioAllocations     []PortfolioAllocation `json:"portfolioAllocations"`
 	ExpenseCategoryLinks     []CategoryLink        `json:"expenseCategoryLinks"`
+	Kind                     string                `json:"kind"`
+	DebtAnnualRate           *float64              `json:"debtAnnualRate,omitempty"`
+	DebtMinimumPayment       *float64              `json:"debtMinimumPayment,omitempty"`
+	DebtBalance              *float64              `json:"debtBalance,omitempty"`
 	CreatedAt                *string               `json:"createdAt,omitempty"`
 	UpdatedAt                *string               `json:"updatedAt,omitempty"`
 }

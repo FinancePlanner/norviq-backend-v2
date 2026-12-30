@@ -63,10 +63,14 @@ func (s *service) goalDTO(ctx context.Context, q *goalplanningdb.Queries, m *goa
 	if err != nil {
 		return FinancialGoal{}, err
 	}
+	portfolioID, err := s.reportedPortfolio(ctx, q, m)
+	if err != nil {
+		return FinancialGoal{}, err
+	}
 	out := FinancialGoal{
 		ID:                       apijson.FormatUUID(m.ID),
 		Name:                     m.Name,
-		PortfolioListID:          apijson.FormatUUID(m.PortfolioListID),
+		PortfolioListID:          apijson.FormatUUID(portfolioID),
 		GoalType:                 orDefault(m.GoalType, goalTypes, "custom"),
 		TargetAmount:             m.TargetAmount,
 		TargetDate:               dateString(m.TargetDate),
@@ -80,8 +84,18 @@ func (s *service) goalDTO(ctx context.Context, q *goalplanningdb.Queries, m *goa
 		Status:                   orDefault(m.Status, goalStatuses, statusActive),
 		PortfolioAllocations:     make([]PortfolioAllocation, 0, len(allocations)),
 		ExpenseCategoryLinks:     make([]CategoryLink, 0, len(links)),
+		Kind:                     m.Kind,
+		DebtAnnualRate:           m.DebtAnnualRate,
+		DebtMinimumPayment:       m.DebtMinimumPayment,
 		CreatedAt:                timestampPtr(m.CreatedAt),
 		UpdatedAt:                timestampPtr(m.UpdatedAt),
+	}
+	if goalKind(m.Kind) == kindDebt {
+		balance, err := s.debtBalanceNow(ctx, q, m)
+		if err != nil {
+			return FinancialGoal{}, err
+		}
+		out.DebtBalance = &balance
 	}
 	for _, a := range allocations {
 		out.PortfolioAllocations = append(out.PortfolioAllocations, PortfolioAllocation{
@@ -117,17 +131,17 @@ type overrides struct {
 
 // progress is GoalPlanningService.progress.
 func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, o overrides) (Progress, error) {
+	kind := goalKind(goal.Kind)
+	if kind == kindDebt {
+		return s.debtProgress(ctx, goal, o)
+	}
 	now := s.now()
 	targetDate := goal.TargetDate
 	if o.targetDate != nil {
 		targetDate = *o.targetDate
 	}
-	monthsRemaining := max(0, monthsBetween(now, targetDate))
-	allocations, err := s.allocationModels(ctx, goal)
-	if err != nil {
-		return Progress{}, err
-	}
-	value, warnings, err := s.currentValue(ctx, allocations, goal.StartingCapital, userID)
+	monthsRemaining := monthsLeft(goal, now, targetDate)
+	value, warnings, err := s.goalValue(ctx, goal, userID)
 	if err != nil {
 		return Progress{}, err
 	}
@@ -137,7 +151,9 @@ func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGo
 	}
 	planned := goal.MonthlyContribution
 	trajectoryContribution := goal.MonthlyContribution
-	if observed > 0 {
+	// Money logged to a savings goal is already in its value. Projecting with
+	// the three-month average on top would call it behind after one month.
+	if observed > 0 && kind == kindInvest {
 		trajectoryContribution = observed
 	}
 	if o.monthlyContribution != nil {
@@ -162,7 +178,7 @@ func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGo
 		driftMonths = intPtr(*completion - monthsRemaining)
 	}
 	state := driftState(value, goal.TargetAmount, targetAtDate, projected, driftMonths)
-	if observed == 0 && o.monthlyContribution == nil {
+	if observed == 0 && o.monthlyContribution == nil && kind == kindInvest {
 		warnings = append(warnings, "No observed contribution history; projection uses the planned monthly contribution.")
 	}
 	snapshots, err := s.q.ListSnapshotsByGoal(ctx, goal.ID)
@@ -227,9 +243,9 @@ func (s *service) allocationModels(ctx context.Context, goal *goalplanningdb.Fin
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && goal.PortfolioListID != nil {
 		return []goalplanningdb.FinancialGoalPortfolioAllocation{{
-			GoalID: goal.ID, UserID: goal.UserID, PortfolioListID: goal.PortfolioListID, AllocationPercentage: 100,
+			GoalID: goal.ID, UserID: goal.UserID, PortfolioListID: *goal.PortfolioListID, AllocationPercentage: 100,
 		}}, nil
 	}
 	return rows, nil
@@ -344,7 +360,7 @@ func (s *service) reductionCandidate(ctx context.Context, goalID, userID uuid.UU
 
 // supportsAllocationAdvice is GoalPlanningService.supportsAllocationAdvice.
 func (s *service) supportsAllocationAdvice(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID) (bool, error) {
-	if goal.RiskProfile == riskConservative {
+	if goalKind(goal.Kind) != kindInvest || goal.RiskProfile == riskConservative {
 		return false, nil
 	}
 	allocations, err := s.allocationModels(ctx, goal)
@@ -383,13 +399,9 @@ func makeTrajectory(goal *goalplanningdb.FinancialGoal, targetDate time.Time, cu
 	if goal.CreatedAt != nil {
 		start = *goal.CreatedAt
 	}
-	totalMonths := max(1, monthsBetween(start, targetDate))
+	totalMonths := max(1, monthsLeft(goal, start, targetDate))
 	elapsed := max(0, monthsBetween(start, now))
-	// keyed(by:): the last snapshot of a month wins.
-	byMonth := map[string]float64{}
-	for _, snap := range snapshots {
-		byMonth[monthKey(snap.CalculatedAt)] = snap.CurrentValue
-	}
+	byMonth := snapshotValues(snapshots)
 	points := make([]TrajectoryPoint, 0, totalMonths+1)
 	for month := 0; month <= totalMonths; month++ {
 		date := addMonths(start, month)
@@ -405,6 +417,15 @@ func makeTrajectory(goal *goalplanningdb.FinancialGoal, targetDate time.Time, cu
 		points = append(points, p)
 	}
 	return points
+}
+
+// snapshotValues is keyed(by:): the last snapshot of a month wins.
+func snapshotValues(snapshots []goalplanningdb.FinancialGoalProgressSnapshot) map[string]float64 {
+	byMonth := map[string]float64{}
+	for _, snap := range snapshots {
+		byMonth[monthKey(snap.CalculatedAt)] = snap.CurrentValue
+	}
+	return byMonth
 }
 
 // validateInput is FinancialGoalInput.validate().
@@ -469,27 +490,32 @@ func (s *service) validateLinks(ctx context.Context, in *goalInput, userID uuid.
 		}
 		allocations = append(allocations, allocation{id, a.AllocationPercentage})
 	}
+	return allocations, s.validateCategoryLinks(ctx, in, userID)
+}
+
+// validateCategoryLinks is the category half of GoalPlanningService.validateLinks.
+func (s *service) validateCategoryLinks(ctx context.Context, in *goalInput, userID uuid.UUID) error {
 	keys := map[string]bool{}
 	for _, link := range in.ExpenseCategoryLinks {
 		key := link.CategoryID + ":" + string(link.Role)
 		invalid := httpx.BadRequest("Expense category links must be unique and owned by the user")
 		if keys[key] {
-			return nil, invalid
+			return invalid
 		}
 		keys[key] = true
 		id, ok := portfolios.ParseSwiftUUID(link.CategoryID)
 		if !ok {
-			return nil, invalid
+			return invalid
 		}
 		owned, err := s.q.ExpenseCategoryOwned(ctx, goalplanningdb.ExpenseCategoryOwnedParams{ID: id, UserID: userID})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !owned {
-			return nil, invalid
+			return invalid
 		}
 	}
-	return allocations, nil
+	return nil
 }
 
 // validateAllocationCapacity is GoalPlanningService.validateAllocationCapacity.
@@ -613,20 +639,23 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 	}
 	switch {
 	case progress.DriftState == driftBehind:
-		months := max(1, monthsBetween(s.now(), goal.TargetDate))
-		required, err := requiredMonthlyContribution(progress.CurrentValue, goal.TargetAmount, goal.ExpectedAnnualReturn, months,
-			goal.AnnualContributionGrowth, goal.InflationAssumption)
+		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
+		required, err := s.requiredMonthly(ctx, goal, &progress, months)
 		if err != nil {
 			return nil, err
 		}
-		increase := math.Max(0, required-progress.ObservedMonthlyContribution)
+		paying, effect := progress.ObservedMonthlyContribution, "closes the projected shortfall at the current return assumption."
+		if goalKind(goal.Kind) != kindInvest {
+			paying, effect = progress.PlannedMonthlyContribution, "gets you there by your date."
+		}
+		increase := math.Max(0, required-paying)
 		if increase > 0.5 {
 			var changed *int
 			if progress.DriftMonths != nil {
 				changed = intPtr(-max(0, *progress.DriftMonths))
 			}
 			add(kindIncreaseContribution, "Increase monthly contributions",
-				"Adding "+money(increase, goal.BaseCurrency)+" per month closes the projected shortfall at the current return assumption.",
+				"Adding "+money(increase, goal.BaseCurrency)+" per month "+effect,
 				&increase, nil, changed)
 		}
 		reduction, err := s.reductionCandidate(ctx, goal.ID, userID)
@@ -656,9 +685,8 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 			fmt.Sprintf("Extending the target by %d months preserves the current contribution trajectory.", max(1, extend)),
 			nil, nil, progress.DriftMonths)
 	case progress.DriftState == driftAhead && goal.MonthlyContribution > 0:
-		months := max(1, monthsBetween(s.now(), goal.TargetDate))
-		required, err := requiredMonthlyContribution(progress.CurrentValue, goal.TargetAmount, goal.ExpectedAnnualReturn, months,
-			goal.AnnualContributionGrowth, goal.InflationAssumption)
+		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
+		required, err := s.requiredMonthly(ctx, goal, &progress, months)
 		if err != nil {
 			return nil, err
 		}

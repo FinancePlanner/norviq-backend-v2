@@ -11949,14 +11949,18 @@ components:
         status: { type: string, enum: [active, paused, completed, archived] }
         portfolioAllocations: { type: array, items: { $ref: '#/components/schemas/GoalPortfolioAllocation' } }
         expenseCategoryLinks: { type: array, items: { $ref: '#/components/schemas/GoalExpenseCategoryLink' } }
+        kind: { type: string, enum: [invest, savings, debt], description: "invest is worth its portfolios. savings is worth startingCapital plus the money logged. debt is a balance with interest. Left out on create it is invest; left out on update the goal keeps its kind. Only invest takes portfolioAllocations. A debt never changes kind." }
+        debtAnnualRate: { type: number, format: double, minimum: 0, maximum: 1, description: Required to create a debt. Charged monthly as a twelfth. }
+        debtMinimumPayment: { type: number, format: double, minimum: 0, description: "Required to create a debt. monthlyContribution comes on top of it. A new rate or minimum applies from the running month on." }
+        debtBalance: { type: number, format: double, minimum: 0, description: "What is owed today. Responses carry an estimate from the last balance given, the interest, the minimum payment and the money logged. Log only what is paid above the minimum. Send another number to correct it, and only when the user changed it: an older estimate sent back counts as a correction. Defaults to targetAmount on create." }
     FinancialGoal:
       allOf:
         - $ref: '#/components/schemas/FinancialGoalInput'
         - type: object
-          required: [id, portfolioListId, expectedAnnualReturn]
+          required: [id, portfolioListId, expectedAnnualReturn, kind]
           properties:
             id: { type: string, format: uuid }
-            portfolioListId: { type: string, format: uuid, description: Legacy primary portfolio retained for scenario compatibility. }
+            portfolioListId: { type: string, format: uuid, description: "Legacy primary portfolio retained for scenario compatibility. A goal without one reports the default portfolio, or the zero UUID; go by kind." }
             expectedAnnualReturn: { type: number, format: double }
             createdAt: { type: string, nullable: true }
             updatedAt: { type: string, nullable: true }

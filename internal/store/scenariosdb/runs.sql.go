@@ -278,7 +278,7 @@ type GetOwnedFinancialGoalParams struct {
 
 type GetOwnedFinancialGoalRow struct {
 	ID                       uuid.UUID
-	PortfolioListID          uuid.UUID
+	PortfolioListID          *uuid.UUID
 	TargetAmount             float64
 	TargetDate               time.Time
 	MonthlyContribution      float64

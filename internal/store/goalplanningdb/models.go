@@ -14,7 +14,7 @@ import (
 type FinancialGoal struct {
 	ID                       uuid.UUID
 	UserID                   uuid.UUID
-	PortfolioListID          uuid.UUID
+	PortfolioListID          *uuid.UUID
 	Name                     string
 	TargetAmount             float64
 	TargetDate               time.Time
@@ -29,6 +29,12 @@ type FinancialGoal struct {
 	RiskProfile              string
 	ExpectedAnnualReturn     float64
 	Status                   string
+	Kind                     string
+	DebtAnnualRate           *float64
+	DebtMinimumPayment       *float64
+	DebtBalance              *float64
+	DebtBalanceAt            *time.Time
+	CountingFrom             *time.Time
 }
 
 type FinancialGoalAdjustmentDraft struct {

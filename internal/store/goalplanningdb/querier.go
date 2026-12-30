@@ -67,6 +67,10 @@ type Querier interface {
 	// bulkUpdate: owned, id IN ids, no sort.
 	ListOwnedFinancialGoalsByIDs(ctx context.Context, arg ListOwnedFinancialGoalsByIDsParams) ([]FinancialGoal, error)
 	ListProposedSuggestions(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalSuggestion, error)
+	// The money logged to a goal, optionally only what was recorded from a moment
+	// on: a contribution's date is a day, but a goal changes kind (and a debt's
+	// balance is corrected) in the middle of one.
+	ListRecordedContributions(ctx context.Context, arg ListRecordedContributionsParams) ([]ListRecordedContributionsRow, error)
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)

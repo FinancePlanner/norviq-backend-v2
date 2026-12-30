@@ -48,9 +48,11 @@ WHERE user_id = $1 AND status = 'active';
 INSERT INTO financial_goals (
     id, user_id, portfolio_list_id, name, goal_type, target_amount, target_date, base_currency,
     starting_capital, monthly_contribution, annual_contribution_growth, inflation_assumption,
-    risk_profile, expected_annual_return, status, created_at, updated_at
+    risk_profile, expected_annual_return, status, created_at, updated_at,
+    kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+    $18, $19, $20, $21, $22, $23
 );
 
 -- name: UpdateFinancialGoal :exec
@@ -59,7 +61,9 @@ UPDATE financial_goals SET
     portfolio_list_id = $2, name = $3, goal_type = $4, target_amount = $5, target_date = $6,
     base_currency = $7, starting_capital = $8, monthly_contribution = $9,
     annual_contribution_growth = $10, inflation_assumption = $11, risk_profile = $12,
-    expected_annual_return = $13, status = $14, updated_at = $15
+    expected_annual_return = $13, status = $14, updated_at = $15,
+    kind = $16, debt_annual_rate = $17, debt_minimum_payment = $18, debt_balance = $19,
+    debt_balance_at = $20, counting_from = $21
 WHERE id = $1;
 
 -- name: UpdateFinancialGoalStatus :exec
@@ -141,6 +145,16 @@ WHERE user_id = $1 AND portfolio_list_id = ANY(sqlc.arg(portfolio_ids)::uuid[]);
 -- name: ListContributionAmountsSince :many
 SELECT amount FROM financial_goal_contributions
 WHERE goal_id = $1 AND user_id = $2 AND occurred_at >= sqlc.arg(since)::timestamptz;
+
+-- name: ListRecordedContributions :many
+-- The money logged to a goal, optionally only what was recorded from a moment
+-- on: a contribution's date is a day, but a goal changes kind (and a debt's
+-- balance is corrected) in the middle of one.
+SELECT amount, occurred_at, COALESCE(created_at, occurred_at)::timestamptz AS recorded_at
+FROM financial_goal_contributions
+WHERE goal_id = $1 AND user_id = $2
+  AND (sqlc.narg(recorded_from)::timestamptz IS NULL
+       OR COALESCE(created_at, occurred_at) >= sqlc.narg(recorded_from)::timestamptz);
 
 -- name: ListExpenseAmountsSince :many
 -- Expense.query.filter(user).filter(occurredOn >= start).filter(category ~~ ids):

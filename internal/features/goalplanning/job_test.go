@@ -188,3 +188,31 @@ func TestDailyJobContinuesPastAFailingGoal(t *testing.T) {
 		t.Fatalf("snapshots good %d bad %d", e.snapshots(goodGoal), e.snapshots(badGoal))
 	}
 }
+
+// Savings goals and debts are evaluated like any other goal, and a savings
+// goal passes its milestones on logged money alone.
+func TestDailyJobHandlesEveryKind(t *testing.T) {
+	e := newJobEnv(t)
+	user, invested := e.seedGoal("House", 1, 100000)
+	savings, debt := uuid.New(), uuid.New()
+	e.exec(`INSERT INTO financial_goals (id, user_id, kind, name, target_amount, target_date, base_currency,
+		monthly_contribution, annual_contribution_growth, inflation_assumption, expected_annual_return, created_at, status)
+		VALUES ($1, $2, 'savings', 'Japan', 5000, now() + interval '1 year', 'EUR', 417, 0, 0, 0, now(), 'active')`, savings, user)
+	e.exec(`INSERT INTO financial_goal_contributions (id, goal_id, user_id, amount, occurred_at, created_at)
+		VALUES ($1, $2, $3, 1300, now() - interval '1 day', now())`, uuid.New(), savings, user)
+	e.exec(`INSERT INTO financial_goals (id, user_id, kind, name, target_amount, target_date, base_currency,
+		monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, status,
+		debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at)
+		VALUES ($1, $2, 'debt', 'Card', 2400, now() + interval '1 year', 'EUR', 0, 0, 0, now(), 'active', 0.18, 30, 2400, now())`, debt, user)
+	if err := e.run.runOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, goal := range map[string]uuid.UUID{"invested": invested, "savings": savings, "debt": debt} {
+		if e.snapshots(goal) != 1 {
+			t.Fatalf("%s goal has %d snapshots", name, e.snapshots(goal))
+		}
+	}
+	if len(e.pub.messages) != 1 || e.pub.messages[0].Title != "Japan: 25% complete" {
+		t.Fatalf("messages %+v", e.pub.messages)
+	}
+}

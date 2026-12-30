@@ -288,7 +288,10 @@ func (h *handler) persistScenario(c *echo.Context, userID uuid.UUID, existing *s
 		if err != nil {
 			return err
 		}
-		if goal.PortfolioListID != listID {
+		if goal.PortfolioListID == nil {
+			return httpx.Unprocessable("This goal is not linked to a portfolio")
+		}
+		if *goal.PortfolioListID != listID {
 			return httpx.Abort(http.StatusUnprocessableEntity, "Financial goal and scenario must use the same portfolio")
 		}
 	}

@@ -281,6 +281,48 @@ func TestAlertPolicy(t *testing.T) {
 	expectStatus(t, e.do(http.MethodPut, "/v1/budget/snapshots/"+snap.String()+"/alert-policy", snake), http.StatusOK)
 }
 
+// Freed money can go to a savings goal, which has no portfolio. Installed
+// iPhones send the portfolio they were told, the user's default one.
+func TestReallocationToASavingsGoal(t *testing.T) {
+	for name, withPortfolio := range map[string]bool{"goal only": false, "goal and the reported portfolio": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			portfolio := e.portfolio("Main")
+			source := e.snapshot("2026-07-01", 4000, "EUR")
+			august := e.snapshot("2026-08-01", 4000, "EUR")
+			expense := e.item(source, "Dining Out", 150, itemOpts{eligible: true})
+			target := e.item(august, "Dining Out", 150, itemOpts{eligible: true})
+			goal := uuid.New()
+			e.exec(`INSERT INTO financial_goals (id, user_id, name, kind, target_amount, target_date, base_currency,
+				monthly_contribution, annual_contribution_growth, inflation_assumption)
+				VALUES ($1, $2, 'Japan', 'savings', 5000, now() + interval '1 year', 'EUR', 100, 0, 0)`, goal, e.user)
+			preview := map[string]any{
+				"snapshotId": source.String(), "expectedRevision": 0, "financialGoalId": goal.String(),
+				"adjustments": []map[string]any{{"planItemId": expense.String(), "amount": 60}},
+			}
+			if withPortfolio {
+				preview["portfolioListId"] = portfolio.String()
+			}
+			expectStatus(t, e.do(http.MethodPost, "/v1/budget/reallocations/preview", preview), http.StatusOK)
+			r := e.do(http.MethodPost, "/v1/budget/reallocations", map[string]any{"requestId": uuid.NewString(), "preview": preview})
+			expectStatus(t, r, http.StatusOK)
+			var ev map[string]any
+			r.JSON(t, &ev)
+			if ev["portfolioListId"] != nil || ev["financialGoalId"] != strings.ToUpper(goal.String()) {
+				t.Fatalf("event %s", r.Body)
+			}
+			var monthly, left float64
+			if err := e.Deps.DB.QueryRow(context.Background(), `SELECT g.monthly_contribution, i.planned_amount
+				FROM financial_goals g, budget_plan_items i WHERE g.id = $1 AND i.id = $2`, goal, target).Scan(&monthly, &left); err != nil {
+				t.Fatal(err)
+			}
+			if monthly != 160 || left != 90 {
+				t.Fatalf("monthly %v, dining out %v", monthly, left)
+			}
+		})
+	}
+}
+
 // ExpensesTests "Reallocation updates the investment target for the selected
 // portfolio only".
 func TestReallocationRoutesByPortfolio(t *testing.T) {

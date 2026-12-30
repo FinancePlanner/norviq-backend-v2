@@ -81,6 +81,7 @@ type RealNumber struct {
 	MonthsUsed                []string `json:"monthsUsed"`
 	MonthsWithoutSpending     []string `json:"monthsWithoutSpending"`
 	MonthsWithoutRate         []string `json:"monthsWithoutRate"`
+	MonthsWithAmountTooLarge  []string `json:"monthsWithAmountTooLarge"`
 	MonthsWithGuessedCurrency []string `json:"monthsWithGuessedCurrency"`
 }
 
@@ -238,6 +239,7 @@ func realNumberDTO(r realNumber, b *planBasis) RealNumber {
 		MonthsUsed:                monthList(r.monthsUsed),
 		MonthsWithoutSpending:     monthList(r.monthsWithoutSpending),
 		MonthsWithoutRate:         monthList(r.monthsWithoutRate),
+		MonthsWithAmountTooLarge:  monthList(r.monthsWithAmountTooLarge),
 		MonthsWithGuessedCurrency: monthList(r.monthsWithGuessedCurrency),
 	}
 	source := func(value *float64, entered bool, otherwise string) *string {

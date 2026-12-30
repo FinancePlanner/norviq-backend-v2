@@ -86,16 +86,17 @@ func (e *planEnv) rate(day, quote, rate string) {
 
 func (e *planEnv) records(c *converter) (records, withoutRate []monthRecord, latestSalary *float64) {
 	e.t.Helper()
-	records, withoutRate, latestSalary, err := e.s.loadRecords(context.Background(), e.user, planNow, c, true)
+	in, err := e.s.loadRecords(context.Background(), e.user, planNow, c, true)
 	if err != nil {
 		e.t.Fatalf("loadRecords: %v", err)
 	}
-	return records, withoutRate, latestSalary
+	expectMonths(e.t, "months with an amount too large", in.tooLarge)
+	return in.records, in.withoutRate, in.latestSalary
 }
 
 func (e *planEnv) typical(c *converter, real *float64, yearly ...yearlyCost) *typicalMonth {
 	e.t.Helper()
-	got, err := e.s.loadTypicalMonth(context.Background(), e.user, planNow, c, real, yearly)
+	got, _, err := e.s.loadTypicalMonth(context.Background(), e.user, planNow, c, real, yearly)
 	if err != nil {
 		e.t.Fatalf("loadTypicalMonth: %v", err)
 	}
@@ -245,6 +246,39 @@ func TestDecemberTakesJanuarysCurrency(t *testing.T) {
 	expectMonths(t, "monthsWithGuessedCurrency, no rate", got.monthsWithGuessedCurrency, "2026-12")
 }
 
+// Nothing of a month with an amount too large is converted, so its currency is
+// neither missed nor a reason to call the plan approximate.
+func TestMonthWithAnAmountTooLargeNeedsNoRate(t *testing.T) {
+	usd := fx.Static([]fx.DailyRate{{Date: planNow, Quote: "USD", Rate: "1.25"}})
+	for name, rates := range map[string]fx.Rates{"with a rate": usd, "without a rate": fx.Static(nil)} {
+		t.Run(name, func(t *testing.T) {
+			e := newPlanEnv(t)
+			e.budget("2026-10", "EUR", 3000)
+			e.spent("2026-10-10", "fun", 500, personal)
+			e.planned(e.budget("2026-11", "USD", 3000), "fun", 100, personal)
+			e.spent("2026-11-10", "fun", 1, personal)
+			e.spent("2026-11-10", "pets", 2e12, personal)
+			e.planned(e.budget("2026-12", "USD", 2e12), "fun", 100, personal)
+
+			c := newConverter(rates, "EUR", planNow)
+			in, err := e.s.loadRecords(context.Background(), e.user, planNow, c, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectMonths(t, "months", recordMonths(in.records), "2026-10")
+			expectMonths(t, "months without a rate", recordMonths(in.withoutRate))
+			expectMonths(t, "months with an amount too large", in.tooLarge, "2026-11", "2026-12")
+			typical, tooLarge, err := e.s.loadTypicalMonth(context.Background(), e.user, planNow, c, amount(100), nil)
+			if err != nil || typical != nil || tooLarge == nil || *tooLarge != month(t, "2026-12") {
+				t.Errorf("typical month %+v, too large %v, error %v", typical, tooLarge, err)
+			}
+			if len(c.missing()) != 0 || c.approximate() {
+				t.Errorf("missing %v, approximate %v, want none, false", c.missing(), c.approximate())
+			}
+		})
+	}
+}
+
 // Only the currencies of salaries that the income is made of are converted.
 func TestUnusedSalaryIsNotConverted(t *testing.T) {
 	rates := fx.Static([]fx.DailyRate{{Date: planNow, Quote: "USD", Rate: "1.25"}})
@@ -265,10 +299,11 @@ func TestUnusedSalaryIsNotConverted(t *testing.T) {
 			e.spent("2026-12-10", "fun", 100, personal)
 			e.budget("2027-01", "USD", 4000)
 			c := newConverter(rates, "EUR", planNow)
-			records, _, latest, err := e.s.loadRecords(context.Background(), e.user, planNow, c, tc.withSalary)
+			in, err := e.s.loadRecords(context.Background(), e.user, planNow, c, tc.withSalary)
 			if err != nil {
 				t.Fatal(err)
 			}
+			records, latest := in.records, in.latestSalary
 			expectMonths(t, "months", recordMonths(records), "2026-12")
 			expectAmount(t, "latest salary", latest, tc.latest)
 			if c.approximate() != tc.approximate {
@@ -279,7 +314,7 @@ func TestUnusedSalaryIsNotConverted(t *testing.T) {
 			}
 
 			c = newConverter(fx.Static(nil), "EUR", planNow)
-			if _, _, _, err := e.s.loadRecords(context.Background(), e.user, planNow, c, tc.withSalary); err != nil {
+			if _, err := e.s.loadRecords(context.Background(), e.user, planNow, c, tc.withSalary); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(c.missing()) > 0; got != tc.approximate {

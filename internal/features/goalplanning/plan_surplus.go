@@ -139,6 +139,7 @@ type yearlyCost struct {
 type surplusInput struct {
 	records          []monthRecord   // months of the window, oldest first
 	withoutRate      []monthRecord   // months of the window with expenses in a currency without a rate; no amounts
+	tooLarge         []calendarMonth // months left out because of an amount the plan cannot calculate with, oldest first
 	window           []calendarMonth // the finished months looked at
 	latestSalary     *float64        // for when no month of records has a salary
 	income, spending *float64        // the user's own monthly figures
@@ -155,6 +156,8 @@ type realNumber struct {
 	yearlyNotInSpending            float64 // yearly costs of months that are not used
 
 	monthsUsed, monthsWithoutSpending, monthsWithGuessedCurrency, monthsWithoutRate []calendarMonth
+
+	monthsWithAmountTooLarge []calendarMonth // can be months before or after the window
 }
 
 // finishedMonths is the window of the real number: the months before the one
@@ -173,6 +176,7 @@ func surplus(in surplusInput) realNumber {
 	out := realNumber{
 		income: in.income, incomeEntered: in.income != nil,
 		spending: in.spending, spendingEntered: in.spending != nil,
+		monthsWithAmountTooLarge: in.tooLarge,
 	}
 	used := map[calendarMonth]bool{}
 	hasData := map[int]bool{} // by month of the year, from 1
@@ -205,7 +209,7 @@ func surplus(in surplusInput) realNumber {
 	}
 	slices.Sort(out.monthsWithGuessedCurrency)
 	for _, m := range in.window {
-		if !used[m] && !slices.Contains(out.monthsWithoutRate, m) {
+		if !used[m] && !slices.Contains(out.monthsWithoutRate, m) && !slices.Contains(in.tooLarge, m) {
 			out.monthsWithoutSpending = append(out.monthsWithoutSpending, m)
 		}
 	}
@@ -215,8 +219,9 @@ func surplus(in surplusInput) realNumber {
 		if !out.spendingEntered {
 			average := spent / months
 			out.spending = &average
-			// The expenses of a month without a rate are not counted, so its
-			// yearly costs are added like those of a month without expenses.
+			// The expenses of a month without a rate or with an amount too
+			// large are not counted, so its yearly costs are added like those
+			// of a month without expenses.
 			for _, cost := range in.yearly {
 				if !hasData[cost.month] {
 					out.yearlyNotInSpending += cost.amount / 12
@@ -291,111 +296,148 @@ func nearestBudget(budgets []goalplanningdb.ListPlanBudgetsRow, m calendarMonth)
 	return nearest
 }
 
-// newestSalary is the newest budget, up to month last, that has a salary, or
-// nil. A stored salary of 0 was never entered. budgets are oldest first.
-func newestSalary(budgets []goalplanningdb.ListPlanBudgetsRow, last calendarMonth) *goalplanningdb.ListPlanBudgetsRow {
+// newestSalary is the newest budget, up to month last, that has a salary the
+// plan can calculate with, or nil. tooLarge are the months of newer budgets it
+// cannot calculate with. A stored salary of 0 was never entered. budgets are
+// oldest first.
+func newestSalary(budgets []goalplanningdb.ListPlanBudgetsRow, last calendarMonth) (newest *goalplanningdb.ListPlanBudgetsRow, tooLarge []calendarMonth) {
 	for i := range slices.Backward(budgets) {
-		if budgets[i].NetSalary > 0 && monthOf(budgets[i].MonthStart) <= last {
-			return &budgets[i]
+		switch budget := &budgets[i]; {
+		case monthOf(budget.MonthStart) > last:
+		case !calculable(budget.NetSalary):
+			tooLarge = append(tooLarge, monthOf(budget.MonthStart))
+		case budget.NetSalary > 0:
+			return budget, tooLarge
 		}
 	}
-	return nil
+	return nil, tooLarge
 }
 
-// loadRecords reads the finished months that have expenses, oldest first.
-// Expenses do not store their currency: it is their month's budget's, else the
-// nearest budget's, else the plan's. Months in a currency without a rate are in
-// withoutRate instead. Salaries are read only when withSalary is set, and
-// latestSalary only when no month of records has one.
-func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, withSalary bool) (records, withoutRate []monthRecord, latestSalary *float64, err error) {
+// withMonth is months, sorted and each once, with m.
+func withMonth(months []calendarMonth, m calendarMonth) []calendarMonth {
+	i, found := slices.BinarySearch(months, m)
+	if found {
+		return months
+	}
+	return slices.Insert(months, i, m)
+}
+
+// loadRecords reads the finished months, for surplus. Expenses do not store
+// their currency: it is their month's budget's, else the nearest budget's, else
+// the plan's. A month that has expenses or a salary too large to calculate with
+// is in tooLarge only. Salaries are used only when withSalary is set, and
+// latestSalary is there only when no month of records has one.
+func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, withSalary bool) (surplusInput, error) {
+	in := surplusInput{window: finishedMonths(now)}
 	budgets, err := s.q.ListPlanBudgets(ctx, userID)
 	if err != nil {
-		return nil, nil, nil, err
+		return surplusInput{}, err
 	}
 	thisMonth := monthOf(now)
 	rows, err := s.q.ListMonthlySpending(ctx, goalplanningdb.ListMonthlySpendingParams{
-		UserID: userID, FromDay: finishedMonths(now)[0].start(), BeforeDay: thisMonth.start(),
+		UserID: userID, FromDay: in.window[0].start(), BeforeDay: thisMonth.start(),
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return surplusInput{}, err
 	}
 	salaryKnown := false
-	for len(rows) > 0 {
-		r := monthRecord{month: calendarMonth(rows[0].Month), spending: map[string]float64{}}
+	for _, m := range in.window {
+		var spending []goalplanningdb.ListMonthlySpendingRow
+		for len(rows) > 0 && calendarMonth(rows[0].Month) == m {
+			spending, rows = append(spending, rows[0]), rows[1:]
+		}
+		budget := nearestBudget(budgets, m)
+		hasBudget := budget != nil && monthOf(budget.MonthStart) == m
+		if (hasBudget && !calculable(budget.NetSalary)) ||
+			slices.ContainsFunc(spending, func(r goalplanningdb.ListMonthlySpendingRow) bool { return !calculable(r.Spent) }) {
+			in.tooLarge = append(in.tooLarge, m)
+			continue
+		}
+		if len(spending) == 0 {
+			continue
+		}
+		r := monthRecord{month: m, spending: map[string]float64{}, currencyGuessed: !hasBudget}
 		currency := c.to
-		budget := nearestBudget(budgets, r.month)
 		if budget != nil {
 			currency = budget.CurrencyCode
 		}
-		r.currencyGuessed = budget == nil || monthOf(budget.MonthStart) != r.month
 		hasRate := true
-		for len(rows) > 0 && calendarMonth(rows[0].Month) == r.month {
-			spent, ok, err := c.into(ctx, rows[0].Spent, currency)
+		for _, row := range spending {
+			spent, ok, err := c.into(ctx, row.Spent, currency)
 			if err != nil {
-				return nil, nil, nil, err
+				return surplusInput{}, err
 			}
 			hasRate = ok
-			r.spending[canonicalPillar(rows[0].Pillar)] += spent
-			rows = rows[1:]
+			r.spending[canonicalPillar(row.Pillar)] += spent
 		}
 		if !hasRate {
-			withoutRate = append(withoutRate, monthRecord{month: r.month, currencyGuessed: r.currencyGuessed})
+			in.withoutRate = append(in.withoutRate, monthRecord{month: m, currencyGuessed: r.currencyGuessed})
 			continue
 		}
-		if withSalary && !r.currencyGuessed {
+		if withSalary && hasBudget {
 			salary, _, err := c.into(ctx, budget.NetSalary, currency)
 			if err != nil {
-				return nil, nil, nil, err
+				return surplusInput{}, err
 			}
 			r.salary = &salary
 			salaryKnown = salaryKnown || salary > 0
 		}
-		records = append(records, r)
+		in.records = append(in.records, r)
 	}
 	if !withSalary || salaryKnown {
-		return records, withoutRate, nil, nil
+		return in, nil
 	}
-	if budget := newestSalary(budgets, thisMonth); budget != nil {
+	budget, tooLarge := newestSalary(budgets, thisMonth)
+	for _, m := range tooLarge {
+		in.tooLarge = withMonth(in.tooLarge, m)
+	}
+	if budget != nil {
 		salary, ok, err := c.into(ctx, budget.NetSalary, budget.CurrencyCode)
 		if err != nil {
-			return nil, nil, nil, err
+			return surplusInput{}, err
 		}
 		if ok {
-			latestSalary = &salary
+			in.latestSalary = &salary
 		}
 	}
-	return records, withoutRate, latestSalary, nil
+	return in, nil
 }
 
 // loadTypicalMonth is the newest budget with a salary and a plan, up to the
 // current month, next to the real number. It is nil without a real number,
-// without such a budget, or when that budget's currency has no rate.
-func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, real *float64, yearly []yearlyCost) (*typicalMonth, error) {
+// without such a budget, and when that budget's currency has no rate or one of
+// its amounts is too large to calculate with. tooLarge is its month then.
+func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, real *float64, yearly []yearlyCost) (typical *typicalMonth, tooLarge *calendarMonth, err error) {
 	if real == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	budget, err := s.q.GetTypicalBudget(ctx, goalplanningdb.GetTypicalBudgetParams{
 		UserID: userID, BeforeDay: (monthOf(now) + 1).start(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	items, err := s.q.ListPlannedByPillar(ctx, goalplanningdb.ListPlannedByPillarParams{UserID: userID, SnapshotID: budget.ID})
+	if err != nil {
+		return nil, nil, err
+	}
+	if !calculable(budget.NetSalary) ||
+		slices.ContainsFunc(items, func(r goalplanningdb.ListPlannedByPillarRow) bool { return !calculable(r.Planned) }) {
+		month := monthOf(budget.MonthStart)
+		return nil, &month, nil
 	}
 	var m typicalMonth
 	var ok bool
 	if m.takeHome, ok, err = c.into(ctx, budget.NetSalary, budget.CurrencyCode); err != nil || !ok {
-		return nil, err
-	}
-	items, err := s.q.ListPlannedByPillar(ctx, goalplanningdb.ListPlannedByPillarParams{UserID: userID, SnapshotID: budget.ID})
-	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, item := range items {
 		planned, _, err := c.into(ctx, item.Planned, budget.CurrencyCode)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch canonicalPillar(item.Pillar) {
 		case string(expenses.PillarFutureYou):
@@ -408,5 +450,5 @@ func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now ti
 		}
 	}
 	m = m.against(*real, yearly)
-	return &m, nil
+	return &m, nil, nil
 }

@@ -163,10 +163,7 @@ func (a *planAPI) goal(body map[string]any) string {
 func sarah(t *testing.T) (a *planAPI, holiday, kitchen string) {
 	t.Helper()
 	a = newPlanAPI(t, "")
-	for i, m := range []string{
-		"2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05",
-		"2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11",
-	} {
+	for i, m := range sarahsMonths {
 		a.budget(m, 3260)
 		a.spent(m+"-05", "fundamentals", 1746+float64(i))
 		a.spent(m+"-15", "fun", 1000-float64(i))
@@ -507,7 +504,7 @@ func TestPlanBeforeSetUp(t *testing.T) {
 		`"incomeSource":null,"incomeConfirmedAt":null,"askIncomeAgain":true,"monthlySpending":null,"spendingSource":null,` +
 		`"futureYou":0,"yearlyCostsNotInSpending":0,"guess":null,"guessDifference":null,"monthsUsed":[],` +
 		`"monthsWithoutSpending":["2025-12","2026-01","2026-02","2026-03","2026-04","2026-05","2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"],` +
-		`"monthsWithoutRate":[],"monthsWithGuessedCurrency":[]},"extraPerMonth":0,"available":null,"need":null,` +
+		`"monthsWithoutRate":[],"monthsWithAmountTooLarge":[],"monthsWithGuessedCurrency":[]},"extraPerMonth":0,"available":null,"need":null,` +
 		`"difference":null,"coveragePercent":null,"extraToCover":null,"goals":[],"parked":[],"leftOut":[],` +
 		`"typicalMonth":null,"yearlyCosts":[]}`
 	var got, wanted map[string]any
@@ -643,44 +640,178 @@ func TestPlanCountsAmountsAtTheLimit(t *testing.T) {
 	}
 }
 
-// An amount that large says nothing about a month, so only what the user
-// entered counts next to it.
+// sarahsMonths are the finished months sarah has records of.
+var sarahsMonths = []string{
+	"2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05",
+	"2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11",
+}
+
+// expenseOf stores expenses in month, half of them another person's.
+func (a *planAPI) expenseOf(month string, amounts ...string) {
+	a.t.Helper()
+	for _, amount := range amounts {
+		a.exec(`INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on, split_mode, user_share_percent)
+			VALUES (gen_random_uuid(), $1, 'Expense', $2::text::float8, 'fun', $3::date, 'shared', 50)`, a.user, amount, month+"-10")
+	}
+}
+
+func (a *planAPI) salaryOf(month, salary string) {
+	a.t.Helper()
+	a.exec(`UPDATE budget_snapshots SET net_salary = $2::text::float8 WHERE user_id = $1 AND month_start = $3::date`, a.user, salary, month+"-01")
+}
+
+// A month with an amount the plan cannot calculate with is named and left out.
+// The other months count as always.
 func TestPlanWithRecordsTooLarge(t *testing.T) {
-	const expense = `INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on, split_mode, user_share_percent)
-		SELECT gen_random_uuid(), $1, 'Expense', %s, 'fun', '2026-11-10', 'shared', 50 FROM generate_series(1, 3)`
-	for _, tc := range []struct{ name, sql string }{
-		{"expenses", fmt.Sprintf(expense, "1.7e308")},
-		{"expenses that are no number", fmt.Sprintf(expense, "'NaN'")},
-		{"negative expenses", fmt.Sprintf(expense, "-1.7e308")},
-		{"salary", `UPDATE budget_snapshots SET net_salary = 1.7e308 WHERE user_id = $1`},
-		{"yearly cost", `INSERT INTO yearly_costs (id, user_id, name, amount, currency, month) VALUES (gen_random_uuid(), $1, 'Cost', 1.7e308, 'EUR', 5)`},
+	const bad = "2026-11"
+	eleven := sarahsMonths[:11]
+	for _, tc := range []struct {
+		name  string
+		store func(a *planAPI)
+	}{
+		{"expenses", func(a *planAPI) { a.expenseOf(bad, "1.7e308", "1.7e308", "1.7e308") }},
+		{"expense just above the limit", func(a *planAPI) { a.expenseOf(bad, "2000000000002") }},
+		{"expenses that are no number", func(a *planAPI) { a.expenseOf(bad, "NaN") }},
+		{"negative expenses", func(a *planAPI) { a.expenseOf(bad, "-1.7e308", "-1.7e308", "-1.7e308") }},
+		{"expenses that cancel out", func(a *planAPI) { a.expenseOf(bad, "1.7e308", "-1.7e308") }},
+		{"salary", func(a *planAPI) { a.salaryOf(bad, "1.7e308") }},
+		{"salary that is no number", func(a *planAPI) { a.salaryOf(bad, "NaN") }},
+		{"salary of a month without expenses", func(a *planAPI) {
+			a.salaryOf(bad, "1.7e308")
+			a.exec(`DELETE FROM expenses WHERE user_id = $1 AND occurred_on BETWEEN '2026-11-01' AND '2026-11-30'`, a.user)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, _ := sarah(t)
-			a.exec(tc.sql, a.user)
+			tc.store(a)
+			// November's is not in the spending that counts, May's is.
+			a.cost(costBody("Car", 120, "EUR", 11))
+			a.cost(costBody("Holiday", 240, "EUR", 5))
 			p := a.plan()
-			wantText(t, "real number", p.RealNumber.Amount, "null")
-			wantText(t, "available", p.Available, "null")
-			wantList(t, "needs", p.Needs, "income", "spending")
-			wantList(t, "months used", p.RealNumber.MonthsUsed)
-			wantNumber(t, "need", p.Need, 694.44)
-			if p.TypicalMonth != nil {
-				t.Errorf("typical month %+v", p.TypicalMonth)
+			r := p.RealNumber
+			wantNumber(t, "real number", r.Amount, 504)
+			wantNumber(t, "spending", r.MonthlySpending, 2746)
+			wantNumber(t, "future you", &r.FutureYou, 300)
+			wantNumber(t, "yearly costs not in spending", &r.YearlyCostsNotInSpending, 10)
+			wantList(t, "needs", p.Needs)
+			wantList(t, "months with an amount too large", r.MonthsWithAmountTooLarge, bad)
+			wantList(t, "months used", r.MonthsUsed, eleven...)
+			wantList(t, "months without spending", r.MonthsWithoutSpending)
+			wantList(t, "months without a rate", r.MonthsWithoutRate)
+			wantList(t, "months with a guessed currency", r.MonthsWithGuessedCurrency)
+			if p.TypicalMonth == nil {
+				t.Error("no typical month, though December's budget is fine")
 			}
-			p = a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2400})
-			wantNumber(t, "real number", p.RealNumber.Amount, 600)
-			wantText(t, "coverage", p.CoveragePercent, "86")
+
+			p = a.save(map[string]any{"monthlyIncome": 3000})
+			r = p.RealNumber
+			wantNumber(t, "real number with an income", r.Amount, 244)
+			wantNumber(t, "future you with an income", &r.FutureYou, 300)
+			wantList(t, "months with an amount too large, with an income", r.MonthsWithAmountTooLarge, bad)
+			wantList(t, "months used with an income", r.MonthsUsed, eleven...)
 		})
 	}
 
-	// The real number does not depend on what a budget plans.
+	t.Run("salary of every month", func(t *testing.T) {
+		a, _, _ := sarah(t)
+		a.exec(`UPDATE budget_snapshots SET net_salary = 1.7e308 WHERE user_id = $1`, a.user)
+		// December is not finished. Its salary would count for lack of others.
+		all := append(slices.Clone(sarahsMonths), "2026-12")
+		p := a.plan()
+		wantText(t, "real number", p.RealNumber.Amount, "null")
+		wantText(t, "available", p.Available, "null")
+		wantList(t, "needs", p.Needs, "income", "spending")
+		wantList(t, "months used", p.RealNumber.MonthsUsed)
+		wantList(t, "months without spending", p.RealNumber.MonthsWithoutSpending)
+		wantList(t, "months with an amount too large", p.RealNumber.MonthsWithAmountTooLarge, all...)
+		wantNumber(t, "need", p.Need, 694.44)
+
+		p = a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2400})
+		wantNumber(t, "real number", p.RealNumber.Amount, 600)
+		wantText(t, "coverage", p.CoveragePercent, "86")
+		// December's budget would be the typical month.
+		wantList(t, "months with an amount too large, all entered", p.RealNumber.MonthsWithAmountTooLarge, all...)
+		if p.TypicalMonth != nil {
+			t.Errorf("typical month %+v", p.TypicalMonth)
+		}
+	})
+
+	t.Run("expenses of every month", func(t *testing.T) {
+		a, _, _ := sarah(t)
+		for _, m := range sarahsMonths {
+			a.expenseOf(m, "1.7e308")
+		}
+		p := a.plan()
+		wantNumber(t, "income, December's", p.RealNumber.MonthlyIncome, 3260)
+		wantList(t, "needs", p.Needs, "spending")
+		wantList(t, "months with an amount too large", p.RealNumber.MonthsWithAmountTooLarge, sarahsMonths...)
+	})
+}
+
+// Without a salary in the months used, the newest one that can be used counts.
+func TestPlanSkipsALatestSalaryTooLarge(t *testing.T) {
+	for _, salary := range []string{"1.7e308", "NaN"} {
+		a := newPlanAPI(t, "")
+		a.budget("2025-08", 2500)
+		a.budget("2025-09", 3000)
+		a.budget("2025-10", 0)
+		a.budget("2026-11", 0)
+		a.budget("2026-12", 0)
+		a.budget("2027-01", 0) // still to come
+		for _, m := range []string{"2025-08", "2025-10", "2026-12", "2027-01"} {
+			a.salaryOf(m, salary)
+		}
+		a.spent("2026-11-10", "fun", 400)
+		p := a.plan()
+		wantNumber(t, "income", p.RealNumber.MonthlyIncome, 3000)
+		wantNumber(t, "real number", p.RealNumber.Amount, 2600)
+		wantList(t, "months with an amount too large", p.RealNumber.MonthsWithAmountTooLarge, "2025-10", "2026-12")
+
+		// With an income of the user's own no older salary is looked at.
+		p = a.save(map[string]any{"monthlyIncome": 1000})
+		wantNumber(t, "real number with an income", p.RealNumber.Amount, 600)
+		wantList(t, "months with an amount too large, with an income", p.RealNumber.MonthsWithAmountTooLarge)
+	}
+}
+
+// What a budget plans does not change the real number, only the typical month.
+func TestPlanWithAPlannedAmountTooLarge(t *testing.T) {
+	const items = `INSERT INTO budget_plan_items (id, snapshot_id, user_id, title, planned_amount, pillar, split_mode, user_share_percent)
+		SELECT gen_random_uuid(), id, user_id, 'Item', 1.7e308, 'fun', 'personal', 100 FROM budget_snapshots, generate_series(1, 2)
+		WHERE user_id = $1 AND month_start = $2::date`
 	a, _, _ := sarah(t)
-	a.exec(`INSERT INTO budget_plan_items (id, snapshot_id, user_id, title, planned_amount, pillar, split_mode, user_share_percent)
-		SELECT gen_random_uuid(), id, user_id, 'Item', 1.7e308, 'fun', 'personal', 100 FROM budget_snapshots, generate_series(1, 2) WHERE user_id = $1`, a.user)
+	a.exec(items, a.user, "2026-12-01")
 	p := a.plan()
 	wantNumber(t, "real number", p.RealNumber.Amount, 514)
+	wantList(t, "months with an amount too large", p.RealNumber.MonthsWithAmountTooLarge, "2026-12")
 	if p.TypicalMonth != nil {
 		t.Errorf("typical month %+v", p.TypicalMonth)
+	}
+
+	// The expenses and the salary of such a month still count.
+	a, _, _ = sarah(t)
+	a.exec(`DELETE FROM budget_snapshots WHERE user_id = $1 AND month_start = '2026-12-01'`, a.user)
+	a.exec(items, a.user, "2026-11-01")
+	p = a.plan()
+	wantNumber(t, "real number", p.RealNumber.Amount, 514)
+	wantList(t, "months used", p.RealNumber.MonthsUsed, sarahsMonths...)
+	wantList(t, "months with an amount too large", p.RealNumber.MonthsWithAmountTooLarge, "2026-11")
+	if p.TypicalMonth != nil {
+		t.Errorf("typical month %+v", p.TypicalMonth)
+	}
+}
+
+// Only SQL can store a yearly cost that large. It is listed and not counted.
+func TestPlanWithAYearlyCostTooLarge(t *testing.T) {
+	a, _, _ := sarah(t)
+	a.cost(costBody("Holiday", 240, "EUR", 5))
+	a.exec(`INSERT INTO yearly_costs (id, user_id, name, amount, currency, month) VALUES (gen_random_uuid(), $1, 'Cost', 1.7e308, 'EUR', 6)`, a.user)
+	p := a.plan()
+	wantNumber(t, "real number", p.RealNumber.Amount, 514)
+	wantList(t, "months used", p.RealNumber.MonthsUsed, sarahsMonths...)
+	wantList(t, "months with an amount too large", p.RealNumber.MonthsWithAmountTooLarge)
+	if len(p.YearlyCosts) != 2 || p.TypicalMonth == nil || p.TypicalMonth.YearlyCosts != 20 {
+		t.Errorf("yearly costs %+v, typical month %+v", p.YearlyCosts, p.TypicalMonth)
 	}
 }
 

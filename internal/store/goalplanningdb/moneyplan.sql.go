@@ -67,7 +67,7 @@ func (q *Queries) GetMoneyPlanSettings(ctx context.Context, userID uuid.UUID) (M
 }
 
 const getTypicalBudget = `-- name: GetTypicalBudget :one
-SELECT b.id, b.net_salary, b.currency_code FROM budget_snapshots b
+SELECT b.id, b.month_start, b.net_salary, b.currency_code FROM budget_snapshots b
 WHERE b.user_id = $1
   AND b.month_start < $2::date
   AND b.net_salary > 0
@@ -90,6 +90,7 @@ type GetTypicalBudgetParams struct {
 
 type GetTypicalBudgetRow struct {
 	ID           uuid.UUID
+	MonthStart   time.Time
 	NetSalary    float64
 	CurrencyCode string
 }
@@ -103,7 +104,12 @@ type GetTypicalBudgetRow struct {
 func (q *Queries) GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetParams) (GetTypicalBudgetRow, error) {
 	row := q.db.QueryRow(ctx, getTypicalBudget, arg.UserID, arg.BeforeDay)
 	var i GetTypicalBudgetRow
-	err := row.Scan(&i.ID, &i.NetSalary, &i.CurrencyCode)
+	err := row.Scan(
+		&i.ID,
+		&i.MonthStart,
+		&i.NetSalary,
+		&i.CurrencyCode,
+	)
 	return i, err
 }
 
@@ -140,8 +146,9 @@ func (q *Queries) InsertYearlyCost(ctx context.Context, arg InsertYearlyCostPara
 const listMonthlySpending = `-- name: ListMonthlySpending :many
 SELECT (extract(year FROM occurred_on) * 12 + extract(month FROM occurred_on) - 1)::int AS month,
        pillar,
-       sum(GREATEST(-1e13, LEAST(1e13,
-           CASE WHEN split_mode = 'shared' THEN amount * (user_share_percent / 100) ELSE amount END)))::double precision AS spent
+       sum(CASE WHEN abs(amount) > 1e13 THEN 'NaN'
+                WHEN split_mode = 'shared' THEN amount * (user_share_percent / 100)
+                ELSE amount END)::double precision AS spent
 FROM expenses
 WHERE user_id = $1
   AND occurred_on >= $2::date
@@ -164,8 +171,9 @@ type ListMonthlySpendingRow struct {
 
 // What the user spent, own share only, by month and stored pillar, from from_day
 // up to but not including before_day. month counts as year*12 + month-1. Only
-// months with an expense have rows. An amount stops at 1e13, far above what the
-// plan accepts, because a sum that overflows fails the query.
+// months with an expense have rows. An amount above 1e13, far more than the plan
+// accepts, makes the sum NaN: added up, two such amounts can cancel out, or
+// overflow and fail the query.
 func (q *Queries) ListMonthlySpending(ctx context.Context, arg ListMonthlySpendingParams) ([]ListMonthlySpendingRow, error) {
 	rows, err := q.db.Query(ctx, listMonthlySpending, arg.UserID, arg.FromDay, arg.BeforeDay)
 	if err != nil {
@@ -272,8 +280,9 @@ func (q *Queries) ListPlanContributions(ctx context.Context, arg ListPlanContrib
 
 const listPlannedByPillar = `-- name: ListPlannedByPillar :many
 SELECT pillar,
-       sum(GREATEST(-1e13, LEAST(1e13,
-           CASE WHEN split_mode = 'shared' THEN planned_amount * (user_share_percent / 100) ELSE planned_amount END)))::double precision AS planned
+       sum(CASE WHEN abs(planned_amount) > 1e13 THEN 'NaN'
+                WHEN split_mode = 'shared' THEN planned_amount * (user_share_percent / 100)
+                ELSE planned_amount END)::double precision AS planned
 FROM budget_plan_items
 WHERE user_id = $1 AND snapshot_id = $2
 GROUP BY pillar
@@ -291,7 +300,7 @@ type ListPlannedByPillarRow struct {
 }
 
 // What a budget plans to spend, own share only, by stored pillar. An amount
-// stops at 1e13 as in ListMonthlySpending.
+// above 1e13 makes the sum NaN as in ListMonthlySpending.
 func (q *Queries) ListPlannedByPillar(ctx context.Context, arg ListPlannedByPillarParams) ([]ListPlannedByPillarRow, error) {
 	rows, err := q.db.Query(ctx, listPlannedByPillar, arg.UserID, arg.SnapshotID)
 	if err != nil {

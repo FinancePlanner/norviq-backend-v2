@@ -259,29 +259,25 @@ func (s *service) savePlanSettings(ctx context.Context, userID uuid.UUID, accept
 	return s.moneyPlan(ctx, userID, acceptLanguage, planChanges{})
 }
 
-// loadRealNumber is the real number and the typical month next to it. An amount
-// that is too large says nothing about a month: next to a recorded one only
-// what the user entered counts, and a budget with one is no typical month.
+// loadRealNumber is the real number and the typical month next to it.
 func (s *service) loadRealNumber(ctx context.Context, b *planBasis, costs []YearlyCost) (realNumber, *typicalMonth, error) {
-	in := surplusInput{income: b.settings.IncomeMonthly, spending: b.settings.SpendingMonthly}
-	entered := surplus(in)
-	var err error
-	if in.yearly, err = convertCosts(ctx, b.convert, costs); err == nil {
-		in.window = finishedMonths(b.now)
-		in.records, in.withoutRate, in.latestSalary, err = s.loadRecords(ctx, b.userID, b.now, b.convert, in.income == nil)
-	}
-	if errors.Is(err, errAmountTooLarge) {
-		return entered, nil, nil
-	}
+	in, err := s.loadRecords(ctx, b.userID, b.now, b.convert, b.settings.IncomeMonthly == nil)
 	if err != nil {
 		return realNumber{}, nil, err
 	}
-	real := surplus(in)
-	typical, err := s.loadTypicalMonth(ctx, b.userID, b.now, b.convert, real.amount, in.yearly)
-	if errors.Is(err, errAmountTooLarge) {
-		return real, nil, nil
+	in.income, in.spending = b.settings.IncomeMonthly, b.settings.SpendingMonthly
+	if in.yearly, err = convertCosts(ctx, b.convert, costs); err != nil {
+		return realNumber{}, nil, err
 	}
-	return real, typical, err
+	real := surplus(in)
+	typical, tooLarge, err := s.loadTypicalMonth(ctx, b.userID, b.now, b.convert, real.amount, in.yearly)
+	if err != nil {
+		return realNumber{}, nil, err
+	}
+	if tooLarge != nil {
+		real.monthsWithAmountTooLarge = withMonth(real.monthsWithAmountTooLarge, *tooLarge)
+	}
+	return real, typical, nil
 }
 
 // planFrom calculates the plan from its basis, with changes to the goals.

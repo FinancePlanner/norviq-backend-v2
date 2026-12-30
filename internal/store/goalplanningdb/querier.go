@@ -77,8 +77,9 @@ type Querier interface {
 	ListHoldingsForPortfolio(ctx context.Context, arg ListHoldingsForPortfolioParams) ([]ListHoldingsForPortfolioRow, error)
 	// What the user spent, own share only, by month and stored pillar, from from_day
 	// up to but not including before_day. month counts as year*12 + month-1. Only
-	// months with an expense have rows. An amount stops at 1e13, far above what the
-	// plan accepts, because a sum that overflows fails the query.
+	// months with an expense have rows. An amount above 1e13, far more than the plan
+	// accepts, makes the sum NaN: added up, two such amounts can cancel out, or
+	// overflow and fail the query.
 	ListMonthlySpending(ctx context.Context, arg ListMonthlySpendingParams) ([]ListMonthlySpendingRow, error)
 	// bulkUpdate: owned, id IN ids, no sort.
 	ListOwnedFinancialGoalsByIDs(ctx context.Context, arg ListOwnedFinancialGoalsByIDsParams) ([]FinancialGoal, error)
@@ -90,7 +91,7 @@ type Querier interface {
 	// because the plan needs it for the open month.
 	ListPlanContributions(ctx context.Context, arg ListPlanContributionsParams) ([]ListPlanContributionsRow, error)
 	// What a budget plans to spend, own share only, by stored pillar. An amount
-	// stops at 1e13 as in ListMonthlySpending.
+	// above 1e13 makes the sum NaN as in ListMonthlySpending.
 	ListPlannedByPillar(ctx context.Context, arg ListPlannedByPillarParams) ([]ListPlannedByPillarRow, error)
 	ListProposedSuggestions(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalSuggestion, error)
 	// The money logged to a goal, optionally only what was recorded from a moment

@@ -68,10 +68,14 @@ func (s *service) yearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCo
 	return costs, nil
 }
 
-// convertCosts is costs in the plan's currency, without those that have no rate.
+// convertCosts is costs in the plan's currency, without those that have no rate
+// or are too large to calculate with. The API stores none that large.
 func convertCosts(ctx context.Context, c *converter, costs []YearlyCost) ([]yearlyCost, error) {
 	yearly := make([]yearlyCost, 0, len(costs))
 	for _, cost := range costs {
+		if !calculable(cost.Amount) {
+			continue
+		}
 		amount, ok, err := c.into(ctx, cost.Amount, cost.Currency)
 		if err != nil {
 			return nil, err

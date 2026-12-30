@@ -12228,16 +12228,16 @@ components:
         goals: { type: array, items: { $ref: '#/components/schemas/MoneyPlanGoal' }, description: "The active goals, by target month. The older of two in the same month comes first." }
         parked: { type: array, items: { $ref: '#/components/schemas/MoneyPlanParkedGoal' }, description: The paused goals. They take no money. }
         leftOut: { type: array, items: { $ref: '#/components/schemas/MoneyPlanLeftOutGoal' }, description: Active goals the plan cannot count }
-        typicalMonth: { nullable: true, allOf: [{ $ref: '#/components/schemas/MoneyPlanTypicalMonth' }], description: "Null while the real number is unknown, without a budget that has a salary and a planned item, when the currency of that budget has no exchange rate, and when one of its amounts is above 1000000000000." }
+        typicalMonth: { nullable: true, allOf: [{ $ref: '#/components/schemas/MoneyPlanTypicalMonth' }], description: "Null while the real number is unknown, without a budget that has a salary and a planned item, when the currency of that budget has no exchange rate, and when its salary or a planned amount is above 1000000000000. Its month is then in monthsWithAmountTooLarge of realNumber." }
         yearlyCosts: { type: array, items: { $ref: '#/components/schemas/YearlyCost' }, description: "All yearly costs, each in its own currency" }
     MoneyPlanRealNumber:
       type: object
       description: >
         What is left in an average month: income less spending, from the budgets and expenses of the last
         twelve finished months or from the figures the user entered. Amounts are in the currency of the
-        plan. When a month's spending, a salary or a yearly cost is above 1000000000000, none of the
-        recorded figures are used and only entered ones count.
-      required: [amount, monthlyIncome, incomeSource, incomeConfirmedAt, askIncomeAgain, monthlySpending, spendingSource, futureYou, yearlyCostsNotInSpending, guess, guessDifference, monthsUsed, monthsWithoutSpending, monthsWithoutRate, monthsWithGuessedCurrency]
+        plan. Amounts above 1000000000000 are not calculated with: monthsWithAmountTooLarge names the
+        months that have one.
+      required: [amount, monthlyIncome, incomeSource, incomeConfirmedAt, askIncomeAgain, monthlySpending, spendingSource, futureYou, yearlyCostsNotInSpending, guess, guessDifference, monthsUsed, monthsWithoutSpending, monthsWithoutRate, monthsWithAmountTooLarge, monthsWithGuessedCurrency]
       properties:
         amount: { type: number, format: double, nullable: true, description: "monthlyIncome less monthlySpending and yearlyCostsNotInSpending. It can be negative. Null while the income or the spending is unknown." }
         monthlyIncome: { type: number, format: double, nullable: true, description: "Null when none was entered and no budget has a salary above 0" }
@@ -12253,6 +12253,7 @@ components:
         monthsUsed: { type: array, items: { type: string }, description: The finished months that have expenses and were counted }
         monthsWithoutSpending: { type: array, items: { type: string } }
         monthsWithoutRate: { type: array, items: { type: string }, description: Months with expenses in a currency without an exchange rate. They are not counted. }
+        monthsWithAmountTooLarge: { type: array, items: { type: string }, description: "Months with an amount above 1000000000000. A finished month whose spending or salary is that large is not counted and is in no other list. Without a salary in the months used, an earlier month or the current one is here when its salary was passed over. The month of the budget that would be typicalMonth is here when a planned amount or its salary is that large; if only a planned amount is, the month still counts." }
         monthsWithGuessedCurrency: { type: array, items: { type: string }, description: "Months without a budget. Their expenses are taken to be in the currency of the nearest budget, or of the plan if there is none." }
     MoneyPlanGoal:
       type: object

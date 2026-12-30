@@ -317,8 +317,8 @@ func symbolOf(ticker string) string {
 	return strings.NewReplacer("/", ".", "-", ".").Replace(strings.ToUpper(ticker))
 }
 
-// ask sends one batch, trying again after a busy answer, a server error or a
-// network error.
+// ask sends one batch, trying again after a busy answer, a server error, a
+// network error or an answer that does not fit the batch.
 func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, error) {
 	jobs := make([]figiJob, len(cusips))
 	for i, c := range cusips {
@@ -337,13 +337,15 @@ func (s *Securities) ask(ctx context.Context, cusips []string) ([]figiAnswer, er
 		status, header, answer, err := s.post(ctx, body)
 		if err == nil && status == http.StatusOK {
 			var answers []figiAnswer
-			if err := json.Unmarshal(answer, &answers); err != nil {
-				return nil, err
+			err = json.Unmarshal(answer, &answers)
+			if err == nil && len(answers) == len(jobs) {
+				return answers, nil
 			}
-			if len(answers) != len(jobs) {
-				return nil, fmt.Errorf("%d answers for %d jobs", len(answers), len(jobs))
+			// Seen once in 900 batches: one answer for ten jobs. The same batch
+			// was fine the next time.
+			if err == nil {
+				err = fmt.Errorf("%d answers for %d jobs", len(answers), len(jobs))
 			}
-			return answers, nil
 		}
 		again := err != nil || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 		if err == nil {

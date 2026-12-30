@@ -15,7 +15,7 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 
 ## Who Owns?: who holds a US stock (S1, institutions)
 
-> Written 2026-12-29. Branch `feat/who-owns-institutions`. Check `git log` for what changed since.
+> Written 2026-12-29. Updated 2026-12-30. Built on `feat/who-owns-institutions` (PR #101). Check `git log` for what changed since.
 
 **Goal:** fill our own tables from the SEC's quarterly 13F files, and serve who holds a stock and how that changed over 8 quarters. The feature is free for everyone and sits behind `OWNERSHIP_ENABLED`, which is off by default.
 
@@ -25,39 +25,41 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 
 - [x] SEC client with a shared pace and retries: `internal/platform/edgar`
 - [x] Reader for the 13F files: `internal/platform/edgar/thirteenf`
-- [x] Comparing quarters: `internal/features/ownership/compute.go`, `groups.go`
-- [x] Tables, stock matching, share counts: migration `00021`, `securities.go`, `sharecounts.go`
-- [x] Import command, written: `norviq-api ownership-import --dir DIR --quarters 8`
-- [x] Import command, reviewed by someone who did not write it
-- [ ] Real import of 2 quarters on a laptop, compared with sec.gov for NVDA, CRWV, BETA, GOOGL and BRK.B
-- [x] `DataMeta`, the shared source line type: `internal/platform/datameta` (plan Task 7)
-- [x] Routes under `/v1/ownership`, with the flag and OpenAPI, written (plan Task 8)
-- [ ] Routes, reviewed
-- [ ] Review of the whole branch
-- [ ] Scheduled job in the cluster, staging first (plan Task 9, needs the owner's yes)
+- [x] Import: `norviq-api ownership-import --dir DIR --quarters 8` (`internal/features/ownership`, migration `00021`)
+- [x] `DataMeta`, the shared source line type: `internal/platform/datameta`
+- [x] Routes under `/v1/ownership`, with the flag and OpenAPI
+- [x] Real import of 8 quarters, compared with the SEC files
+- [x] Every part reviewed, then the whole branch
+- [ ] Scheduled job in the cluster, staging first (plan Task 9, needs the owner's yes). It needs a 512 MB limit, `GOMEMLIMIT=400MiB`, about 1 GB of temporary disk and `backoffLimit: 3`
+- [ ] Switch `OWNERSHIP_ENABLED` on in staging, after the first import there
 
 ### Tested, and not
 
 - Every package has tests with stub servers and small samples of real filings, run with `-race`.
-- The reader ran on the real July to September 2026 file: 4,075,530 share rows, and BETA with 231 holders and 143,731,459 shares.
-- **Not done:** a full import against the live SEC and OpenFIGI, anything on staging, the routes on real numbers.
+- A real import of 8 quarters, on Linux with hard limits of 512 and 448 MB: about 2 minutes once files, matches and share counts are there, 15 minutes when most of them are not. 9,835 stocks, 427,000 holder rows, 160 MB of tables after several runs.
+- The routes answered with that data for NVDA, XOM, GOOGL, BRK.A, SPY, BETA, a new listing, a Paris listing and an unknown symbol, in 1 to 55 ms.
+- **Not done:** anything on staging or in production, and a run by the scheduled job.
 
-### Known problems to settle before merging
+### Known limits
 
-- [x] A reverse split with a new security code showed a huge false rise (Marqeta, Hospitality Properties). `joinRetired` in `positions.go` now joins the old code, for common stocks only. Check `joined_codes` in the log of a real run.
-- [x] Janus Henderson filed one quarter as Jupiter Topco; `groups.go` joins them. SG Americas (1313360) had not filed for September 2026, so it shows as "did not report".
-- [x] `--quarters` goes up to 8. Two older SEC files map to the same quarter, so 12 failed.
-- [ ] Table size after repeated runs: about half of `own_holders` was dead rows.
+- Two managers can report the same shares, so a total can pass 100% (Magnolia Oil & Gas: 130% after a deal whose two sellers both report the new shares). Above 150% there is no percentage.
+- The rules for mergers, splits and impossible positions have many thresholds, measured on real quarters. Add no more before staging has run; then see whether `joinSuccessors` can replace `joinRetired`.
+- One company's report cannot be read at the SEC (it answers 502), so an import can stay incomplete and run again the next week. With a temporary disk that downloads about 900 MB each time.
+- Pilots and this feature each have their own OpenFIGI client and code table. Join them with the next slice.
+- In a stock with few reported shares a percentage can be huge (AMIX: 744 shares before, +13,084%). Rankings leave such stocks out; a screen should show "more than 1,000%" instead.
+- SG Americas (1313360) had not filed for September 2026, so it shows as "did not report".
 
 ### What the numbers should be
 
-For 30 September 2026: BETA 231 filers, 143,731,459 shares, 61.2% of 234,963,092. NVDA 6,039 filers. CrowdStrike has a 4:1 split in that quarter and must not show +300%. CoinGlass shows 41.5% for BETA with the same 231 filers; the difference is not explained.
+For 30 September 2026: BETA 231 filers, 143,731,459 shares, 61.2% of 234,963,092. NVDA 6,039 filers. CrowdStrike has a 4:1 split in that quarter and must not show +300%. Exxon has a new parent company and must show about -1.9%, not +5,000%. Berkshire A has about 66,000 shares and no percentage of the company. CoinGlass shows 41.5% for BETA with the same 231 filers; the difference is not explained.
 
 ### Traps
 
 - An SEC file covers a filing window, not a quarter. Late filings and amendments sit in later files, so every run rebuilds all quarters.
 - The folder in the file's address changes between quarters. Read the links from the SEC's page.
 - About 6% of positions report their value in thousands. Use the value only for a median price.
+- A few managers report impossible share counts (`doubts.go`). Such a position is unknown, never sold, unless a neighbouring quarter confirms it.
+- A company that reorganises gets a new code and even a new issuer. `successors.go` follows it by its holders.
 - A manager with no filing "did not report"; it did not sell. Vanguard changed filers in early 2026, so `groups.go` joins them.
 - A share count can come from before or after a split. `own_companies` keeps the raw count and `split_after`. When the two cannot be told apart there is no percentage.
 - The SEC allows 10 requests a second for one address and blocks clients that do not name themselves. The client keeps to 2 a second; do not lower `MinGap`.

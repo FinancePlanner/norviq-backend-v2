@@ -292,7 +292,8 @@ type holdingsValue struct {
 
 // investedValue is what the holdings behind goal are worth today, in the
 // currency of c. Unlike goalValue it never adds up two currencies, and never
-// takes what a holding cost for its price. Each portfolio is valued in its own
+// takes what a holding cost for its price. An amount that is too large is
+// errAmountTooLarge. Each portfolio is valued in its own
 // currency first, which is also that of a holding without one.
 func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, c *converter) (holdingsValue, error) {
 	allocations, err := s.allocationModels(ctx, goal)

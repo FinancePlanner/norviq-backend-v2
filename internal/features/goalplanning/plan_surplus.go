@@ -46,8 +46,13 @@ func newConverter(rates fx.Rates, to string, day time.Time) *converter {
 }
 
 // into is amount in the plan's currency. ok is false when the currency has no
-// rate; it is then in missing.
+// rate; it is then in missing. All money of the plan that is not a goal's own
+// comes through here, so an amount that is too large is stopped here, with
+// errAmountTooLarge.
 func (c *converter) into(ctx context.Context, amount float64, currency string) (value float64, ok bool, err error) {
+	if !calculable(amount) {
+		return 0, false, errAmountTooLarge
+	}
 	conv, seen := c.seen[currency]
 	if !seen {
 		if conv, err = c.lookup(ctx, currency); err != nil {

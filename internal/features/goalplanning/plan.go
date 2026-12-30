@@ -19,8 +19,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// maximumAmount is the largest amount of money a user can enter.
+// maximumAmount is the largest amount of money a user can enter, and the
+// largest the plan calculates with. Amounts within it stay finite in every
+// calculation. What is stored can be larger: not every feature has a limit.
 const maximumAmount = 1e12
+
+var errAmountTooLarge = errors.New("an amount is too large for the plan")
+
+// calculable reports whether the plan can calculate with an amount.
+func calculable(amount float64) bool { return within(amount, -maximumAmount, maximumAmount) }
 
 const (
 	// priceStep is what a highest price is a multiple of, in the goal's own
@@ -130,8 +137,6 @@ func (b *planBasis) apply(ctx context.Context, in *planSettingsInput, keep bool)
 		if changed || confirmed {
 			b.settings.IncomeConfirmedAt = &b.now
 		}
-	} else if !keep {
-		b.settings.IncomeConfirmedAt = nil
 	}
 
 	var extra *float64
@@ -151,6 +156,9 @@ func (b *planBasis) apply(ctx context.Context, in *planSettingsInput, keep bool)
 				return err
 			}
 		}
+	}
+	if b.settings.IncomeMonthly == nil {
+		b.settings.IncomeConfirmedAt = nil
 	}
 	b.settings.ExtraMonthly = 0
 	if extra != nil {
@@ -182,15 +190,18 @@ func (b *planBasis) incomeChanged(ctx context.Context, stored *float64, currency
 	if err != nil {
 		return false, err
 	}
-	return math.Abs(*old-income) > 0.005, nil
+	return old == nil || math.Abs(*old-income) > 0.005, nil
 }
 
 // convertStored is a stored amount in the plan's currency, or nil when there is
-// none. Zero needs no rate. loadPlanBasis has seen to it that there is one: a
+// none. One that no save accepts counts as none. Zero needs no rate. loadPlanBasis has seen to it that there is one: a
 // saved figure must not get lost.
 func convertStored(ctx context.Context, c *converter, amount *float64, currency string) (*float64, error) {
 	if amount == nil || *amount == 0 {
 		return amount, nil
+	}
+	if !calculable(*amount) {
+		return nil, nil
 	}
 	value, ok, err := c.into(ctx, *amount, currency)
 	if err != nil {
@@ -247,25 +258,38 @@ func (s *service) savePlanSettings(ctx context.Context, userID uuid.UUID, accept
 	return s.moneyPlan(ctx, userID, acceptLanguage, planChanges{})
 }
 
+// loadRealNumber is the real number and the typical month next to it. An amount
+// that is too large says nothing about a month: next to a recorded one only
+// what the user entered counts, and a budget with one is no typical month.
+func (s *service) loadRealNumber(ctx context.Context, b *planBasis, costs []YearlyCost) (realNumber, *typicalMonth, error) {
+	in := surplusInput{income: b.settings.IncomeMonthly, spending: b.settings.SpendingMonthly}
+	entered := surplus(in)
+	var err error
+	if in.yearly, err = convertCosts(ctx, b.convert, costs); err == nil {
+		in.window = finishedMonths(b.now)
+		in.records, in.withoutRate, in.latestSalary, err = s.loadRecords(ctx, b.userID, b.now, b.convert, in.income == nil)
+	}
+	if errors.Is(err, errAmountTooLarge) {
+		return entered, nil, nil
+	}
+	if err != nil {
+		return realNumber{}, nil, err
+	}
+	real := surplus(in)
+	typical, err := s.loadTypicalMonth(ctx, b.userID, b.now, b.convert, real.amount, in.yearly)
+	if errors.Is(err, errAmountTooLarge) {
+		return real, nil, nil
+	}
+	return real, typical, err
+}
+
 // planFrom calculates the plan from its basis, with changes to the goals.
 func (s *service) planFrom(ctx context.Context, b *planBasis, changes []planGoalChange) (Plan, error) {
 	costs, err := s.yearlyCosts(ctx, b.userID)
 	if err != nil {
 		return Plan{}, err
 	}
-	yearly, err := convertCosts(ctx, b.convert, costs)
-	if err != nil {
-		return Plan{}, err
-	}
-	records, withoutRate, latestSalary, err := s.loadRecords(ctx, b.userID, b.now, b.convert, b.settings.IncomeMonthly == nil)
-	if err != nil {
-		return Plan{}, err
-	}
-	real := surplus(surplusInput{
-		records: records, withoutRate: withoutRate, window: finishedMonths(b.now), latestSalary: latestSalary,
-		income: b.settings.IncomeMonthly, spending: b.settings.SpendingMonthly, yearly: yearly,
-	})
-	typical, err := s.loadTypicalMonth(ctx, b.userID, b.now, b.convert, real.amount, yearly)
+	real, typical, err := s.loadRealNumber(ctx, b, costs)
 	if err != nil {
 		return Plan{}, err
 	}

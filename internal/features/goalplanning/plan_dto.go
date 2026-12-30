@@ -33,8 +33,9 @@ const (
 
 // Why a goal is left out of the plan (LeftOutGoal.Reason).
 const (
-	reasonNoRate  = "no_exchange_rate"
-	reasonNoPrice = "no_price" // of none of its holdings
+	reasonNoRate   = "no_exchange_rate"
+	reasonNoPrice  = "no_price" // of none of its holdings
+	reasonTooLarge = "amount_too_large"
 )
 
 // Plan is what all active goals cost each month, and whether the money

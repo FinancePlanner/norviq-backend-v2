@@ -2,7 +2,9 @@ package goalplanning
 
 import (
 	"context"
+	"errors"
 	"math"
+	"slices"
 
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/store/goalplanningdb"
@@ -24,16 +26,30 @@ type plannedGoal struct {
 }
 
 // planGoals is the active goals of rows, in the same order. Goals that cannot
-// be counted, because of a rate or a price, are in leftOut instead.
+// be counted, because of a rate, a price or an amount, are in leftOut instead.
 func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanningdb.FinancialGoal) (goals []plannedGoal, leftOut []LeftOutGoal, err error) {
 	leftOut = []LeftOutGoal{}
 	open := b.openMonth()
+	var active []*goalplanningdb.FinancialGoal
 	var ids []uuid.UUID
 	for i := range rows {
-		row := &rows[i]
-		if row.Status != statusActive {
-			continue
+		if rows[i].Status == statusActive {
+			active, ids = append(active, &rows[i]), append(ids, rows[i].ID)
 		}
+	}
+	if len(active) == 0 {
+		return nil, leftOut, nil
+	}
+	contributions, err := s.q.ListPlanContributions(ctx, goalplanningdb.ListPlanContributionsParams{UserID: b.userID, GoalIds: ids})
+	if err != nil {
+		return nil, nil, err
+	}
+	byGoal := map[uuid.UUID][]goalplanningdb.ListPlanContributionsRow{}
+	for _, c := range contributions {
+		byGoal[c.GoalID] = append(byGoal[c.GoalID], c)
+	}
+	for _, row := range active {
+		money := byGoal[row.ID]
 		// With a converter of its own, because a goal that is left out has no
 		// amount in the plan.
 		convert := b.convert.fresh()
@@ -42,10 +58,16 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 			return nil, nil, err
 		}
 		value := holdingsValue{}
-		if !ok {
+		switch {
+		case !ok:
 			value.leftOut = reasonNoRate
-		} else if goalKind(row.Kind) == kindInvest {
-			if value, err = s.investedValue(ctx, row, convert); err != nil {
+		case !calculableGoal(row, money):
+			value.leftOut = reasonTooLarge
+		case goalKind(row.Kind) == kindInvest:
+			value, err = s.investedValue(ctx, row, convert)
+			if errors.Is(err, errAmountTooLarge) {
+				value.leftOut = reasonTooLarge
+			} else if err != nil {
 				return nil, nil, err
 			}
 		}
@@ -57,23 +79,24 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 		b.convert.converted = b.convert.converted || convert.approximate()
 		g := plannedGoal{row: row, rate: rate, targetMonth: monthOf(row.TargetDate), saved: value.amount, unpriced: value.unpriced}
 		g.goal.months, g.datePassed = paymentsLeft(open, g.targetMonth)
-		goals, ids = append(goals, g), append(ids, row.ID)
-	}
-	if len(goals) == 0 {
-		return nil, leftOut, nil
-	}
-	contributions, err := s.q.ListPlanContributions(ctx, goalplanningdb.ListPlanContributionsParams{UserID: b.userID, GoalIds: ids})
-	if err != nil {
-		return nil, nil, err
-	}
-	byGoal := map[uuid.UUID][]goalplanningdb.ListPlanContributionsRow{}
-	for _, c := range contributions {
-		byGoal[c.GoalID] = append(byGoal[c.GoalID], c)
-	}
-	for i := range goals {
-		goals[i].fill(open, byGoal[goals[i].row.ID])
+		g.fill(open, money)
+		goals = append(goals, g)
 	}
 	return goals, leftOut, nil
+}
+
+// calculableGoal reports whether the plan can calculate with every amount that
+// is stored for a goal. money is what was logged to it.
+func calculableGoal(row *goalplanningdb.FinancialGoal, money []goalplanningdb.ListPlanContributionsRow) bool {
+	_, minimum := debtTerms(row)
+	amounts := []float64{row.TargetAmount, row.StartingCapital, minimum}
+	if row.DebtBalance != nil {
+		amounts = append(amounts, *row.DebtBalance)
+	}
+	for i := range money {
+		amounts = append(amounts, money[i].Amount)
+	}
+	return !slices.ContainsFunc(amounts, func(amount float64) bool { return !calculable(amount) })
 }
 
 // fill adds the amounts of g, whose money is oldest first. An invested goal has

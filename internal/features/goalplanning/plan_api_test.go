@@ -569,6 +569,140 @@ func TestPlanLeavesOutAGoalWithoutARate(t *testing.T) {
 	wantList(t, "missing currencies", p.MissingCurrencies)
 }
 
+// Rows from before amounts had a limit, or written by something else than the
+// API. 1.7e308 becomes infinite as soon as it is converted or added up.
+func TestPlanLeavesOutGoalsWithAnAmountTooLarge(t *testing.T) {
+	const card, japan, world = "Card", "Japan", "World"
+	for _, tc := range []struct{ name, goal, sql string }{
+		{"target", japan, `UPDATE financial_goals SET target_amount = 1.7e308 WHERE id = $1`},
+		{"target just above the limit", japan, `UPDATE financial_goals SET target_amount = 1000000000001 WHERE id = $1`},
+		{"target that is no number", japan, `UPDATE financial_goals SET target_amount = 'NaN' WHERE id = $1`},
+		{"infinite target", japan, `UPDATE financial_goals SET target_amount = 'Infinity' WHERE id = $1`},
+		{"starting capital", japan, `UPDATE financial_goals SET starting_capital = 1.7e308 WHERE id = $1`},
+		{"contribution of last month", japan, `UPDATE financial_goal_contributions SET amount = 1.7e308, occurred_at = '2026-12-30' WHERE goal_id = $1`},
+		{"contribution of the open month", japan, `UPDATE financial_goal_contributions SET amount = 1.7e308 WHERE goal_id = $1`},
+		{"debt's first balance", card, `UPDATE financial_goals SET target_amount = 1.7e308 WHERE id = $1`},
+		{"debt's balance", card, `UPDATE financial_goals SET debt_balance = 1.7e308 WHERE id = $1`},
+		{"debt's minimum", card, `UPDATE financial_goals SET debt_minimum_payment = 1.7e308 WHERE id = $1`},
+		{"invested target", world, `UPDATE financial_goals SET target_amount = 1.7e308 WHERE id = $1`},
+		{"shares", world, `UPDATE stocks SET shares = 1.7e308 WHERE portfolio_list_id = (SELECT portfolio_list_id FROM financial_goals WHERE id = $1)`},
+		{"starting capital without holdings", world, `WITH gone AS (DELETE FROM stocks) UPDATE financial_goals SET starting_capital = 1.7e308 WHERE id = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := entered(t, "1.25", 500)
+			a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
+			list := a.list("World", "EUR")
+			a.holding(list, "VWCE", "EUR")
+			a.env.grantPro(a.user)
+			ids := map[string]string{
+				japan: a.goal(by("2027-12-31", savingsBody(japan, 5000, 0))),
+				card:  a.goal(by("2028-02-29", debtBody(card, 2400, 60, 160))),
+				world: a.invested(world, 100, list),
+			}
+			a.atDay("2027-01-08")
+			for _, id := range ids {
+				a.logged(id, "2027-01-08", 10)
+			}
+			before := a.plan()
+			if len(before.Goals) != 3 || before.Currency != "USD" {
+				t.Fatalf("before: %d goals in %s", len(before.Goals), before.Currency)
+			}
+
+			a.exec(tc.sql, ids[tc.goal])
+			p := a.plan()
+			if len(p.LeftOut) != 1 || p.LeftOut[0].Name != tc.goal || p.LeftOut[0].Reason != "amount_too_large" {
+				t.Fatalf("left out %+v, want %s", p.LeftOut, tc.goal)
+			}
+			if len(p.Goals) != 2 || p.Need == nil {
+				t.Errorf("%d goals, need %s", len(p.Goals), text(p.Need))
+			}
+			wantList(t, "missing currencies", p.MissingCurrencies)
+
+			// Paused, it is only listed.
+			if tc.name == "target" {
+				a.exec(`UPDATE financial_goals SET status = 'paused' WHERE id = $1`, ids[tc.goal])
+				if p := a.plan(); len(p.Parked) != 1 || p.Parked[0].TargetAmount != 1.7e308 {
+					t.Errorf("parked %+v", p.Parked)
+				}
+			}
+		})
+	}
+}
+
+func TestPlanCountsAmountsAtTheLimit(t *testing.T) {
+	a := entered(t, "1.25", 500)
+	a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
+	a.goal(by("2027-12-31", savingsBody("Japan", 1e12, 1e12-1200)))
+	a.goal(by("2028-02-29", debtBody("Card", 1e12, 1e12, 160)))
+	p := a.plan()
+	goals := goalsNamed(t, p, "Japan", "Card")
+	wantNumber(t, "need", &goals[0].MonthlyNeed, 125)
+	wantNumber(t, "need of the debt", &goals[1].MonthlyNeed, 0)
+	if len(p.LeftOut) != 0 {
+		t.Errorf("left out %+v", p.LeftOut)
+	}
+}
+
+// An amount that large says nothing about a month, so only what the user
+// entered counts next to it.
+func TestPlanWithRecordsTooLarge(t *testing.T) {
+	const expense = `INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on, split_mode, user_share_percent)
+		SELECT gen_random_uuid(), $1, 'Expense', %s, 'fun', '2026-11-10', 'shared', 50 FROM generate_series(1, 3)`
+	for _, tc := range []struct{ name, sql string }{
+		{"expenses", fmt.Sprintf(expense, "1.7e308")},
+		{"expenses that are no number", fmt.Sprintf(expense, "'NaN'")},
+		{"negative expenses", fmt.Sprintf(expense, "-1.7e308")},
+		{"salary", `UPDATE budget_snapshots SET net_salary = 1.7e308 WHERE user_id = $1`},
+		{"yearly cost", `INSERT INTO yearly_costs (id, user_id, name, amount, currency, month) VALUES (gen_random_uuid(), $1, 'Cost', 1.7e308, 'EUR', 5)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := sarah(t)
+			a.exec(tc.sql, a.user)
+			p := a.plan()
+			wantText(t, "real number", p.RealNumber.Amount, "null")
+			wantText(t, "available", p.Available, "null")
+			wantList(t, "needs", p.Needs, "income", "spending")
+			wantList(t, "months used", p.RealNumber.MonthsUsed)
+			wantNumber(t, "need", p.Need, 694.44)
+			if p.TypicalMonth != nil {
+				t.Errorf("typical month %+v", p.TypicalMonth)
+			}
+			p = a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2400})
+			wantNumber(t, "real number", p.RealNumber.Amount, 600)
+			wantText(t, "coverage", p.CoveragePercent, "86")
+		})
+	}
+
+	// The real number does not depend on what a budget plans.
+	a, _, _ := sarah(t)
+	a.exec(`INSERT INTO budget_plan_items (id, snapshot_id, user_id, title, planned_amount, pillar, split_mode, user_share_percent)
+		SELECT gen_random_uuid(), id, user_id, 'Item', 1.7e308, 'fun', 'personal', 100 FROM budget_snapshots, generate_series(1, 2) WHERE user_id = $1`, a.user)
+	p := a.plan()
+	wantNumber(t, "real number", p.RealNumber.Amount, 514)
+	if p.TypicalMonth != nil {
+		t.Errorf("typical month %+v", p.TypicalMonth)
+	}
+}
+
+// A stored setting that large counts as not set, and a save repairs it.
+func TestPlanWithSettingsTooLarge(t *testing.T) {
+	a := newPlanAPI(t, "1.25")
+	a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
+	settings := map[string]any{"currency": "USD", "monthlyIncome": 1000, "monthlySpending": 500, "guess": 400, "extraPerMonth": 100}
+	a.save(settings)
+	a.exec(`UPDATE money_plan_settings SET currency = 'EUR', income_monthly = 1.7e308, spending_monthly = 1.7e308,
+		guess_monthly = 1.7e308, extra_monthly = 1.7e308`)
+	p := a.plan()
+	wantText(t, "income", p.RealNumber.MonthlyIncome, "null")
+	wantText(t, "income confirmed at", p.RealNumber.IncomeConfirmedAt, "null")
+	wantText(t, "spending", p.RealNumber.MonthlySpending, "null")
+	wantText(t, "guess", p.RealNumber.Guess, "null")
+	wantNumber(t, "extra", &p.ExtraPerMonth, 0)
+	p = a.save(settings)
+	wantNumber(t, "available", p.Available, 600)
+	wantText(t, "income confirmed at", p.RealNumber.IncomeConfirmedAt, "2026-12-30T12:00:00Z")
+}
+
 func goalIDNamed(t *testing.T, p goalplanning.Plan, name string) string {
 	t.Helper()
 	for i := range p.Goals {

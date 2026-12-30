@@ -2465,6 +2465,90 @@ paths:
           description: Token lacks the market:read scope
         '404':
           description: The feature is off
+  /v1/ownership/overview:
+    get:
+      operationId: getOwnershipOverview
+      tags: [MarketData]
+      summary: Who owns your stocks, and where institutions moved most
+      description: >-
+        From the SEC's quarterly 13F filings. `yours` lists the stocks you hold
+        and watch; `added` and `reduced` the ten US companies whose shares held
+        by institutions grew and shrank most in the newest quarter. Those two
+        leave out companies worth under $1 billion, stocks with fewer than 25
+        filers in either quarter, funds, ADRs and companies with unequal share
+        classes, and name each company once. 404 when the feature is off.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnershipOverview'
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '404':
+          description: The feature is off
+  /v1/ownership/stocks/{symbol}:
+    get:
+      operationId: getStockOwnership
+      tags: [MarketData]
+      summary: How much of a US stock institutions hold
+      description: >-
+        From the SEC's quarterly 13F filings, with the price since the quarter
+        ended. A stock without numbers is a 200 too, and `coverage` says why.
+        404 when the feature is off.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OwnershipSymbol'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockOwnership'
+        '400':
+          description: Not a usable symbol
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '404':
+          description: The feature is off
+  /v1/ownership/stocks/{symbol}/holders:
+    get:
+      operationId: listStockHolders
+      tags: [MarketData]
+      summary: The largest institutional holders of a US stock
+      description: >-
+        The 50 largest holders of the newest quarter and the 50 largest of the
+        quarter before, so that one that left is still listed: 100 at most,
+        ordered by shares, then by the shares held the quarter before, then by
+        name. 404 when the feature is off.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OwnershipSymbol'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockHolders'
+        '400':
+          description: Not a usable symbol
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '404':
+          description: The feature is off
   /v1/market/share/{card}:
     get:
       operationId: getMarketShareImage
@@ -11430,6 +11514,16 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    OwnershipSymbol:
+      name: symbol
+      in: path
+      required: true
+      schema: { type: string, maxLength: 20 }
+      description: >-
+        Letters, digits and dots, in any case. A share class may be written
+        `BRK.B`, `BRK-B` or, percent-encoded, `BRK%2FB`; when the stock is
+        covered, the answer says `BRK.B`. Any other suffix after a dot names an
+        exchange (`MC.PA`); after a dash it does not (`BTC-USD`).
     MacroCountryParam:
       name: country
       in: query
@@ -16870,6 +16964,326 @@ components:
               score: { type: integer }
             required: [date, score]
       required: [status]
+    DataMeta:
+      type: object
+      description: Where a data section comes from and how fresh it is.
+      properties:
+        source: { type: string }
+        sourceUrl: { type: string }
+        asOf:
+          type: string
+          format: date
+          description: The date the data describes.
+        updatedAt:
+          type: string
+          format: date-time
+          description: When we last read the source.
+        cadence:
+          type: string
+          description: >-
+            How often the source publishes: `intraday`, `daily`,
+            `twice-monthly`, `monthly`, `quarterly` or `static`. Clients must
+            accept values they do not know.
+        stale:
+          type: boolean
+          description: The data is older than its cadence explains.
+        notice: { type: string }
+      required: [source, asOf, updatedAt, cadence, stale]
+    OwnershipCoverage:
+      type: string
+      description: >-
+        `covered`: there are numbers. `pending`: nothing is imported yet.
+        `region_not_covered`: written with an exchange outside the US, such as
+        `MC.PA`. `too_few_filers`: a stock we know, but fewer than 5 managers
+        report it. `unknown_symbol`: we have no numbers for this symbol; it may
+        not exist, or too few managers reported it. It does not mean that nobody
+        holds it. Clients must accept values they do not know.
+    OwnershipOverview:
+      type: object
+      properties:
+        status:
+          type: string
+          description: >-
+            `pending` until the first import, then `ready`. While pending,
+            `added` and `reduced` are empty and `meta` is absent. Clients must
+            accept values they do not know.
+        yours:
+          type: array
+          description: >-
+            The stocks you hold and watch, each once, sorted by symbol, 200 at
+            most. Left out are archived and what-if portfolios, positions with
+            no shares, archived and exited watchlist items, and symbols no US
+            stock can have. A token needs portfolio:read for what you hold and
+            watchlist:read for what you watch; without them they are left out.
+          items:
+            $ref: '#/components/schemas/OwnershipStockLine'
+        added:
+          type: array
+          description: Largest rise first.
+          items:
+            $ref: '#/components/schemas/OwnershipStockLine'
+        reduced:
+          type: array
+          description: Largest fall first.
+          items:
+            $ref: '#/components/schemas/OwnershipStockLine'
+        meta:
+          $ref: '#/components/schemas/DataMeta'
+      required: [status, yours, added, reduced]
+    OwnershipStockLine:
+      type: object
+      properties:
+        symbol:
+          type: string
+          description: >-
+            A covered stock in our spelling, with a dot before a share class
+            (`BRK.B`). Any other symbol as it was asked or saved, in upper case
+            (`BTC-USD`). Asking for it again gives the same `coverage`.
+        name: { type: string }
+        coverage:
+          $ref: '#/components/schemas/OwnershipCoverage'
+        changePercent:
+          type: number
+          format: double
+          description: >-
+            Change in the shares institutions hold since the quarter before, in
+            percentage points. A covered stock can lack this, `added` and
+            `reduced`, for the reasons in InstitutionalOwnership.
+        added:
+          type: integer
+          format: int32
+          description: Managers that hold more. Can be absent, as `changePercent`.
+        reduced:
+          type: integer
+          format: int32
+          description: Managers that hold less. Can be absent, as `changePercent`.
+      required: [symbol, coverage]
+    StockOwnership:
+      type: object
+      description: Only `symbol` and `coverage` are present unless the stock is covered.
+      properties:
+        symbol:
+          type: string
+          description: >-
+            A covered stock in our spelling, with a dot before a share class
+            (`BRK.B`). Any other symbol as it was asked or saved, in upper case
+            (`BTC-USD`). Asking for it again gives the same `coverage`.
+        name: { type: string }
+        coverage:
+          $ref: '#/components/schemas/OwnershipCoverage'
+        period:
+          type: string
+          format: date
+          description: The end of the newest quarter.
+        institutions:
+          $ref: '#/components/schemas/InstitutionalOwnership'
+        company:
+          $ref: '#/components/schemas/OwnershipCompany'
+        price:
+          $ref: '#/components/schemas/PriceSincePeriod'
+        insight:
+          type: string
+          description: >-
+            What institutions did next to what the price did since:
+            `added_price_fell`, `added_price_rose`, `reduced_price_fell` or
+            `reduced_price_rose`. Absent unless both moved by at least 1%.
+            Clients must accept values they do not know.
+        note:
+          type: string
+          description: >-
+            Why there is no percentage of the company: `unequal_classes` (its
+            share classes are not worth the same), `units_differ` (an ADR or a
+            fund) or `share_count_missing` (unknown, or so low that institutions
+            would hold more than 150%). Or `above_100`: lent shares are reported
+            twice, so the percentage can pass 100. Clients must accept values
+            they do not know.
+        meta:
+          $ref: '#/components/schemas/DataMeta'
+      required: [symbol, coverage]
+    InstitutionalOwnership:
+      type: object
+      description: >-
+        What all managers together reported for the newest quarter. A holding
+        that cannot be right (1% or more of all the shares, with a value that
+        does not match, and nothing like it in the quarters beside it) is left
+        out, and its manager counts as one that did not report. The changes
+        compare managers that reported both quarters. They are absent when only
+        one quarter is loaded, and when at most a quarter as many managers held
+        the stock the quarter before, as after a spin-off.
+      properties:
+        shares: { type: integer, format: int64 }
+        percentOfCompany:
+          type: number
+          format: double
+          description: >-
+            Percentage points (61.17 is 61.17%) of the company's shares, all
+            classes together, so each class shows the same number. When absent,
+            the answer's `note` says why.
+        valueUsd:
+          type: number
+          format: double
+          description: Shares times the quarter's price in the filings, in whole dollars. Absent without a reliable price.
+        filers:
+          type: integer
+          format: int32
+          description: Managers that hold the stock.
+        changePercent:
+          type: number
+          format: double
+          description: Change in shares since the quarter before, in percentage points, adjusted for splits.
+        added: { type: integer, format: int32, description: Managers that hold more. }
+        reduced: { type: integer, format: int32, description: Managers that hold less. }
+        opened: { type: integer, format: int32, description: Managers that are new to the stock. }
+        exited: { type: integer, format: int32, description: Managers that sold all of it. }
+        didNotReport:
+          type: integer
+          format: int32
+          description: >-
+            Managers that held it the quarter before and filed nothing this
+            quarter, or a number that cannot be right. They did not necessarily
+            sell.
+        history:
+          type: array
+          description: Up to 8 quarters, oldest first, in the newest quarter's share units. A quarter without numbers is left out.
+          items:
+            type: object
+            properties:
+              period: { type: string, format: date }
+              shares: { type: integer, format: int64 }
+            required: [period, shares]
+      required: [shares, filers, history]
+    OwnershipCompany:
+      type: object
+      description: >-
+        The company behind a common stock. Absent when its share count is
+        unknown, from more than 15 months before the end of the quarter (the
+        company stopped reporting) or so low that institutions would hold more
+        than 150% of it, when its share classes are not worth the same (`unequal_classes`), and
+        for ADRs and funds.
+      properties:
+        sharesOutstanding:
+          type: integer
+          format: int64
+          description: All share classes added up.
+        asOf:
+          type: string
+          format: date
+          description: The date the company counted its shares.
+        sourceUrl:
+          type: string
+          description: The filing with the count.
+        symbols:
+          type: array
+          description: >-
+            The company's share classes that we cover. `percentOfCompany` adds
+            up the shares institutions hold in these.
+          items: { type: string }
+      required: [sharesOutstanding, symbols]
+    PriceSincePeriod:
+      type: object
+      description: >-
+        The price in dollars since the quarter ended, from one series adjusted
+        for splits. Absent when prices are unavailable.
+      properties:
+        atPeriodEnd:
+          type: number
+          format: double
+          description: The last close on or before the end of the quarter.
+        latest:
+          type: number
+          format: double
+          description: The newest close. While the market is open, the day's price so far.
+        changePercent:
+          type: number
+          format: double
+          description: Percentage points.
+        meta:
+          $ref: '#/components/schemas/DataMeta'
+      required: [atPeriodEnd, latest, changePercent, meta]
+    StockHolders:
+      type: object
+      description: Unless the stock is covered, `holders` is empty and `period`, `totalFilers` and `meta` are absent.
+      properties:
+        symbol:
+          type: string
+          description: >-
+            A covered stock in our spelling, with a dot before a share class
+            (`BRK.B`). Any other symbol as it was asked or saved, in upper case
+            (`BTC-USD`). Asking for it again gives the same `coverage`.
+        coverage:
+          $ref: '#/components/schemas/OwnershipCoverage'
+        period:
+          type: string
+          format: date
+          description: The end of the newest quarter.
+        holders:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockHolder'
+        totalFilers:
+          type: integer
+          format: int32
+          description: >-
+            All managers that hold the stock, also those not listed. Each filing
+            company counts, while `holders` shows a group that files through
+            several as one.
+        meta:
+          $ref: '#/components/schemas/DataMeta'
+      required: [symbol, coverage, holders]
+    StockHolder:
+      type: object
+      properties:
+        name: { type: string }
+        shares:
+          type: integer
+          format: int64
+          description: >-
+            Held at the end of the newest quarter. Absent when the manager did
+            not report, or reported a number that cannot be right. This is
+            handled as not reporting everywhere here.
+        percentOfCompany:
+          type: number
+          format: double
+          description: >-
+            Percentage points of the company's shares, for this share class
+            only: what the manager holds in another class is not in it. Absent
+            when the manager did not report, or when the stock has no percentage.
+        changeShares:
+          type: integer
+          format: int64
+          description: >-
+            Shares bought or sold since the quarter before. 0 when the state is
+            `unchanged`, even when a split leaves a small difference in
+            `history`. Absent when the manager did not report one of the two
+            quarters, and for every holder when the stock itself has no change
+            figures (`institutions.added`).
+        state:
+          type: string
+          description: >-
+            `opened`, `added`, `reduced`, `exited`, `unchanged` or
+            `did_not_report`, which does not mean it sold. Absent when the
+            manager did not report the quarter before, and for every holder
+            when the stock itself has no change figures (`institutions.added`).
+            After a split, a difference of a share or 0.1% is `unchanged`.
+            Clients must accept values they do not know.
+        bookPercent:
+          type: number
+          format: double
+          description: The stock's part of everything the manager reported, in percentage points.
+        history:
+          type: array
+          description: One entry for each quarter loaded, oldest first, in the newest quarter's share units.
+          items:
+            type: object
+            properties:
+              period: { type: string, format: date }
+              shares:
+                type: integer
+                format: int64
+                nullable: true
+                description: Null when the manager did not report the quarter, or a number that cannot be right; 0 when it did and held none.
+            required: [period, shares]
+      required: [name, history]
     MarketMoodNotificationPreferences:
       type: object
       properties:

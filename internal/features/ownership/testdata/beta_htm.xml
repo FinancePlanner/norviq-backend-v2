@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:dei="http://xbrl.sec.gov/dei/2026" xmlns:us-gaap="http://fasb.org/us-gaap/2026" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <dei:EntityCommonStockSharesOutstanding contextRef="c-2" decimals="0" unitRef="shares">226461608</dei:EntityCommonStockSharesOutstanding>
+  <dei:EntityCommonStockSharesOutstanding contextRef="c-3" decimals="0" unitRef="shares">8501484</dei:EntityCommonStockSharesOutstanding>
+  <dei:EntityCommonStockSharesOutstanding contextRef="legal" decimals="0" unitRef="shares">1000</dei:EntityCommonStockSharesOutstanding>
+  <dei:EntityCommonStockSharesOutstanding contextRef="other" decimals="0" unitRef="shares">2000</dei:EntityCommonStockSharesOutstanding>
+  <dei:EntityCommonStockSharesOutstanding contextRef="nil" unitRef="shares" xsi:nil="true"/>
+  <dei:EntityCommonStockSharesOutstanding contextRef="again" decimals="0" unitRef="shares">226461608</dei:EntityCommonStockSharesOutstanding>
+  <dei:EntityCommonStockSharesOutstanding contextRef="old" decimals="0" unitRef="shares">3000</dei:EntityCommonStockSharesOutstanding>
+  <context id="c-2">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0001784570</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-10-30</instant></period>
+  </context>
+  <context id="c-3">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0001784570</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassBMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-10-30</instant></period>
+  </context>
+  <context id="legal">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0001784570</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</xbrldi:explicitMember><xbrldi:explicitMember dimension="dei:LegalEntityAxis">bta:SubsidiaryMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-10-30</instant></period>
+  </context>
+  <context id="other">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0000000099</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassCMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-10-30</instant></period>
+  </context>
+  <context id="nil">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0001784570</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassDMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-10-30</instant></period>
+  </context>
+  <context id="again">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0001784570</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-10-30</instant></period>
+  </context>
+  <context id="old">
+    <entity><identifier scheme="http://www.sec.gov/CIK">0001784570</identifier><segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassEMember</xbrldi:explicitMember></segment></entity>
+    <period><instant>2026-07-31</instant></period>
+  </context>
+</xbrl>

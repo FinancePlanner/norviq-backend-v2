@@ -297,3 +297,31 @@ func TestRealPostgresRefusalOnDialSkips(t *testing.T) {
 		t.Fatal("ran unlocked after Postgres itself refused the connection")
 	}
 }
+
+func TestRunExclusive(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	local, replica := joblock.NewSession(pool), joblock.NewSession(pool)
+	t.Cleanup(func() { local.Close(ctx); replica.Close(ctx) })
+
+	entered := false
+	ran, err := joblock.RunExclusive(ctx, local, logger, "import", func(ctx context.Context) {
+		for _, sess := range []*joblock.Session{local, replica} {
+			if ran, err := joblock.RunExclusive(ctx, sess, logger, "import", func(context.Context) { entered = true }); ran || err != nil {
+				t.Errorf("while held: ran=%v err=%v; want false, nil", ran, err)
+			}
+		}
+	})
+	if !ran || err != nil || entered {
+		t.Fatalf("ran=%v err=%v entered=%v", ran, err, entered)
+	}
+	if ran, err := joblock.RunExclusive(ctx, replica, logger, "import", func(context.Context) {}); !ran || err != nil {
+		t.Fatalf("not released: ran=%v err=%v", ran, err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if ran, err := joblock.RunExclusive(canceled, replica, logger, "import", func(context.Context) {}); ran || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled: ran=%v err=%v", ran, err)
+	}
+}

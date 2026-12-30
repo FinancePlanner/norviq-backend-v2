@@ -11,7 +11,8 @@ import (
 // whenever a layout change alters the bytes for the same MarketImage.
 const MarketRendererVersion = 1
 
-// MarketImage is a shareable image of one Markets card, 1080×1350. Every
+// MarketImage is a shareable image of one Markets card or of a company
+// comparison, 1080×1350. Every
 // string is ready to print, in the reader's language.
 type MarketImage struct {
 	Edition string // the tag top right
@@ -23,6 +24,8 @@ type MarketImage struct {
 	Mood    *MoodBody
 	Heatmap *HeatmapBody
 	Movers  *MoversBody
+	// Omitted when nil: the other images' ETags are hashes of their JSON.
+	Comparison *ComparisonBody `json:",omitempty"`
 }
 
 // MoodBody is the market mood: a score on a straight scale. It is drawn in
@@ -116,6 +119,8 @@ func DrawMarket(s Surface, m MarketImage) {
 		drawHeatmap(s, m.Heatmap, left, top, right, bottom)
 	case m.Movers != nil:
 		drawMovers(s, m.Movers, left, top, right, bottom)
+	case m.Comparison != nil:
+		drawComparison(s, m.Comparison, left, top, right, bottom)
 	}
 }
 

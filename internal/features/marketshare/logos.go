@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"norviq-api/internal/platform/cache"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -36,6 +38,20 @@ type logos struct {
 	logger *slog.Logger
 }
 
+// all is each company's logo, by read; a missing one is nil.
+func (l *logos) all(ctx context.Context, columns []figures, read func(context.Context, string) []byte) [][]byte {
+	out := make([][]byte, len(columns))
+	var g errgroup.Group
+	for i := range columns {
+		g.Go(func() error {
+			out[i] = read(ctx, columns[i].logo)
+			return nil
+		})
+	}
+	_ = g.Wait()
+	return out
+}
+
 func newLogos(transport http.RoundTripper, c cache.Cache, logger *slog.Logger) *logos {
 	return &logos{
 		client: &http.Client{
@@ -51,11 +67,22 @@ type storedLogo struct {
 	Data []byte `json:"data,omitempty"`
 }
 
+func logoKey(address string) string { return "marketshare:logo:v1:" + address }
+
+// kept is the logo when it has been read before. It never asks for one.
+func (l *logos) kept(ctx context.Context, address string) []byte {
+	var hit storedLogo
+	if address != "" {
+		l.cache.Get(ctx, logoKey(address), &hit)
+	}
+	return hit.Data
+}
+
 func (l *logos) get(ctx context.Context, address string) []byte {
 	if address == "" {
 		return nil
 	}
-	key := "marketshare:logo:v1:" + address
+	key := logoKey(address)
 	var hit storedLogo
 	if l.cache.Get(ctx, key, &hit) {
 		return hit.Data

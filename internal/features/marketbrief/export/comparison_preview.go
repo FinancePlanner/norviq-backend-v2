@@ -38,15 +38,18 @@ func drawComparisonPreview(s Surface, m MarketImage) {
 
 	// The site, and in what it leaves the prices' date and the note's last
 	// sentence, which is the disclaimer.
-	line := m.Date
-	if note := strings.TrimSuffix(m.Note, "."); note != "" {
-		line += "  ·  " + note[strings.LastIndex(note, ". ")+1:]
-	}
 	footBase := previewBottom - previewFootSize*descent
 	url := displayURL(m.URL)
 	s.Text(right, footBase, SansMedium, previewFootSize, Dark.Gold, url, AlignRight)
 	dateW := right - left - s.Measure(SansMedium, previewFootSize, url) - 32
-	s.Text(left, footBase, SansMedium, previewFootSize, Dark.Muted, fitLine(s, previewFootSize, dateW, line), AlignLeft)
+	disclaimer := ""
+	if note := strings.TrimSuffix(m.Note, "."); note != "" {
+		disclaimer = "  ·  " + strings.TrimSpace(note[strings.LastIndex(note, ". ")+1:])
+	}
+	// Smaller when it is long; the date gives way before the disclaimer does.
+	size := fitSize(s, SansMedium, previewFootSize, 16, dateW, m.Date+disclaimer)
+	date := fitLine(s, size, dateW-s.Measure(SansMedium, size, disclaimer), m.Date)
+	s.Text(left, footBase, SansMedium, size, Dark.Muted, date+disclaimer, AlignLeft)
 
 	b := m.Comparison
 	if b == nil || len(b.Companies) == 0 {
@@ -75,13 +78,13 @@ func drawComparisonPreview(s Surface, m MarketImage) {
 			names[i] = b.Companies[i].Symbol
 		}
 	}
-	size := fitSize(s, SansSemiBold, previewNameSize, leastNameSize, nameW, names...)
+	nameSize := fitSize(s, SansSemiBold, previewNameSize, leastNameSize, nameW, names...)
 	for i := range b.Companies {
 		c := &b.Companies[i]
-		name := strings.Join(Wrap(s, SansSemiBold, size, nameW, names[i], 1), "")
-		x := xOf(i) + float64((colW-previewPlate-16-s.Measure(SansSemiBold, size, name))/2)
+		name := strings.Join(Wrap(s, SansSemiBold, nameSize, nameW, names[i], 1), "")
+		x := xOf(i) + float64((colW-previewPlate-16-s.Measure(SansSemiBold, nameSize, name))/2)
 		drawCompanyMark(s, c, x, y, previewPlate)
-		s.Text(x+previewPlate+16, y+previewPlate/2+float64(size*capHeight/2), SansSemiBold, size, Dark.Text, name, AlignLeft)
+		s.Text(x+previewPlate+16, y+previewPlate/2+float64(nameSize*capHeight/2), SansSemiBold, nameSize, Dark.Text, name, AlignLeft)
 	}
 	y += previewPlate + 18
 

@@ -44,6 +44,9 @@ const cacheSize = 12
 // cache of their own so that they cannot push out the cards.
 const comparisonCacheSize = 24
 
+// publicCacheSize is for the public ones, which have four images each.
+const publicCacheSize = 48
+
 // LargeCapSource prices the US large caps (marketdata.Service).
 type LargeCapSource interface {
 	LargeCaps(ctx context.Context) (marketdata.LargeCapSnapshot, error)
@@ -89,7 +92,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 		logos:       newLogos(f.LogoTransport, newStore(d), d.Logger),
 		cache:       marketbrief.NewRenderCache(cacheSize, d.Logger),
 		comparisons: marketbrief.NewRenderCache(comparisonCacheSize, d.Logger),
-		public:      marketbrief.NewRenderCache(comparisonCacheSize, d.Logger),
+		public:      marketbrief.NewPublicRenderCache(publicCacheSize, d.Logger),
 	}
 	g := r.V1.Group("/market/share",
 		d.Limiter.Limit(100, 60*time.Second, "ratelimit:market"),

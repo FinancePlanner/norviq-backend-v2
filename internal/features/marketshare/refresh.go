@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"norviq-api/internal/features/marketbrief"
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/marketsharedb"
@@ -20,8 +21,6 @@ const (
 	// provider up to nine questions, out of the 60 a minute that all users share.
 	defaultRefreshPause = 30 * time.Second
 	refreshesPerTick    = 20
-	// refreshRetry is the pause after a comparison that could not be read.
-	refreshRetry = time.Hour
 	// viewedWithin is how long after its last visitor a comparison is kept
 	// current. A later visitor sees the old figures, with their date, and
 	// brings it back.
@@ -50,6 +49,8 @@ func (j RefreshJob) Run(ctx context.Context, d *server.Deps) {
 	if now == nil {
 		now = time.Now
 	}
+	logos := newLogos(j.Feature.LogoTransport, newStore(d), d.Logger)
+	pause := orDefault(j.Pause, defaultRefreshPause)
 	timer := time.NewTimer(orDefault(j.InitialDelay, defaultRefreshDelay))
 	defer timer.Stop()
 	for {
@@ -58,10 +59,13 @@ func (j RefreshJob) Run(ctx context.Context, d *server.Deps) {
 			return
 		case <-timer.C:
 		}
+		next := orDefault(j.Interval, defaultRefreshInterval)
 		joblock.RunAsLeaderWithSession(ctx, d.DB, d.LockSession, d.Logger, RefreshJobName, func(ctx context.Context) {
-			refreshComparisons(ctx, d, src, now, orDefault(j.Pause, defaultRefreshPause))
+			if refreshComparisons(ctx, d, src, logos, now, pause) {
+				next = pause
+			}
 		})
-		timer.Reset(orDefault(j.Interval, defaultRefreshInterval))
+		timer.Reset(next)
 	}
 }
 
@@ -72,41 +76,53 @@ func orDefault(v, otherwise time.Duration) time.Duration {
 	return v
 }
 
-// refreshComparisons reads the comparisons again whose prices are from before
-// the last finished trading day, the ones opened last first. One that fails
-// keeps its figures, which carry their date.
-func refreshComparisons(ctx context.Context, d *server.Deps, src sources, now func() time.Time, pause time.Duration) {
+// inSession reports that prices are moving, or have not settled yet.
+func inSession(now time.Time) bool {
+	ny := now.In(newYork())
+	day := ny.Format(time.DateOnly)
+	opens := time.Date(ny.Year(), ny.Month(), ny.Day(), 9, 30, 0, 0, ny.Location())
+	return marketbrief.NYSETradingDay(day) && !ny.Before(opens) && day != lastSession(now)
+}
+
+// refreshComparisons reads the comparisons again that do not have the closing
+// prices of the last finished trading day. One that fails keeps its figures,
+// which carry their date. more says that others may be waiting.
+func refreshComparisons(ctx context.Context, d *server.Deps, src sources, logos *logos, now func() time.Time, pause time.Duration) (more bool) {
 	q := marketsharedb.New(d.DB)
 	done, failed := 0, 0
 	for i := range refreshesPerTick {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return
+				return false
 			case <-time.After(pause):
 			}
 		}
 		at := now()
+		if inSession(at) {
+			return false
+		}
 		last, err := time.Parse(time.DateOnly, lastSession(at))
 		if err != nil {
 			d.Logger.Error("market_comparisons", "error", err)
-			return
+			return false
 		}
 		due, err := q.TakeStaleComparison(ctx, marketsharedb.TakeStaleComparisonParams{
-			Now: at, ViewedSince: at.Add(-viewedWithin), Session: last, TriedBefore: at.Add(-refreshRetry),
+			Now: at, ViewedSince: at.Add(-viewedWithin), Session: last,
 		})
 		if err != nil {
 			if ctx.Err() == nil {
 				d.Logger.Error("market_comparisons", "error", err)
 			}
-			return
+			return false
 		}
-		if len(due) == 0 {
+		more = len(due) > 0
+		if !more {
 			break
 		}
-		if err := refreshComparison(ctx, d, src, due[0], now); err != nil {
+		if err := refreshComparison(ctx, d, src, logos, due[0], now); err != nil {
 			if ctx.Err() != nil {
-				return // shutting down, not a failure of the providers
+				return false // shutting down, not a failure of the providers
 			}
 			failed++
 			d.Logger.Warn("market_comparisons not refreshed", "symbols", due[0], "error", err)
@@ -117,9 +133,10 @@ func refreshComparisons(ctx context.Context, d *server.Deps, src sources, now fu
 	if done+failed > 0 {
 		d.Logger.Info("market_comparisons ok", "refreshed", done, "failed", failed)
 	}
+	return more
 }
 
-func refreshComparison(ctx context.Context, d *server.Deps, src sources, key string, now func() time.Time) error {
+func refreshComparison(ctx context.Context, d *server.Deps, src sources, logos *logos, key string, now func() time.Time) error {
 	symbols, err := parseSymbols(key)
 	if err != nil {
 		return errors.New("a stored comparison has a bad address")
@@ -130,5 +147,7 @@ func refreshComparison(ctx context.Context, d *server.Deps, src sources, key str
 	if err != nil {
 		return err
 	}
+	// The public page draws only the logos that are kept already.
+	logos.all(ctx, data.columns, logos.get)
 	return saveComparison(ctx, d.DB, symbols, data, now())
 }

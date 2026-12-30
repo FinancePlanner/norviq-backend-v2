@@ -1,10 +1,13 @@
 package marketshare
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v5"
-	"golang.org/x/sync/errgroup"
 )
 
 // publicCacheControl lets browsers and shared caches keep an answer: it is the
@@ -51,8 +53,10 @@ type storedCompany struct {
 	ForwardPE       *float64  `json:"forwardPE,omitempty"`
 }
 
-// comparisonKey is a comparison's address: its symbols in the caller's order.
-func comparisonKey(symbols []string) string { return strings.Join(symbols, ",") }
+// comparisonKey is the same for every order of the same companies.
+func comparisonKey(symbols []string) string {
+	return strings.Join(slices.Sorted(slices.Values(symbols)), ",")
+}
 
 // saveComparison makes a comparison public: from now on anyone with its
 // address can see it.
@@ -74,11 +78,13 @@ func saveComparison(ctx context.Context, db *pgxpool.Pool, symbols []string, dat
 		return err
 	}
 	return marketsharedb.New(db).SaveComparison(ctx, marketsharedb.SaveComparisonParams{
-		Symbols: comparisonKey(symbols), Figures: raw, PricedOn: day, Now: now,
+		Symbols: comparisonKey(symbols), Figures: raw, PricedOn: day, Final: data.session.closed(), Now: now,
 	})
 }
 
-func readComparison(raw []byte) (comparisonData, error) {
+// readComparison is the stored comparison with its companies in the order of
+// symbols.
+func readComparison(raw []byte, symbols []string) (comparisonData, error) {
 	var s storedComparison
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return comparisonData{}, err
@@ -91,8 +97,11 @@ func readComparison(raw []byte) (comparisonData, error) {
 			revenue: c.Revenue, netIncome: c.NetIncome, operatingIncome: c.OperatingIncome, forwardPE: c.ForwardPE,
 		})
 	}
-	if len(data.columns) < minCompanies {
-		return comparisonData{}, errors.New("a stored comparison has too few companies")
+	slices.SortFunc(data.columns, func(a, b figures) int {
+		return cmp.Compare(slices.Index(symbols, a.symbol), slices.Index(symbols, b.symbol))
+	})
+	if !slices.EqualFunc(data.columns, symbols, func(f figures, symbol string) bool { return f.symbol == symbol }) {
+		return comparisonData{}, errors.New("a stored comparison is of other companies")
 	}
 	return data, nil
 }
@@ -101,18 +110,23 @@ func readComparison(raw []byte) (comparisonData, error) {
 // has made is a 404, whatever the reason: nothing is looked up for a visitor.
 func (h *handlers) publicData(c *echo.Context) ([]string, comparisonData, error) {
 	notFound := func() error { return httpx.NotFound("There is no such comparison.") }
-	symbols, err := parseSymbols(c.Param("symbols"))
+	// "NVDA%2CAMD" is how JavaScript writes the comma.
+	raw, err := url.PathUnescape(c.Param("symbols"))
 	if err != nil {
 		return nil, comparisonData{}, notFound()
 	}
-	row, err := marketsharedb.New(h.d.DB).GetComparison(c.Request().Context(), comparisonKey(symbols))
+	symbols, err := parseSymbols(raw)
+	if err != nil {
+		return nil, comparisonData{}, notFound()
+	}
+	stored, err := marketsharedb.New(h.d.DB).GetComparison(c.Request().Context(), comparisonKey(symbols))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, comparisonData{}, notFound()
 	}
 	if err != nil {
 		return nil, comparisonData{}, err
 	}
-	data, err := readComparison(row.Figures)
+	data, err := readComparison(stored, symbols)
 	return symbols, data, err
 }
 
@@ -193,26 +207,12 @@ func (h *handlers) publicImage(c *echo.Context) error {
 		return err
 	}
 	lang := marketbrief.ResolveLanguage(httpx.QueryString(c, "lang"))
-	img := buildComparison(data.columns, h.logosOf(c.Request().Context(), data.columns), data.session, lang)
+	img := buildComparison(data.columns, h.logos.all(c.Request().Context(), data.columns, h.logos.kept), data.session, lang)
 	card, render := cardComparison, export.RenderMarket
 	if format == "preview" {
 		card, render = cardComparison+"-preview", export.RenderComparisonPreview
 	}
 	return h.imageFor(c, publicCacheControl, h.public, card, fileName(symbols), data.session.day, lang, img, render)
-}
-
-// logosOf reads the companies' logos; a missing one is nil.
-func (h *handlers) logosOf(ctx context.Context, columns []figures) [][]byte {
-	out := make([][]byte, len(columns))
-	var g errgroup.Group
-	for i := range columns {
-		g.Go(func() error {
-			out[i] = h.logos.get(ctx, columns[i].logo)
-			return nil
-		})
-	}
-	_ = g.Wait()
-	return out
 }
 
 func fileName(symbols []string) string {

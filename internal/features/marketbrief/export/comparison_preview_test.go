@@ -63,6 +63,18 @@ func TestComparisonPreviewNames(t *testing.T) {
 	}
 }
 
+// The date gives way before the disclaimer does.
+func TestComparisonPreviewKeepsItsDisclaimer(t *testing.T) {
+	m := sampleComparison(2)
+	m.Note = "Fontes: SEC, Finnhub. Não é aconselhamento financeiro."
+	for _, date := range []string{"28 de dezembro de 2026, 11:00 em Nova Iorque, mercado aberto", strings.Repeat("28 de dezembro de 2026 ", 9)} {
+		m.Date = date
+		if _, all := previewOps(m); !strings.Contains(all, "  ·  Não é aconselhamento financeiro") {
+			t.Errorf("%s", all)
+		}
+	}
+}
+
 func TestRenderComparisonPreview(t *testing.T) {
 	m := sampleComparison(3)
 	m.Comparison.Companies[0].Logo = testLogo(t, 60, 40)

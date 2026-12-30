@@ -94,7 +94,7 @@ func (h *handlers) comparison(c *echo.Context) error {
 	if err := saveComparison(ctx, h.d.DB, symbols, data, h.now()); err != nil {
 		h.logger.Error("comparison not stored", "error", err)
 	}
-	img := buildComparison(data.columns, h.logosOf(ctx, data.columns), data.session, lang)
+	img := buildComparison(data.columns, h.logos.all(ctx, data.columns, h.logos.get), data.session, lang)
 	return h.image(c, h.comparisons, cardComparison, fileName(symbols), data.session.day, lang, img)
 }
 

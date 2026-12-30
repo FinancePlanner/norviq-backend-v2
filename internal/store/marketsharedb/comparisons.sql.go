@@ -12,19 +12,14 @@ import (
 )
 
 const getComparison = `-- name: GetComparison :one
-SELECT figures, updated_at FROM market_comparisons WHERE symbols = $1
+SELECT figures FROM market_comparisons WHERE symbols = $1
 `
 
-type GetComparisonRow struct {
-	Figures   json.RawMessage
-	UpdatedAt time.Time
-}
-
-func (q *Queries) GetComparison(ctx context.Context, symbols string) (GetComparisonRow, error) {
+func (q *Queries) GetComparison(ctx context.Context, symbols string) (json.RawMessage, error) {
 	row := q.db.QueryRow(ctx, getComparison, symbols)
-	var i GetComparisonRow
-	err := row.Scan(&i.Figures, &i.UpdatedAt)
-	return i, err
+	var figures json.RawMessage
+	err := row.Scan(&figures)
+	return figures, err
 }
 
 const markComparisonViewed = `-- name: MarkComparisonViewed :exec
@@ -44,44 +39,55 @@ func (q *Queries) MarkComparisonViewed(ctx context.Context, arg MarkComparisonVi
 
 const saveComparison = `-- name: SaveComparison :exec
 
-INSERT INTO market_comparisons (symbols, figures, priced_on, updated_at)
-VALUES ($1, $2, $3::date, $4::timestamptz)
+INSERT INTO market_comparisons AS m (symbols, figures, priced_on, final, updated_at)
+VALUES ($1, $2, $3::date, $4::boolean, $5::timestamptz)
 ON CONFLICT (symbols) DO UPDATE SET
     figures = EXCLUDED.figures,
     priced_on = EXCLUDED.priced_on,
-    updated_at = EXCLUDED.updated_at
-WHERE market_comparisons.updated_at < EXCLUDED.updated_at - interval '5 minutes'
+    final = EXCLUDED.final,
+    updated_at = EXCLUDED.updated_at,
+    failures = CASE WHEN EXCLUDED.final THEN 0 ELSE m.failures END
+WHERE m.priced_on < EXCLUDED.priced_on
+   OR (m.priced_on = EXCLUDED.priced_on AND (
+        (EXCLUDED.final AND NOT m.final)
+        OR (EXCLUDED.final = m.final AND m.updated_at < EXCLUDED.updated_at - interval '5 minutes')))
 `
 
 type SaveComparisonParams struct {
 	Symbols  string
 	Figures  json.RawMessage
 	PricedOn time.Time
+	Final    bool
 	Now      time.Time
 }
 
 // Public comparisons: a signed-in request writes one, the public page reads
 // it, the job keeps it current.
-// Prices a few minutes newer are no news: a repeated request writes nothing.
+// Never replaces a newer day, nor closing prices with earlier ones. On the same
+// day prices a few minutes newer are no news, so a repeated request writes
+// nothing.
 func (q *Queries) SaveComparison(ctx context.Context, arg SaveComparisonParams) error {
 	_, err := q.db.Exec(ctx, saveComparison,
 		arg.Symbols,
 		arg.Figures,
 		arg.PricedOn,
+		arg.Final,
 		arg.Now,
 	)
 	return err
 }
 
 const takeStaleComparison = `-- name: TakeStaleComparison :many
-UPDATE market_comparisons SET tried_at = $1::timestamptz
+UPDATE market_comparisons SET tried_at = $1::timestamptz, failures = failures + 1
 WHERE symbols = (
     SELECT c.symbols FROM market_comparisons c
     WHERE c.viewed_on >= $2::date
-      AND c.priced_on < $3::date
-      AND (c.tried_at IS NULL OR c.tried_at < $4::timestamptz)
-    ORDER BY c.viewed_on DESC, c.priced_on, c.symbols
+      AND (c.priced_on < $3::date OR (c.priced_on = $3::date AND NOT c.final))
+      AND (c.failures = 0 OR c.tried_at IS NULL
+           OR c.tried_at <= $1::timestamptz - make_interval(hours => least(24, (2 ^ least(c.failures - 1, 5))::int)))
+    ORDER BY c.tried_at NULLS FIRST, c.viewed_on DESC, c.symbols
     LIMIT 1
+    FOR UPDATE SKIP LOCKED
 )
 RETURNING symbols
 `
@@ -90,17 +96,14 @@ type TakeStaleComparisonParams struct {
 	Now         time.Time
 	ViewedSince time.Time
 	Session     time.Time
-	TriedBefore time.Time
 }
 
-// The comparison to read again next, marked as tried; zero rows: none is due.
+// The comparison to read again next, counted as a failure until its closing
+// prices are saved; zero rows: none is due. The one tried longest ago comes
+// first, so that those that keep failing hold nobody up, and each failure
+// doubles the wait: 1, 2, 4, 8, 16, then 24 hours.
 func (q *Queries) TakeStaleComparison(ctx context.Context, arg TakeStaleComparisonParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, takeStaleComparison,
-		arg.Now,
-		arg.ViewedSince,
-		arg.Session,
-		arg.TriedBefore,
-	)
+	rows, err := q.db.Query(ctx, takeStaleComparison, arg.Now, arg.ViewedSince, arg.Session)
 	if err != nil {
 		return nil, err
 	}

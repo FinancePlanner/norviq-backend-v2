@@ -6,16 +6,22 @@ package marketsharedb
 
 import (
 	"context"
+	"encoding/json"
 )
 
 type Querier interface {
-	GetComparison(ctx context.Context, symbols string) (GetComparisonRow, error)
+	GetComparison(ctx context.Context, symbols string) (json.RawMessage, error)
 	MarkComparisonViewed(ctx context.Context, arg MarkComparisonViewedParams) error
 	// Public comparisons: a signed-in request writes one, the public page reads
 	// it, the job keeps it current.
-	// Prices a few minutes newer are no news: a repeated request writes nothing.
+	// Never replaces a newer day, nor closing prices with earlier ones. On the same
+	// day prices a few minutes newer are no news, so a repeated request writes
+	// nothing.
 	SaveComparison(ctx context.Context, arg SaveComparisonParams) error
-	// The comparison to read again next, marked as tried; zero rows: none is due.
+	// The comparison to read again next, counted as a failure until its closing
+	// prices are saved; zero rows: none is due. The one tried longest ago comes
+	// first, so that those that keep failing hold nobody up, and each failure
+	// doubles the wait: 1, 2, 4, 8, 16, then 24 hours.
 	TakeStaleComparison(ctx context.Context, arg TakeStaleComparisonParams) ([]string, error)
 }
 

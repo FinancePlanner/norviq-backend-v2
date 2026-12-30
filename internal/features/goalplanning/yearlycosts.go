@@ -14,6 +14,7 @@ import (
 	"norviq-api/internal/store/goalplanningdb"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v5"
 )
 
@@ -87,6 +88,30 @@ func convertCosts(ctx context.Context, c *converter, costs []YearlyCost) ([]year
 	return yearly, nil
 }
 
+// addYearlyCost stores a validated cost. Those of one user are added one after
+// the other, so that they cannot go over the limit together.
+func (s *service) addYearlyCost(ctx context.Context, userID uuid.UUID, in *yearlyCostInput) (uuid.UUID, error) {
+	id, now := uuid.New(), s.now()
+	return id, pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.LockYearlyCosts(ctx, userID); err != nil {
+			return err
+		}
+		count, err := q.CountYearlyCosts(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if count >= maximumYearlyCosts {
+			return httpx.Unprocessable("You can have at most 100 yearly costs")
+		}
+		return q.InsertYearlyCost(ctx, goalplanningdb.InsertYearlyCostParams{
+			ID: id, UserID: userID, Name: in.Name, Amount: in.Amount, Currency: in.Currency,
+			Month:     int16(in.Month), //nolint:gosec // validate accepts 1 to 12 only
+			CreatedAt: now, UpdatedAt: now,
+		})
+	})
+}
+
 func (h *handler) listYearlyCosts(c *echo.Context) error {
 	s, err := auth.Require(c)
 	if err != nil {
@@ -111,20 +136,8 @@ func (h *handler) createYearlyCost(c *echo.Context) error {
 	if err := in.validate(); err != nil {
 		return err
 	}
-	ctx := c.Request().Context()
-	count, err := h.svc.q.CountYearlyCosts(ctx, s.UserID)
+	id, err := h.svc.addYearlyCost(c.Request().Context(), s.UserID, &in)
 	if err != nil {
-		return err
-	}
-	if count >= maximumYearlyCosts {
-		return httpx.Unprocessable("You can have at most 100 yearly costs")
-	}
-	id, now := uuid.New(), h.svc.now()
-	if err := h.svc.q.InsertYearlyCost(ctx, goalplanningdb.InsertYearlyCostParams{
-		ID: id, UserID: s.UserID, Name: in.Name, Amount: in.Amount, Currency: in.Currency,
-		Month:     int16(in.Month), //nolint:gosec // validate accepts 1 to 12 only
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
 		return err
 	}
 	return httpx.OK(c, yearlyCostDTO(id, in.Name, in.Amount, in.Currency, in.Month))

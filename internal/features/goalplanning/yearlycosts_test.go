@@ -3,6 +3,8 @@ package goalplanning_test
 import (
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"norviq-api/internal/features/goalplanning"
@@ -121,6 +123,32 @@ func TestYearlyCostLimits(t *testing.T) {
 	expectStatus(t, a.Do(http.MethodPut, costsPath+"/"+id, a.token, costBody("Edited", 1, "EUR", 1)), http.StatusOK, "")
 	_, other := a.env.user("other")
 	expectStatus(t, a.Do(http.MethodPost, costsPath, other, costBody("Theirs", 1, "EUR", 1)), http.StatusOK, "")
+}
+
+// Requests at the same moment cannot go over the limit together. There are more
+// of them than connections: those that wait must not keep the one that is being
+// stored from its next query.
+func TestYearlyCostLimitAtTheSameTime(t *testing.T) {
+	a := newPlanAPI(t, "")
+	a.exec(`INSERT INTO yearly_costs (id, user_id, name, amount, currency, month)
+		SELECT gen_random_uuid(), $1, 'Cost', 1, 'EUR', 1 FROM generate_series(1, 99)`, a.user)
+	var stored atomic.Int32
+	var wg sync.WaitGroup
+	for range 2 * a.Deps.DB.Config().MaxConns {
+		wg.Go(func() {
+			switch r := a.Do(http.MethodPost, costsPath, a.token, costBody("One more", 1, "EUR", 1)); r.Status {
+			case http.StatusOK:
+				stored.Add(1)
+			case http.StatusUnprocessableEntity:
+			default:
+				t.Errorf("%d %s", r.Status, r.Body)
+			}
+		})
+	}
+	wg.Wait()
+	if costs := len(a.costs(a.token)); costs != 100 || stored.Load() != 1 {
+		t.Errorf("%d costs, %d of them stored now; want 100 and 1", costs, stored.Load())
+	}
 }
 
 func TestYearlyCostsInThePlan(t *testing.T) {

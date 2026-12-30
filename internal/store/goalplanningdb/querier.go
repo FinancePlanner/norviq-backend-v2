@@ -104,6 +104,9 @@ type Querier interface {
 	// Serializes the transactions that save one user's settings. A lock on the row
 	// would not cover the first save, which has no row yet.
 	LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error
+	// Serializes the transactions that add a yearly cost for one user, because each
+	// counts the costs first.
+	LockYearlyCosts(ctx context.Context, userID uuid.UUID) error
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)
 	PruneDailySnapshots(ctx context.Context, cutoff time.Time) error
 	SnapshotExistsSince(ctx context.Context, arg SnapshotExistsSinceParams) (bool, error)

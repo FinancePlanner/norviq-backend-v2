@@ -31,6 +31,11 @@ SELECT * FROM yearly_costs
 WHERE user_id = $1
 ORDER BY month, name, id;
 
+-- name: LockYearlyCosts :exec
+-- Serializes the transactions that add a yearly cost for one user, because each
+-- counts the costs first.
+SELECT pg_advisory_xact_lock(hashtext('yearly-costs:' || sqlc.arg(user_id)::uuid::text));
+
 -- name: CountYearlyCosts :one
 SELECT count(*) FROM yearly_costs
 WHERE user_id = $1;

@@ -367,6 +367,17 @@ func (q *Queries) LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) e
 	return err
 }
 
+const lockYearlyCosts = `-- name: LockYearlyCosts :exec
+SELECT pg_advisory_xact_lock(hashtext('yearly-costs:' || $1::uuid::text))
+`
+
+// Serializes the transactions that add a yearly cost for one user, because each
+// counts the costs first.
+func (q *Queries) LockYearlyCosts(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockYearlyCosts, userID)
+	return err
+}
+
 const updateOwnedYearlyCost = `-- name: UpdateOwnedYearlyCost :execrows
 UPDATE yearly_costs SET name = $3, amount = $4, currency = $5, month = $6, updated_at = $7
 WHERE id = $1 AND user_id = $2

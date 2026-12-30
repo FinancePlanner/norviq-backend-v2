@@ -40,6 +40,7 @@ type fakeFirms struct {
 	firms  map[string]*firm
 	asked  atomic.Int32 // questions to the market data provider
 	broken error
+	logos  atomic.Int32 // logos read
 }
 
 func (f *fakeFirms) Annualized(_ context.Context, symbol string) (filings.Company, error) {
@@ -136,8 +137,11 @@ func comparisonApp(t *testing.T, f *fakeFirms, mutate ...func(*server.Deps)) *te
 	t.Helper()
 	return testutil.NewApp(t, []server.Feature{Feature{
 		Prices: &fakePrices{}, Companies: f, Reports: f,
-		LogoTransport: transport(func(*http.Request) (*http.Response, error) { return answer(200, pngOf(64, 64)), nil }),
-		Now:           func() time.Time { return ny(t, "2026-12-28 18:00") },
+		LogoTransport: transport(func(*http.Request) (*http.Response, error) {
+			f.logos.Add(1)
+			return answer(200, pngOf(64, 64)), nil
+		}),
+		Now: func() time.Time { return ny(t, "2026-12-28 18:00") },
 	}}, mutate...)
 }
 

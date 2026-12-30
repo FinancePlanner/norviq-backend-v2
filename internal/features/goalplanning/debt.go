@@ -1,0 +1,193 @@
+package goalplanning
+
+import (
+	"context"
+	"math"
+	"time"
+
+	"norviq-api/internal/apijson"
+	"norviq-api/internal/store/goalplanningdb"
+)
+
+// Debts. A yearly rate is charged monthly as rate/12, the way card and loan
+// contracts state it, unlike the effective rates in engine.go. Interest is
+// added before a month's payment is taken off.
+
+// maximumDebtMonths bounds every walk through a debt's future.
+const maximumDebtMonths = 1200
+
+// debtPayment is the level monthly payment that clears balance in months.
+func debtPayment(balance, annualRate float64, months int) float64 {
+	months = max(1, months)
+	rate := annualRate / 12
+	if rate <= 0 {
+		return balance / float64(months)
+	}
+	return balance * rate / (1 - math.Pow(1+rate, -float64(months)))
+}
+
+// debtMonths is how many payments clear balance, or nil when the payment does
+// not cover the interest (or needs more than a century).
+func debtMonths(balance, annualRate, payment float64) *int {
+	if balance <= 0 {
+		return intPtr(0)
+	}
+	rate := annualRate / 12
+	if payment <= balance*rate {
+		return nil
+	}
+	for month := 1; month <= maximumDebtMonths; month++ {
+		balance = balance*(1+rate) - payment
+		if balance <= 0.005 {
+			return intPtr(month)
+		}
+	}
+	return nil
+}
+
+// debtBalanceAfter is what is left of balance after months of payment. extra
+// is money logged on top, by month number from 1; money of a month that has
+// not ended yet comes off at the end, without interest.
+func debtBalanceAfter(balance, annualRate, payment float64, months int, extra map[int]float64) float64 {
+	rate := annualRate / 12
+	for month := 1; month <= months && balance > 0; month++ {
+		balance = balance*(1+rate) - payment - extra[month]
+	}
+	for month, amount := range extra {
+		if month > months {
+			balance -= amount
+		}
+	}
+	return math.Max(0, balance)
+}
+
+// debtTerms are a debt goal's rate and minimum payment.
+func debtTerms(goal *goalplanningdb.FinancialGoal) (rate, minimum float64) {
+	if goal.DebtAnnualRate != nil {
+		rate = *goal.DebtAnnualRate
+	}
+	if goal.DebtMinimumPayment != nil {
+		minimum = *goal.DebtMinimumPayment
+	}
+	return rate, minimum
+}
+
+// debtBalanceNow estimates what is owed today: the balance the user last gave,
+// moved month by month by the interest, the minimum payment and the money
+// logged since.
+func (s *service) debtBalanceNow(ctx context.Context, q *goalplanningdb.Queries, goal *goalplanningdb.FinancialGoal) (float64, error) {
+	if goal.DebtBalance == nil || goal.DebtBalanceAt == nil {
+		return goal.TargetAmount, nil
+	}
+	rows, err := q.ListRecordedContributions(ctx, goalplanningdb.ListRecordedContributionsParams{
+		GoalID: goal.ID, UserID: goal.UserID, RecordedFrom: goal.DebtBalanceAt,
+	})
+	if err != nil {
+		return 0, err
+	}
+	extra := map[int]float64{}
+	for _, r := range rows {
+		// A contribution is dated by day, so one made on the day of the
+		// balance is "before" it.
+		extra[max(0, monthsBetween(*goal.DebtBalanceAt, r.OccurredAt))+1] += r.Amount
+	}
+	rate, minimum := debtTerms(goal)
+	months := max(0, monthsBetween(*goal.DebtBalanceAt, s.now()))
+	return debtBalanceAfter(*goal.DebtBalance, rate, minimum, months, extra), nil
+}
+
+// debtProgress is progress for a debt: the value is what has been paid off,
+// and the planned monthly amount comes on top of the minimum payment.
+func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.FinancialGoal, o overrides) (Progress, error) {
+	now := s.now()
+	targetDate := goal.TargetDate
+	if o.targetDate != nil {
+		targetDate = *o.targetDate
+	}
+	planned := goal.MonthlyContribution
+	if o.monthlyContribution != nil {
+		planned = *o.monthlyContribution
+	}
+	balance, err := s.debtBalanceNow(ctx, s.q, goal)
+	if err != nil {
+		return Progress{}, err
+	}
+	observed, err := s.observedMonthlyContribution(ctx, goal.ID, goal.UserID)
+	if err != nil {
+		return Progress{}, err
+	}
+	snapshots, err := s.q.ListSnapshotsByGoal(ctx, goal.ID)
+	if err != nil {
+		return Progress{}, err
+	}
+	rate, minimum := debtTerms(goal)
+	paidOff := func(balance float64) float64 { return math.Max(0, goal.TargetAmount-balance) }
+
+	start := now
+	if goal.CreatedAt != nil {
+		start = *goal.CreatedAt
+	}
+	elapsed := max(0, monthsBetween(start, now))
+	remaining := monthsLeft(goal, now, targetDate)
+	value := paidOff(balance)
+	plannedToday := paidOff(debtBalanceAfter(goal.TargetAmount, rate, minimum+goal.MonthlyContribution, elapsed, nil))
+	projected := paidOff(debtBalanceAfter(balance, rate, minimum+planned, remaining, nil))
+
+	completion := debtMonths(balance, rate, minimum+planned)
+	var driftMonths *int
+	var completionDate *string
+	if completion != nil {
+		driftMonths = intPtr(*completion - remaining)
+		d := dateString(addMonths(now, *completion))
+		completionDate = &d
+	}
+	return Progress{
+		GoalID:                      apijson.FormatUUID(goal.ID),
+		Currency:                    goal.BaseCurrency,
+		CurrentValue:                value,
+		TargetAmount:                goal.TargetAmount,
+		PercentComplete:             math.Min(1, value/goal.TargetAmount),
+		PlannedValueToday:           plannedToday,
+		ProjectedValueAtTarget:      projected,
+		ProjectedCompletionDate:     completionDate,
+		DriftAmount:                 projected - goal.TargetAmount,
+		DriftMonths:                 driftMonths,
+		DriftState:                  driftState(value, goal.TargetAmount, goal.TargetAmount, projected, driftMonths),
+		PlannedMonthlyContribution:  planned,
+		ObservedMonthlyContribution: observed,
+		Trajectory:                  debtTrajectory(goal, start, targetDate, balance, minimum+planned, elapsed, snapshots),
+		Warnings:                    []string{},
+		CalculatedAt:                timestamp(now),
+	}, nil
+}
+
+// debtTrajectory is makeTrajectory for a debt. It walks once through the
+// months, so a distant target date costs no more than its points.
+func debtTrajectory(goal *goalplanningdb.FinancialGoal, start, targetDate time.Time, balance, payment float64, elapsed int,
+	snapshots []goalplanningdb.FinancialGoalProgressSnapshot,
+) []TrajectoryPoint {
+	rate, minimum := debtTerms(goal)
+	totalMonths := max(1, monthsLeft(goal, start, targetDate))
+	byMonth := snapshotValues(snapshots)
+	paidOff := func(balance float64) float64 { return math.Max(0, goal.TargetAmount-balance) }
+	planned, projected := goal.TargetAmount, balance
+	points := make([]TrajectoryPoint, 0, totalMonths+1)
+	for month := 0; month <= totalMonths; month++ {
+		if month > 0 {
+			planned = debtBalanceAfter(planned, rate, minimum+goal.MonthlyContribution, 1, nil)
+		}
+		if month > elapsed {
+			projected = debtBalanceAfter(projected, rate, payment, 1, nil)
+		}
+		date := addMonths(start, month)
+		p := TrajectoryPoint{Date: dateString(date), PlannedValue: paidOff(planned), ProjectedValue: paidOff(planned)}
+		if month >= elapsed {
+			p.ProjectedValue = paidOff(projected)
+		}
+		if v, ok := byMonth[monthKey(date)]; ok {
+			p.ActualValue = &v
+		}
+		points = append(points, p)
+	}
+	return points
+}

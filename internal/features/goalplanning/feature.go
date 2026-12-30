@@ -232,31 +232,47 @@ func (h *handler) enforceActiveLimit(ctx context.Context, userID uuid.UUID, acti
 }
 
 // prepare runs the shared validation of create and update, in Vapor's order.
-func (h *handler) prepare(ctx context.Context, in *goalInput, userID uuid.UUID, activating bool, excluding *uuid.UUID) ([]allocation, uuid.UUID, time.Time, error) {
+// existing is the goal being updated, nil on create.
+func (h *handler) prepare(ctx context.Context, in *goalInput, userID uuid.UUID, activating bool, existing *goalplanningdb.FinancialGoal) (prepared, error) {
+	var excluding *uuid.UUID
+	if existing != nil {
+		excluding = &existing.ID
+	}
 	if err := h.enforceActiveLimit(ctx, userID, activating, excluding); err != nil {
-		return nil, uuid.Nil, time.Time{}, err
+		return prepared{}, err
 	}
-	allocations, err := h.svc.validateLinks(ctx, in, userID, excluding)
+	p := prepared{}
+	var err error
+	if p.kind, err = resolveKind(in, existing); err != nil {
+		return prepared{}, err
+	}
+	if p.kind == kindInvest {
+		p.allocations, err = h.svc.validateLinks(ctx, in, userID, excluding)
+	} else {
+		err = h.svc.validateUninvested(ctx, in, p.kind, existing, userID)
+	}
 	if err != nil {
-		return nil, uuid.Nil, time.Time{}, err
+		return prepared{}, err
 	}
-	primary, err := h.primaryPortfolio(ctx, allocations, userID)
-	if err != nil {
-		return nil, uuid.Nil, time.Time{}, err
-	}
-	if len(allocations) == 0 {
-		if err := h.svc.validateAllocationCapacity(ctx, primary, 100, string(in.Status), userID, excluding); err != nil {
-			return nil, uuid.Nil, time.Time{}, err
+	if p.kind == kindInvest {
+		primary, err := h.primaryPortfolio(ctx, p.allocations, userID)
+		if err != nil {
+			return prepared{}, err
 		}
+		if len(p.allocations) == 0 {
+			if err := h.svc.validateAllocationCapacity(ctx, primary, 100, string(in.Status), userID, excluding); err != nil {
+				return prepared{}, err
+			}
+			p.allocations = []allocation{{primary, 100}}
+		}
+		p.portfolio = &primary
 	}
 	targetDate, ok := parseDate(in.TargetDate)
 	if !ok || !targetDate.After(h.svc.now()) {
-		return nil, uuid.Nil, time.Time{}, httpx.BadRequest("Target date must be in the future")
+		return prepared{}, httpx.BadRequest("Target date must be in the future")
 	}
-	if len(allocations) == 0 {
-		allocations = []allocation{{primary, 100}}
-	}
-	return allocations, primary, targetDate, nil
+	p.targetDate = targetDate
+	return p, nil
 }
 
 func (h *handler) create(c *echo.Context) error {
@@ -269,18 +285,14 @@ func (h *handler) create(c *echo.Context) error {
 		return err
 	}
 	ctx := c.Request().Context()
-	allocations, primary, targetDate, err := h.prepare(ctx, &in, s.UserID, in.Status == statusActive, nil)
+	p, err := h.prepare(ctx, &in, s.UserID, in.Status == statusActive, nil)
 	if err != nil {
 		return err
 	}
 	now := h.svc.now()
-	goal := goalplanningdb.FinancialGoal{
-		ID: uuid.New(), UserID: s.UserID, PortfolioListID: &primary, Kind: string(kindInvest), Name: strings.TrimSpace(in.Name),
-		GoalType: string(in.GoalType), TargetAmount: in.TargetAmount, TargetDate: targetDate,
-		BaseCurrency: strings.ToUpper(in.BaseCurrency), StartingCapital: in.StartingCapital,
-		MonthlyContribution: in.MonthlyContribution, AnnualContributionGrowth: in.AnnualContributionGrowth,
-		InflationAssumption: in.InflationAssumption, RiskProfile: string(in.RiskProfile),
-		ExpectedAnnualReturn: in.configuredReturn(), Status: string(in.Status), CreatedAt: &now, UpdatedAt: &now,
+	goal := goalplanningdb.FinancialGoal{ID: uuid.New(), UserID: s.UserID, CreatedAt: &now}
+	if err := h.svc.applyInput(ctx, &goal, &in, p, now); err != nil {
+		return err
 	}
 	err = h.svc.inTx(ctx, func(q *goalplanningdb.Queries) error {
 		if err := q.InsertFinancialGoal(ctx, goalplanningdb.InsertFinancialGoalParams{
@@ -295,7 +307,7 @@ func (h *handler) create(c *echo.Context) error {
 		}); err != nil {
 			return err
 		}
-		return replaceLinks(ctx, q, goal.ID, s.UserID, &in, allocations, now)
+		return replaceLinks(ctx, q, goal.ID, s.UserID, &in, p.allocations, now)
 	})
 	if err != nil {
 		return err
@@ -351,25 +363,14 @@ func (h *handler) update(c *echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	activating := in.Status == statusActive && goal.Status != statusActive
-	allocations, primary, targetDate, err := h.prepare(ctx, &in, userID, activating, &goal.ID)
+	p, err := h.prepare(ctx, &in, userID, activating, goal)
 	if err != nil {
 		return err
 	}
 	now := h.svc.now()
-	goal.PortfolioListID = &primary
-	goal.Name = strings.TrimSpace(in.Name)
-	goal.GoalType = string(in.GoalType)
-	goal.TargetAmount = in.TargetAmount
-	goal.TargetDate = targetDate
-	goal.BaseCurrency = strings.ToUpper(in.BaseCurrency)
-	goal.StartingCapital = in.StartingCapital
-	goal.MonthlyContribution = in.MonthlyContribution
-	goal.AnnualContributionGrowth = in.AnnualContributionGrowth
-	goal.InflationAssumption = in.InflationAssumption
-	goal.RiskProfile = string(in.RiskProfile)
-	goal.ExpectedAnnualReturn = in.configuredReturn()
-	goal.Status = string(in.Status)
-	goal.UpdatedAt = &now
+	if err := h.svc.applyInput(ctx, goal, &in, p, now); err != nil {
+		return err
+	}
 	err = h.svc.inTx(ctx, func(q *goalplanningdb.Queries) error {
 		if err := q.UpdateFinancialGoal(ctx, goalplanningdb.UpdateFinancialGoalParams{
 			ID: goal.ID, PortfolioListID: goal.PortfolioListID, Name: goal.Name, GoalType: goal.GoalType,
@@ -383,7 +384,7 @@ func (h *handler) update(c *echo.Context) error {
 		}); err != nil {
 			return err
 		}
-		return replaceLinks(ctx, q, goal.ID, userID, &in, allocations, now)
+		return replaceLinks(ctx, q, goal.ID, userID, &in, p.allocations, now)
 	})
 	if err != nil {
 		return err

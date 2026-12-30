@@ -455,7 +455,12 @@ func (e *Engine) validatedDestination(ctx context.Context, q *budgetingdb.Querie
 		}
 		goalRow = &g
 	}
-	if goalRow != nil && goalRow.PortfolioListID != nil && requestedPortfolio != nil && *goalRow.PortfolioListID != *requestedPortfolio {
+	if goalRow != nil && goalRow.PortfolioListID == nil {
+		// A savings goal or a debt has no portfolio, but installed iPhones
+		// send the one they were told. The money goes to the goal alone.
+		return goalRow, nil, nil
+	}
+	if goalRow != nil && requestedPortfolio != nil && *goalRow.PortfolioListID != *requestedPortfolio {
 		return nil, nil, httpx.BadRequest("The financial goal does not belong to the selected portfolio.")
 	}
 	resolved := requestedPortfolio

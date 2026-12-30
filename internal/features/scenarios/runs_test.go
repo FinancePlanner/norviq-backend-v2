@@ -163,6 +163,10 @@ func TestScenarioCRUDAndValidation(t *testing.T) {
 	}
 
 	gid := e.goal(owner, list, 1000, time.Now().AddDate(2, 0, 0), 10, 0, 0.02)
+	savings := e.goal(owner, list, 1000, time.Now().AddDate(2, 0, 0), 10, 0, 0)
+	if _, err := e.Deps.DB.Exec(context.Background(), `UPDATE financial_goals SET kind = 'savings', portfolio_list_id = NULL WHERE id = $1`, savings); err != nil {
+		t.Fatal(err)
+	}
 	bad := []struct {
 		body   map[string]any
 		status int
@@ -181,6 +185,7 @@ func TestScenarioCRUDAndValidation(t *testing.T) {
 		{map[string]any{"portfolioListId": uuid.New(), "name": "x", "kind": "custom", "configuration": map[string]any{"values": map[string]any{}}}, 404, "Not Found"},
 		{map[string]any{"portfolioListId": list, "financialGoalId": uuid.New(), "name": "x", "kind": "custom", "configuration": map[string]any{"values": map[string]any{}}}, 404, "Financial goal not found"},
 		{map[string]any{"portfolioListId": otherList, "financialGoalId": gid, "name": "x", "kind": "custom", "configuration": map[string]any{"values": map[string]any{}}}, 422, "Financial goal and scenario must use the same portfolio"},
+		{map[string]any{"portfolioListId": list, "financialGoalId": savings, "name": "x", "kind": "custom", "configuration": map[string]any{"values": map[string]any{}}}, 422, "This goal is not linked to a portfolio"},
 	}
 	for i, c := range bad {
 		r := e.Do("POST", "/v1/scenarios", tok, c.body)

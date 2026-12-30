@@ -51,6 +51,9 @@ func (h *handler) savePlanSettings(c *echo.Context) error {
 	if err := swiftjson.DecodeRequest(c, &in); err != nil {
 		return err
 	}
+	if in.Currency == nil {
+		return swiftjson.KeyNotFound("currency", nil)
+	}
 	out, err := h.svc.savePlanSettings(c.Request().Context(), s.UserID, acceptLanguage(c), &in)
 	if err != nil {
 		return err

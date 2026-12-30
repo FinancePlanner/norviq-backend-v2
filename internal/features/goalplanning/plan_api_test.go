@@ -94,9 +94,16 @@ func (a *planAPI) preview(body map[string]any) goalplanning.Plan {
 	return a.call(http.MethodPost, previewPath, body)
 }
 
+// save stores settings in euros, unless they name another currency.
 func (a *planAPI) save(settings map[string]any) goalplanning.Plan {
 	a.t.Helper()
-	return a.call(http.MethodPut, settingsPath, settings)
+	return a.call(http.MethodPut, settingsPath, inEuros(settings))
+}
+
+func inEuros(settings map[string]any) map[string]any {
+	body := map[string]any{"currency": "EUR"}
+	maps.Copy(body, settings)
+	return body
 }
 
 // asSeen is the plan as raw JSON, where null, [] and absent differ.
@@ -749,13 +756,18 @@ func TestPlanDebtAtMonthStart(t *testing.T) {
 	}
 }
 
-// planIn asks for the plan in a language.
-func (a *planAPI) planIn(language string) goalplanning.Plan {
+// inLanguage sends a request with an Accept-Language header.
+func (a *planAPI) inLanguage(language, method, path string, body any) *testutil.Response {
 	a.t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, a.Server.URL+planPath, nil)
+	raw, err := json.Marshal(body)
 	if err != nil {
 		a.t.Fatal(err)
 	}
+	req, err := http.NewRequestWithContext(context.Background(), method, a.Server.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Accept-Language", language)
 	resp, err := a.Server.Client().Do(req)
@@ -763,15 +775,70 @@ func (a *planAPI) planIn(language string) goalplanning.Plan {
 		a.t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		a.t.Fatal(err)
 	}
+	return &testutil.Response{Status: resp.StatusCode, Header: resp.Header, Body: data}
+}
+
+// planIn asks for the plan in a language.
+func (a *planAPI) planIn(language string) goalplanning.Plan {
+	a.t.Helper()
+	r := a.inLanguage(language, http.MethodGet, planPath, nil)
+	expectStatus(a.t, r, http.StatusOK, "")
 	var p goalplanning.Plan
-	if err := json.Unmarshal(body, &p); err != nil || resp.StatusCode != http.StatusOK {
-		a.t.Fatalf("%d %s", resp.StatusCode, body)
-	}
+	r.JSON(a.t, &p)
 	return p
+}
+
+// The first save is in the currency that the same client was shown.
+func TestFirstSaveInTheCurrencyShown(t *testing.T) {
+	for language, currency := range map[string]string{"en-US": "USD", "pt-PT": "EUR"} {
+		a := newPlanAPI(t, "1.25")
+		shown := a.planIn(language).Currency
+		if shown != currency {
+			t.Fatalf("%s: shown %s, want %s", language, shown, currency)
+		}
+		r := a.inLanguage(language, http.MethodPut, settingsPath, map[string]any{"currency": shown, "monthlyIncome": 3000})
+		expectStatus(t, r, http.StatusOK, "")
+		p := a.planIn("de-CH")
+		wantNumber(t, language+": income", p.RealNumber.MonthlyIncome, 3000)
+		if p.Currency != currency {
+			t.Errorf("%s: saved in %s", language, p.Currency)
+		}
+	}
+}
+
+// Figures are never read in another currency than the one they were shown in.
+func TestSettingsInAnotherCurrency(t *testing.T) {
+	a := newPlanAPI(t, "1.25")
+	const reason = "The plan is now in USD. Load it again before saving."
+	dollars := func() {
+		t.Helper()
+		before := a.fingerprints()
+		settings := map[string]any{"currency": "EUR", "monthlyIncome": 2000}
+		expectStatus(t, a.Do(http.MethodPut, settingsPath, a.token, settings), http.StatusConflict, reason)
+		expectStatus(t, a.Do(http.MethodPost, previewPath, a.token, map[string]any{"settings": settings}), http.StatusConflict, "The plan is now in USD.")
+		// The currency is optional in a preview.
+		a.preview(map[string]any{"settings": map[string]any{"monthlyIncome": 2000}})
+		a.preview(map[string]any{"settings": map[string]any{"currency": "USD", "monthlyIncome": 2000}})
+		a.expectNothingWritten(before)
+	}
+	a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
+	dollars() // before set-up
+
+	a.exec(`UPDATE users SET display_currency = NULL WHERE id = $1`, a.user)
+	a.save(map[string]any{"currency": "EUR", "monthlyIncome": 3000})
+	a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
+	dollars() // chosen between loading and saving
+	wantNumber(t, "income", a.plan().RealNumber.MonthlyIncome, 3750)
+	wantNumber(t, "income saved in dollars", a.save(map[string]any{"currency": "USD", "monthlyIncome": 4000}).RealNumber.MonthlyIncome, 4000)
+
+	before := a.fingerprints()
+	expectStatus(t, a.Do(http.MethodPut, settingsPath, a.token, map[string]any{"monthlyIncome": 2000}), http.StatusBadRequest, "currency")
+	expectStatus(t, a.Do(http.MethodPut, settingsPath, a.token, map[string]any{"currency": nil}), http.StatusBadRequest, "currency")
+	a.expectNothingWritten(before)
 }
 
 func TestPlanCurrency(t *testing.T) {
@@ -812,12 +879,12 @@ func TestPlanCurrency(t *testing.T) {
 
 	// Sending back the converted income does not change it.
 	a.atDay("2027-01-20")
-	p := a.save(map[string]any{"monthlyIncome": 3750, "monthlySpending": 2500})
+	p := a.save(map[string]any{"currency": "USD", "monthlyIncome": 3750, "monthlySpending": 2500})
 	wantText(t, "income confirmed at", p.RealNumber.IncomeConfirmedAt, "2026-12-30T12:00:00Z")
 	if p.Approximate {
 		t.Error("the settings are in dollars now")
 	}
-	p = a.save(map[string]any{"monthlyIncome": 3751, "monthlySpending": 2500})
+	p = a.save(map[string]any{"currency": "USD", "monthlyIncome": 3751, "monthlySpending": 2500})
 	wantText(t, "income confirmed at", p.RealNumber.IncomeConfirmedAt, "2027-01-20T12:00:00Z")
 }
 
@@ -860,7 +927,7 @@ func TestPlanKeepsItsFiguresWithoutARate(t *testing.T) {
 			check("GET", p, 100)
 			check("preview", a.preview(map[string]any{"settings": map[string]any{"extraPerMonth": 300}}), 300)
 			check("PUT", a.save(map[string]any{
-				"monthlyIncome": p.RealNumber.MonthlyIncome, "monthlySpending": p.RealNumber.MonthlySpending,
+				"currency": p.Currency, "monthlyIncome": p.RealNumber.MonthlyIncome, "monthlySpending": p.RealNumber.MonthlySpending,
 				"guess": p.RealNumber.Guess, "extraPerMonth": p.ExtraPerMonth,
 			}), 100)
 			check("GET after PUT", a.plan(), 100)
@@ -957,7 +1024,7 @@ func TestSettings(t *testing.T) {
 func TestConfirmTheBudgetsIncome(t *testing.T) {
 	a, _, _ := sarah(t)
 	for method, path := range map[string]string{http.MethodPut: settingsPath, http.MethodPost: previewPath} {
-		var body any = map[string]any{"confirmIncome": true}
+		var body any = inEuros(map[string]any{"confirmIncome": true})
 		if path == previewPath {
 			body = map[string]any{"settings": body}
 		}
@@ -980,7 +1047,7 @@ func TestSettingsRefused(t *testing.T) {
 	a := newPlanAPI(t, "")
 	for _, field := range []string{"monthlyIncome", "monthlySpending", "guess", "extraPerMonth"} {
 		for value, status := range map[float64]int{-1: 422, 1.1e12: 422, 0: 200, 1e12: 200} {
-			if r := a.Do(http.MethodPut, settingsPath, a.token, map[string]any{field: value}); r.Status != status {
+			if r := a.Do(http.MethodPut, settingsPath, a.token, inEuros(map[string]any{field: value})); r.Status != status {
 				t.Errorf("%s %v: %d %s, want %d", field, value, r.Status, r.Body, status)
 			}
 		}
@@ -988,11 +1055,11 @@ func TestSettingsRefused(t *testing.T) {
 	for month, status := range map[string]int{
 		"2026-12": 200, "2027-01": 200, "2026-11": 422, "2027-02": 422, "2027-1": 422, "0000-05": 422, "": 422, "2027-01-01": 422,
 	} {
-		if r := a.Do(http.MethodPut, settingsPath, a.token, map[string]any{"firstPaymentMonth": month}); r.Status != status {
+		if r := a.Do(http.MethodPut, settingsPath, a.token, inEuros(map[string]any{"firstPaymentMonth": month})); r.Status != status {
 			t.Errorf("first month %q: %d %s, want %d", month, r.Status, r.Body, status)
 		}
 	}
-	expectStatus(t, a.Do(http.MethodPut, settingsPath, a.token, map[string]any{"fundingOrder": "smallest"}), http.StatusBadRequest, "FundingOrder")
+	expectStatus(t, a.Do(http.MethodPut, settingsPath, a.token, inEuros(map[string]any{"fundingOrder": "smallest"})), http.StatusBadRequest, "FundingOrder")
 }
 
 func TestPlanScopes(t *testing.T) {

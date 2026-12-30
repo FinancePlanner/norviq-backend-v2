@@ -163,9 +163,11 @@ type YearlyCost struct {
 	Month    int     `json:"month"`
 }
 
-// planSettingsInput is what the user can set about the plan, in the plan's
-// currency.
+// planSettingsInput is what the user can set about the plan. Currency is the
+// plan's currency as the client was shown it, which its amounts are in. Only a
+// preview may leave it out.
 type planSettingsInput struct {
+	Currency          *string       `json:"currency"`
 	MonthlyIncome     *float64      `json:"monthlyIncome"`
 	ConfirmIncome     *bool         `json:"confirmIncome"`
 	MonthlySpending   *float64      `json:"monthlySpending"`

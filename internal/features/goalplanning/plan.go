@@ -106,6 +106,9 @@ func (s *service) loadPlanBasis(ctx context.Context, userID uuid.UUID, acceptLan
 // currency. With keep, what is absent in in stays as it is. Without, the absent
 // amounts are cleared. Only an income of the user's own is ever confirmed.
 func (b *planBasis) apply(ctx context.Context, in *planSettingsInput, keep bool) error {
+	if in.Currency != nil && *in.Currency != b.convert.to {
+		return httpx.Conflict("The plan is now in " + b.convert.to + ". Load it again before saving.")
+	}
 	for _, amount := range []*float64{in.MonthlyIncome, in.MonthlySpending, in.Guess, in.ExtraPerMonth} {
 		if amount != nil && !within(*amount, 0, maximumAmount) {
 			return httpx.Unprocessable("An amount of the plan is out of range")

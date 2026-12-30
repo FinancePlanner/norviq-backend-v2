@@ -493,7 +493,7 @@ func TestComparisonTexts(t *testing.T) {
 
 func TestShortName(t *testing.T) {
 	for name, want := range map[string]string{
-		"NVIDIA Corp": "NVIDIA", "JPMorgan Chase & Co": "JPMorgan Chase", "Amazon.com, Inc.": "Amazon.com", "The Coca-Cola Co": "Coca-Cola", "The": "The", "Co": "Co", "Visa Inc": "Visa",
+		"NVIDIA Corp": "NVIDIA", "JPMorgan Chase & Co": "JPMorgan Chase", "Amazon.com, Inc.": "Amazon.com", "The Coca-Cola Co": "Coca-Cola", "The": "The", "Co": "Co", "Visa Inc": "Visa", "Anthropic, PBC": "Anthropic",
 	} {
 		if got := shortName(name); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)

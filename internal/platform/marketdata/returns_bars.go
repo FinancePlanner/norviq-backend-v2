@@ -38,18 +38,17 @@ type BarReturns struct {
 // ascending by date. ok is false without a usable newest bar, or when it is
 // more than barReturnsStaleDays before today.
 func ComputeBarReturns(bars []marketdatadb.MarketPriceBarClosesRow, today time.Time) (r BarReturns, ok bool) {
-	usable := func(v float64) bool { return v > 0 && !math.IsInf(v, 0) }
 	if len(bars) == 0 {
 		return r, false
 	}
 	last := bars[len(bars)-1]
 	end := StartOfDay(last.Date)
-	if !usable(last.AdjustedClose) || end.Before(StartOfDay(today).AddDate(0, 0, -barReturnsStaleDays)) {
+	if !usableClose(last.AdjustedClose) || end.Before(StartOfDay(today).AddDate(0, 0, -barReturnsStaleDays)) {
 		return r, false
 	}
 	since := func(start time.Time) *float64 {
-		i := sort.Search(len(bars), func(i int) bool { return StartOfDay(bars[i].Date).After(start) }) - 1
-		if i < 0 || StartOfDay(bars[i].Date).Before(start.AddDate(0, 0, -barReturnsSlackDays)) || !usable(bars[i].AdjustedClose) {
+		i, ok := barAt(bars, start)
+		if !ok {
 			return nil
 		}
 		return ptr((last.AdjustedClose/bars[i].AdjustedClose - 1) * 100)
@@ -62,6 +61,20 @@ func ComputeBarReturns(bars []marketdatadb.MarketPriceBarClosesRow, today time.T
 		AsOf:       end,
 	}
 	return r, true
+}
+
+func usableClose(v float64) bool { return v > 0 && !math.IsInf(v, 0) }
+
+// barAt is the index of the bar a window starting on start is measured from:
+// the newest one on that day or up to barReturnsSlackDays before it. ok is
+// false without such a bar, or when its close is unusable. bars are ascending
+// by date.
+func barAt(bars []marketdatadb.MarketPriceBarClosesRow, start time.Time) (int, bool) {
+	i := sort.Search(len(bars), func(i int) bool { return StartOfDay(bars[i].Date).After(start) }) - 1
+	if i < 0 || StartOfDay(bars[i].Date).Before(start.AddDate(0, 0, -barReturnsSlackDays)) || !usableClose(bars[i].AdjustedClose) {
+		return 0, false
+	}
+	return i, true
 }
 
 // storedBarReturns computes returns from the daily bars the history job

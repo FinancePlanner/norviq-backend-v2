@@ -8233,7 +8233,7 @@ paths:
         - name: symbols
           in: path
           required: true
-          description: The comparison's symbols in its order, separated by commas.
+          description: The symbols, separated by commas, in the order to show them.
           schema:
             type: string
             example: NVDA,AMD
@@ -8308,7 +8308,7 @@ paths:
         - name: symbols
           in: path
           required: true
-          description: The comparison's symbols in its order, separated by commas.
+          description: The symbols, separated by commas, in the order to show them.
           schema:
             type: string
             example: NVDA,AMD

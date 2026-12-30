@@ -497,9 +497,10 @@ func TestShareOutToTheCent(t *testing.T) {
 	}
 }
 
-// No cent stays while a goal that is paid needs it, and none gets more than half
-// a cent, or half a unit of its own currency, too much. The amounts are close to all that the goals can take,
-// where some are full and rounding decides.
+// No cent stays while a goal that is paid needs it, unless it is worth less than
+// the smallest amount of the goal's own currency. None gets more than half a
+// cent, or half a unit of its own currency, too much. The amounts are close to
+// all that the goals can take, where some are full and rounding decides.
 func TestShareOutLeavesNoCentAGoalNeeds(t *testing.T) {
 	r := rand.New(rand.NewPCG(11, 12))
 	currencies := []struct {
@@ -543,7 +544,7 @@ func TestShareOutLeavesNoCentAGoalNeeds(t *testing.T) {
 				if part*rate > shares[i].most+math.Max(0.005, half)+0.000_01 {
 					t.Errorf("part %v is worth %v, at most %v", part, part*rate, shares[i].most)
 				}
-				if unallocated > 0 && shares[i].paid > 0 && part*rate < shares[i].most-math.Max(0.005, half)-0.000_01 {
+				if unallocated >= 2*half-0.000_01 && shares[i].paid > 0 && part*rate < shares[i].most-math.Max(0.005, half)-0.000_01 {
 					t.Errorf("%v of %v stay, and a goal with %v needs %v", unallocated, amount, part*rate, shares[i].most)
 				}
 			}
@@ -552,6 +553,43 @@ func TestShareOutLeavesNoCentAGoalNeeds(t *testing.T) {
 				nearly(t, "all of it, to the cent", roundMoney(sum, "EUR"), amount, 0.000_01)
 			}
 		}
+	}
+}
+
+// The last cents go only to goals that are paid and can use them.
+func TestShareOutTheLastCent(t *testing.T) {
+	goal := func(currency string, rate, target float64) plannedGoal {
+		return plannedGoal{
+			row:  &goalplanningdb.FinancialGoal{BaseCurrency: currency},
+			goal: planGoal{kind: planPlain, target: target, months: 12}, rate: rate,
+		}
+	}
+	euros, dinars, yen := goal("EUR", 1, 900), goal("KWD", 3, 900), goal("JPY", 1, 900)
+	third := goal("EUR", 1, 1.0/3)
+	for _, tc := range []struct {
+		name        string
+		goals       []plannedGoal
+		amount      float64
+		currency    string
+		order       fundingOrder
+		want        []float64
+		unallocated float64
+	}{
+		// A cent is too little for another 0.01 dinars.
+		{"a goal that cannot use it passes it on", []plannedGoal{euros, euros, dinars}, 100, "EUR", sideBySide, []float64{33.33, 33.34, 11.11}, 0},
+		{"nobody can use it", []plannedGoal{dinars, dinars, dinars}, 100, "EUR", sideBySide, []float64{11.11, 11.11, 11.11}, 0.01},
+		// The first three take all of it, but for 1e-16.
+		{"a goal that is not paid", []plannedGoal{third, third, third, euros}, 1, "EUR", nearestFirst, []float64{0.33, 0.33, 0.33, 0}, 0.01},
+		{"half a cent is paid", []plannedGoal{euros, euros}, 0.01, "EUR", sideBySide, []float64{0.01, 0}, 0},
+		{"half a yen is paid", []plannedGoal{yen, yen}, 1, "JPY", sideBySide, []float64{1, 0}, 0},
+		{"a third of a yen is not", []plannedGoal{yen, yen, yen}, 1, "JPY", sideBySide, []float64{0, 0, 0}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts, unallocated := shareOut(tc.goals, tc.amount, tc.currency, tc.order)
+			if !slices.Equal(parts, tc.want) || unallocated != tc.unallocated {
+				t.Errorf("got %v and %v left, want %v and %v", parts, unallocated, tc.want, tc.unallocated)
+			}
+		})
 	}
 }
 

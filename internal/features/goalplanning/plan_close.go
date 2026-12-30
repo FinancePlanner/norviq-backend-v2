@@ -140,8 +140,8 @@ func roundMoney(amount float64, currency string) float64 {
 // shareOut splits amount, which is rounded, between goals. Each part is in the
 // goal's currency and rounded; unallocated is in currency, the plan's. What
 // rounding leaves goes to the goals that are paid, as far as they need it, the
-// one paid last first. Without a conversion the parts and unallocated add up to
-// amount.
+// one paid last first. It stays in unallocated when it is too little to add to
+// any part. Without a conversion the parts and unallocated add up to amount.
 func shareOut(goals []plannedGoal, amount float64, currency string, order fundingOrder) (parts []float64, unallocated float64) {
 	engine, earlier := make([]planGoal, len(goals)), make([]earlierMoney, len(goals))
 	var fixed, others []int
@@ -154,9 +154,10 @@ func shareOut(goals []plannedGoal, amount float64, currency string, order fundin
 		}
 	}
 	shares, _ := splitMonth(engine, earlier, amount, order)
-	var paid []int // in the order they are paid
+	// Those that get at least half the smallest amount, in the order they are paid.
+	var paid []int
 	for _, i := range append(fixed, others...) {
-		if shares[i].paid > 0 {
+		if roundMoney(shares[i].paid, currency) > 0 {
 			paid = append(paid, i)
 		}
 	}
@@ -173,7 +174,7 @@ func shareOut(goals []plannedGoal, amount float64, currency string, order fundin
 			total, worth = full, shares[i].most
 		}
 		part := roundMoney(worth/goals[i].rate, goals[i].row.BaseCurrency)
-		if total > taken[i] && part > 0 {
+		if total > taken[i] && part > parts[i] {
 			unallocated = math.Max(0, roundMoney(unallocated-(total-taken[i]), currency)) // never -0
 			parts[i], taken[i] = part, total
 		}

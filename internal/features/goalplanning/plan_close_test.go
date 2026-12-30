@@ -579,6 +579,7 @@ func TestCloseMonthOfADebt(t *testing.T) {
 			need := tc.january*0.015/(1-math.Pow(1.015, -12)) - 60
 			closed := a.close("2027-01", 500)
 			wantLogged(t, closed, fmt.Sprintf("Card %v EUR", math.Round(need*100)/100))
+			wantNumber(t, "unallocated", &closed.Unallocated, 500-math.Round(need*100)/100)
 			february := a.cardAtMonthStart("2027-02")
 			if want := tc.january*1.015 - 60 - need; math.Abs(february.Debt.Balance-want) > 0.01 {
 				t.Errorf("balance in February %v, want %v", february.Debt.Balance, want)

@@ -17093,10 +17093,10 @@ components:
           description: >-
             Why there is no percentage of the company: `unequal_classes` (its
             share classes are not worth the same), `units_differ` (an ADR or a
-            fund) or `share_count_missing` (unknown, or so low that institutions
-            would hold more than 150%). Or `above_100`: lent shares are reported
-            twice, so the percentage can pass 100. Clients must accept values
-            they do not know.
+            fund) or `share_count_missing` (unknown, from more than 15 months
+            before the quarter, or so low that institutions would hold more than
+            150%). Or `above_100`: lent shares are reported twice, so the
+            percentage can pass 100. Clients must accept values they do not know.
         meta:
           $ref: '#/components/schemas/DataMeta'
       required: [symbol, coverage]
@@ -17105,8 +17105,9 @@ components:
       description: >-
         What all managers together reported for the newest quarter. A holding
         that cannot be right (1% or more of all the shares, with a value that
-        does not match, and nothing like it in the quarters beside it) is left
-        out, and its manager counts as one that did not report. The changes
+        does not match, and nothing like it with a believable value in the
+        quarters beside it) is left out, and its manager counts as one that did
+        not report. The changes
         compare managers that reported both quarters. They are absent when only
         one quarter is loaded, and when at most a quarter as many managers held
         the stock the quarter before, as after a spin-off.

@@ -31,8 +31,10 @@ type figiRequest struct {
 }
 
 const (
-	noAnswer  = -1
-	cutAnswer = -2
+	noAnswer    = -1
+	cutAnswer   = -2
+	shortAnswer = -3
+	textAnswer  = -4
 )
 
 // figiStub answers like OpenFIGI and like the SEC's ticker file.
@@ -41,7 +43,8 @@ type figiStub struct {
 	answers  map[string]string // code to answer element; unlisted codes are not found
 	requests []figiRequest
 	// status is the answer to the nth mapping request, from 1; nil or 0 is 200,
-	// noAnswer closes the connection and cutAnswer does so half way.
+	// noAnswer closes the connection and cutAnswer does so half way. shortAnswer
+	// and textAnswer are a 200 with one answer too few, or with no JSON.
 	status  func(n int) int
 	tickers string
 	url     string
@@ -78,6 +81,12 @@ func newFigiStub(t *testing.T) *figiStub {
 				_, _ = io.WriteString(w, "no: "+jobs[0].IDValue)
 				_ = http.NewResponseController(w).Flush()
 				panic(http.ErrAbortHandler)
+			case shortAnswer:
+				_, _ = io.WriteString(w, "["+strings.TrimPrefix(strings.Repeat(`,{"error":"no"}`, len(jobs)-1), ",")+"]")
+				return
+			case textAnswer:
+				_, _ = io.WriteString(w, "no: "+jobs[0].IDValue)
+				return
 			default:
 				w.WriteHeader(code)
 				_, _ = io.WriteString(w, "no: "+jobs[0].IDValue)
@@ -420,7 +429,7 @@ func TestResolveKeepsStoredCIK(t *testing.T) {
 	}
 }
 
-func TestResolveRetriesServerAndNetworkErrors(t *testing.T) {
+func TestResolveRetriesFailedAnswers(t *testing.T) {
 	db := testutil.DB(t)
 	stub := newFigiStub(t)
 	var logged bytes.Buffer
@@ -428,6 +437,7 @@ func TestResolveRetriesServerAndNetworkErrors(t *testing.T) {
 	n := 0
 	for name, status := range map[string]int{
 		"502": http.StatusBadGateway, "no answer": noAnswer, "a cut answer": cutAnswer,
+		"a short answer": shortAnswer, "an answer that is not JSON": textAnswer,
 	} {
 		n++
 		healed, never := codes(2 * n)[2*n-2], codes(2 * n)[2*n-1]

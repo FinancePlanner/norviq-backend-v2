@@ -15,7 +15,7 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 
 ## Who Owns?: who holds a US stock (S1, institutions)
 
-> Written 2026-12-29. Updated 2026-12-30. Built on `feat/who-owns-institutions` (PR #101). Check `git log` for what changed since.
+> Written 2026-12-29. Updated 2026-12-30. Merged with PR #101 and on staging. Check `git log` for what changed since.
 
 **Goal:** fill our own tables from the SEC's quarterly 13F files, and serve who holds a stock and how that changed over 8 quarters. The feature is free for everyone and sits behind `OWNERSHIP_ENABLED`, which is off by default.
 
@@ -30,21 +30,22 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 - [x] Routes under `/v1/ownership`, with the flag and OpenAPI
 - [x] Real import of 8 quarters, compared with the SEC files
 - [x] Every part reviewed, then the whole branch
-- [ ] Scheduled job in the cluster, staging first (plan Task 9, needs the owner's yes). It needs a 512 MB limit, `GOMEMLIMIT=400MiB`, about 1 GB of temporary disk and `backoffLimit: 3`
-- [ ] Switch `OWNERSHIP_ENABLED` on in staging, after the first import there
+- [ ] Weekly job and `OWNERSHIP_ENABLED` on staging: the pull request is open in the infrastructure repository, and the owner merges it and starts the first import
+- [ ] The same in production, with 8 quarters, after the owner has seen the staging numbers. It needs a 512 MB limit, `GOMEMLIMIT=400MiB`, about 1 GB of temporary disk and `backoffLimit: 3`
 
 ### Tested, and not
 
 - Every package has tests with stub servers and small samples of real filings, run with `-race`.
 - A real import of 8 quarters, on Linux with hard limits of 512 and 448 MB: about 2 minutes once files, matches and share counts are there, 15 minutes when most of them are not. 9,835 stocks, 427,000 holder rows, 160 MB of tables after several runs.
 - The routes answered with that data for NVDA, XOM, GOOGL, BRK.A, SPY, BETA, a new listing, a Paris listing and an unknown symbol, in 1 to 55 ms.
-- **Not done:** anything on staging or in production, and a run by the scheduled job.
+- The staging job was rehearsed on an empty database: 2 quarters, no OpenFIGI key, 512 MB, a read-only disk. 83 minutes in two tries, 380 MB at most, complete, 56 MB of tables. The first try ended on a short answer from OpenFIGI, which is now asked for again.
+- **Not done:** an import on staging or in production, and a run by the scheduled job.
 
 ### Known limits
 
 - Two managers can report the same shares, so a total can pass 100% (Magnolia Oil & Gas: 130% after a deal whose two sellers both report the new shares). Above 150% there is no percentage.
 - The rules for mergers, splits and impossible positions have many thresholds, measured on real quarters. Add no more before staging has run; then see whether `joinSuccessors` can replace `joinRetired`.
-- One company's report cannot be read at the SEC (it answers 502), so an import can stay incomplete and run again the next week. With a temporary disk that downloads about 900 MB each time.
+- When the SEC cannot serve a company's report (one answered 502 on 29 December and was fine the day after), an import stays incomplete and runs again the next week. With a temporary disk that downloads about 900 MB each time.
 - Pilots and this feature each have their own OpenFIGI client and code table. Join them with the next slice.
 - In a stock with few reported shares a percentage can be huge (AMIX: 744 shares before, +13,084%). Rankings leave such stocks out; a screen should show "more than 1,000%" instead.
 - SG Americas (1313360) had not filed for September 2026, so it shows as "did not report".
@@ -64,4 +65,4 @@ For 30 September 2026: BETA 231 filers, 143,731,459 shares, 61.2% of 234,963,092
 - A share count can come from before or after a split. `own_companies` keeps the raw count and `split_after`. When the two cannot be told apart there is no percentage.
 - The SEC allows 10 requests a second for one address and blocks clients that do not name themselves. The client keeps to 2 a second; do not lower `MinGap`.
 - Never return or log a CUSIP code.
-- Without an OpenFIGI key the first matching takes most of an hour. A stopped run continues where it was, and a run with gaps is stored but tried again next time (`own_imports.complete`).
+- Without an OpenFIGI key the first matching takes about an hour. A stopped run continues where it was, and a run with gaps is stored but tried again next time (`own_imports.complete`).

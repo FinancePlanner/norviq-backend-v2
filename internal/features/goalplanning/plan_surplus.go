@@ -106,7 +106,7 @@ func (c *converter) approximate() bool {
 type monthRecord struct {
 	month           calendarMonth
 	spending        map[string]float64 // own share by pillar
-	salary          *float64           // nil: no budget that month
+	salary          *float64           // nil: no budget that month; 0: never entered
 	currencyGuessed bool               // the month has no budget to name its currency
 }
 
@@ -121,6 +121,7 @@ type yearlyCost struct {
 // surplusInput is what the real number is calculated from.
 type surplusInput struct {
 	records          []monthRecord   // months of the window, oldest first
+	withoutRate      []calendarMonth // months of the window with expenses in a currency without a rate
 	window           []calendarMonth // the finished months looked at
 	latestSalary     *float64
 	income, spending *float64 // the user's own monthly figures
@@ -134,9 +135,9 @@ type realNumber struct {
 	income, spending               *float64 // nil: unknown
 	incomeEntered, spendingEntered bool
 	futureYou                      float64 // average, not part of spending
-	yearlyNotInSpending            float64 // yearly costs of months without data
+	yearlyNotInSpending            float64 // yearly costs of months that are not used
 
-	monthsUsed, monthsWithoutSpending, monthsWithGuessedCurrency []calendarMonth
+	monthsUsed, monthsWithoutSpending, monthsWithGuessedCurrency, monthsWithoutRate []calendarMonth
 }
 
 // finishedMonths is the window of the real number: the months before the one
@@ -155,11 +156,12 @@ func surplus(in surplusInput) realNumber {
 	out := realNumber{
 		income: in.income, incomeEntered: in.income != nil,
 		spending: in.spending, spendingEntered: in.spending != nil,
+		monthsWithoutRate: in.withoutRate,
 	}
 	used := map[calendarMonth]bool{}
 	hasData := map[int]bool{} // by month of the year, from 1
 	var spent, futureYou, salaries float64
-	budgets := 0
+	paid := 0
 	for _, r := range in.records {
 		used[r.month] = true
 		hasData[int(r.month.start().Month())] = true
@@ -175,13 +177,13 @@ func surplus(in surplusInput) realNumber {
 				spent += r.spending[pillar]
 			}
 		}
-		if r.salary != nil {
+		if r.salary != nil && *r.salary > 0 {
 			salaries += *r.salary
-			budgets++
+			paid++
 		}
 	}
 	for _, m := range in.window {
-		if !used[m] {
+		if !used[m] && !slices.Contains(in.withoutRate, m) {
 			out.monthsWithoutSpending = append(out.monthsWithoutSpending, m)
 		}
 	}
@@ -191,6 +193,8 @@ func surplus(in surplusInput) realNumber {
 		if !out.spendingEntered {
 			average := spent / months
 			out.spending = &average
+			// The expenses of a month without a rate are not counted, so its
+			// yearly costs are added like those of a month without expenses.
 			for _, cost := range in.yearly {
 				if !hasData[cost.month] {
 					out.yearlyNotInSpending += cost.amount / 12
@@ -200,8 +204,8 @@ func surplus(in surplusInput) realNumber {
 	}
 	if !out.incomeEntered {
 		salary := in.latestSalary
-		if budgets > 0 {
-			average := salaries / float64(budgets)
+		if paid > 0 {
+			average := salaries / float64(paid)
 			salary = &average
 		}
 		if salary != nil && *salary > 0 {
@@ -277,21 +281,22 @@ func latestBudget(budgets []goalplanningdb.ListPlanBudgetsRow, m calendarMonth) 
 	return latest
 }
 
-// loadRecords reads the finished months that have expenses, oldest first, and
-// the salary of the current or latest past budget. Expenses do not store their
-// currency: it is their month's budget's, else the nearest budget's, else the
-// plan's. A month in a currency without a rate is left out.
-func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Time, c *converter) (records []monthRecord, latestSalary *float64, err error) {
+// loadRecords reads the finished months that have expenses, oldest first.
+// Expenses do not store their currency: it is their month's budget's, else the
+// nearest budget's, else the plan's. Months in a currency without a rate are in
+// withoutRate instead. latestSalary is that of the newest budget, up to the
+// current month, that has one: a stored salary of 0 was never entered.
+func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Time, c *converter) (records []monthRecord, withoutRate []calendarMonth, latestSalary *float64, err error) {
 	budgets, err := s.q.ListPlanBudgets(ctx, userID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	thisMonth := monthOf(now)
 	rows, err := s.q.ListMonthlySpending(ctx, goalplanningdb.ListMonthlySpendingParams{
 		UserID: userID, FromDay: finishedMonths(now)[0].start(), BeforeDay: thisMonth.start(),
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for len(rows) > 0 {
 		r := monthRecord{month: calendarMonth(rows[0].Month), spending: map[string]float64{}}
@@ -304,7 +309,7 @@ func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Ti
 		if !r.currencyGuessed {
 			salary, _, err := c.into(ctx, budget.NetSalary, currency)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			r.salary = &salary
 		}
@@ -312,7 +317,7 @@ func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Ti
 		for len(rows) > 0 && calendarMonth(rows[0].Month) == r.month {
 			spent, ok, err := c.into(ctx, rows[0].Spent, currency)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			hasRate = ok
 			r.spending[canonicalPillar(rows[0].Pillar)] += spent
@@ -320,23 +325,26 @@ func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Ti
 		}
 		if hasRate {
 			records = append(records, r)
+		} else {
+			withoutRate = append(withoutRate, r.month)
 		}
 	}
+	budgets = slices.DeleteFunc(budgets, func(b goalplanningdb.ListPlanBudgetsRow) bool { return b.NetSalary <= 0 })
 	if budget := latestBudget(budgets, thisMonth); budget != nil {
 		salary, ok, err := c.into(ctx, budget.NetSalary, budget.CurrencyCode)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if ok {
 			latestSalary = &salary
 		}
 	}
-	return records, latestSalary, nil
+	return records, withoutRate, latestSalary, nil
 }
 
 // loadTypicalMonth is the current budget, else the latest past one, next to the
-// real number. It is nil without a budget, without a real number, or when the
-// budget's currency has no rate.
+// real number. It is nil without a real number, without a budget, when that
+// budget has no salary, or when its currency has no rate.
 func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, real *float64, yearly []yearlyCost) (*typicalMonth, error) {
 	if real == nil {
 		return nil, nil
@@ -346,7 +354,7 @@ func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now ti
 		return nil, err
 	}
 	budget := latestBudget(budgets, monthOf(now))
-	if budget == nil {
+	if budget == nil || budget.NetSalary <= 0 {
 		return nil, nil
 	}
 	var m typicalMonth

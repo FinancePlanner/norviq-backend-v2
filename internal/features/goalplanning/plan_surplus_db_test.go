@@ -84,13 +84,13 @@ func (e *planEnv) rate(day, quote, rate string) {
 	e.exec(`INSERT INTO fx_daily_rates (id, date, base, quote, rate) VALUES ($1, $2::date, 'EUR', $3, $4::numeric)`, uuid.New(), day, quote, rate)
 }
 
-func (e *planEnv) records(c *converter) ([]monthRecord, *float64) {
+func (e *planEnv) records(c *converter) (records []monthRecord, withoutRate []calendarMonth, latestSalary *float64) {
 	e.t.Helper()
-	records, latest, err := e.s.loadRecords(context.Background(), e.user, planNow, c)
+	records, withoutRate, latestSalary, err := e.s.loadRecords(context.Background(), e.user, planNow, c)
 	if err != nil {
 		e.t.Fatalf("loadRecords: %v", err)
 	}
-	return records, latest
+	return records, withoutRate, latestSalary
 }
 
 func (e *planEnv) typical(c *converter, real *float64, yearly ...yearlyCost) *typicalMonth {
@@ -150,7 +150,7 @@ func TestRecordsMatchMonthlyReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, _ := e.records(euros())
+	records, _, _ := e.records(euros())
 	if len(reports) != 3 || len(records) != 3 {
 		t.Fatalf("%d reports and %d records, want 3 of each", len(reports), len(records))
 	}
@@ -193,7 +193,7 @@ func TestMonthWithoutBudgetStillCounts(t *testing.T) {
 	for _, day := range []string{"2026-01-10", "2026-03-10", "2026-05-10", "2026-06-10", "2026-12-10"} {
 		e.spent(day, "fun", 100, personal)
 	}
-	records, _ := e.records(newConverter(portfolio.RatesFor(e.Deps.DB), "EUR", planNow))
+	records, _, _ := e.records(newConverter(portfolio.RatesFor(e.Deps.DB), "EUR", planNow))
 	want := []struct {
 		month   string
 		fun     float64
@@ -224,7 +224,7 @@ func TestNoBudgetAtAll(t *testing.T) {
 	e := newPlanEnv(t)
 	e.spent("2026-12-10", "fun", 100, personal)
 	c := euros()
-	records, latest := e.records(c)
+	records, _, latest := e.records(c)
 	if len(records) != 1 || !records[0].currencyGuessed || records[0].salary != nil || latest != nil {
 		t.Fatalf("records %+v, latest salary %v", records, show(latest))
 	}
@@ -247,7 +247,7 @@ func TestCurrentMonthNeverCounts(t *testing.T) {
 	other := e.CreateUser("other@example.com")
 	e.exec(`INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on) VALUES ($1, $2, 'Theirs', 5, 'fun', '2026-06-10')`, uuid.New(), other)
 
-	records, latest := e.records(euros())
+	records, _, latest := e.records(euros())
 	expectMonths(t, "months", recordMonths(records), "2026-01", "2026-12")
 	if len(records) == 2 {
 		expectSpending(t, records[0], map[string]float64{"fun": 10})
@@ -262,13 +262,33 @@ func TestCopiedSalaryMonthsNeverCount(t *testing.T) {
 	for _, m := range finishedMonths(planNow) {
 		e.budget(m.String(), "EUR", 3260)
 	}
-	records, latest := e.records(euros())
+	records, _, latest := e.records(euros())
 	if len(records) != 0 {
 		t.Errorf("records for %v, want none", monthTexts(recordMonths(records)))
 	}
 	expectAmount(t, "latest salary", latest, amount(3260))
 	got := surplus(surplusInput{records: records, latestSalary: latest, window: finishedMonths(planNow)})
 	expectAmount(t, "amount", got.amount, nil)
+}
+
+// The app stores a salary of 0 when it creates a month for its first expense.
+func TestSalaryOfZeroIsUnknown(t *testing.T) {
+	e := newPlanEnv(t)
+	e.budget("2026-09", "EUR", 1000)
+	e.budget("2026-10", "EUR", 3000)
+	e.planned(e.budget("2026-12", "EUR", 0), "fun", 100, personal)
+	e.budget("2027-02", "EUR", 9000)
+	e.spent("2026-12-10", "fun", 100, personal)
+
+	c := euros()
+	records, withoutRate, latest := e.records(c)
+	expectMonths(t, "months", recordMonths(records), "2026-12")
+	expectAmount(t, "latest salary", latest, amount(3000))
+	got := surplus(surplusInput{records: records, withoutRate: withoutRate, latestSalary: latest, window: finishedMonths(planNow)})
+	expectAmount(t, "income", got.income, amount(3000))
+	if got := e.typical(c, amount(500)); got != nil {
+		t.Errorf("typical month without take-home = %+v, want nil", got)
+	}
 }
 
 func TestSpendingInAnotherCurrency(t *testing.T) {
@@ -296,10 +316,11 @@ func TestSpendingInAnotherCurrency(t *testing.T) {
 			e.spent("2026-10-10", "fun", 500, personal)
 
 			c := newConverter(portfolio.RatesFor(e.Deps.DB), "EUR", planNow)
-			records, latest := e.records(c)
+			records, withoutRate, latest := e.records(c)
 			typical := e.typical(c, amount(100))
 			if !tc.counts {
 				expectMonths(t, "months", recordMonths(records), "2026-10")
+				expectMonths(t, "months without a rate", withoutRate, "2026-11")
 				expectAmount(t, "latest salary", latest, nil)
 				if typical != nil {
 					t.Errorf("typical month = %+v, want nil", typical)
@@ -310,6 +331,7 @@ func TestSpendingInAnotherCurrency(t *testing.T) {
 				return
 			}
 			expectMonths(t, "months", recordMonths(records), "2026-10", "2026-11")
+			expectMonths(t, "months without a rate", withoutRate)
 			if len(records) == 2 {
 				expectSpending(t, records[1], map[string]float64{"fun": 1000})
 				expectAmount(t, "salary", records[1].salary, amount(2400))

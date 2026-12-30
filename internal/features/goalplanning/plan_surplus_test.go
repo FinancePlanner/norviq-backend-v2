@@ -197,9 +197,9 @@ func TestSurplusUnknown(t *testing.T) {
 	}
 
 	for name, in := range map[string]surplusInput{
-		"salary 0 in the months": {records: []monthRecord{record(t, "2026-12", amount(0), 900, 0, 0)}},
-		"latest salary 0":        {records: []monthRecord{record(t, "2026-12", nil, 900, 0, 0)}, latestSalary: amount(0)},
-		"no salary":              {records: []monthRecord{record(t, "2026-12", nil, 900, 0, 0)}},
+		"salary 0 everywhere": {records: []monthRecord{record(t, "2026-12", amount(0), 900, 0, 0)}, latestSalary: amount(0)},
+		"latest salary 0":     {records: []monthRecord{record(t, "2026-12", nil, 900, 0, 0)}, latestSalary: amount(0)},
+		"no salary":           {records: []monthRecord{record(t, "2026-12", nil, 900, 0, 0)}},
 	} {
 		in.window = yearOf2026(t)
 		got := surplus(in)
@@ -207,6 +207,43 @@ func TestSurplusUnknown(t *testing.T) {
 		expectAmount(t, name+": amount", got.amount, nil)
 		expectAmount(t, name+": spending", got.spending, amount(900))
 	}
+}
+
+// A salary of 0 was never entered.
+func TestSurplusSalaryOfZeroIsUnknown(t *testing.T) {
+	in := surplusInput{
+		window: yearOf2026(t),
+		records: []monthRecord{
+			record(t, "2026-10", amount(2000), 900, 0, 0),
+			record(t, "2026-11", amount(0), 900, 0, 0),
+			record(t, "2026-12", amount(2400), 900, 0, 0),
+		},
+		latestSalary: amount(5000),
+	}
+	got := surplus(in)
+	expectAmount(t, "income", got.income, amount(2200))
+	expectAmount(t, "amount", got.amount, amount(1300))
+	expectMonths(t, "monthsUsed", got.monthsUsed, "2026-10", "2026-11", "2026-12") // its spending counts
+
+	in.records = in.records[1:2]
+	got = surplus(in)
+	expectAmount(t, "income from the latest salary", got.income, amount(5000))
+	expectAmount(t, "amount from the latest salary", got.amount, amount(4100))
+}
+
+func TestSurplusMonthsWithoutRate(t *testing.T) {
+	in := fourMonths(t)
+	in.withoutRate = []calendarMonth{month(t, "2026-08"), month(t, "2026-10")}
+	got := surplus(in)
+	expectMonths(t, "monthsWithoutRate", got.monthsWithoutRate, "2026-08", "2026-10")
+	expectMonths(t, "monthsUsed", got.monthsUsed, "2026-03", "2026-06", "2026-11", "2026-12")
+	expectMonths(t, "monthsWithoutSpending", got.monthsWithoutSpending,
+		"2026-01", "2026-02", "2026-04", "2026-05", "2026-07", "2026-09")
+	// August's holiday is not in the spending, as its expenses are not counted.
+	if !closeTo(got.yearlyNotInSpending, 70) {
+		t.Errorf("yearlyNotInSpending = %v, want 70", got.yearlyNotInSpending)
+	}
+	expectAmount(t, "spending", got.spending, amount(1200))
 }
 
 func TestSurplusSpendingAboveIncome(t *testing.T) {

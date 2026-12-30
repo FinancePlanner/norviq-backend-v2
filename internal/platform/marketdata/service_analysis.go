@@ -387,8 +387,8 @@ func (s *Service) dailyChart(ctx context.Context, symbol, rng string, now time.T
 	key := "market:price-chart:" + symbol + ":" + rng
 	var hot cachedChart
 	if s.Cache.Get(ctx, key, &hot) {
-		if hot.NotCovered != "" {
-			return PriceChartSeries{}, paymentRequired(hot.NotCovered)
+		if hot.NotCovered {
+			return PriceChartSeries{}, paymentRequired(hot.Reason)
 		}
 		return hot.Series, nil
 	}
@@ -401,7 +401,7 @@ func (s *Service) dailyChart(ctx context.Context, symbol, rng string, now time.T
 		series, err = s.eodChart(ctx, fmp, symbol, rng, rng, now)
 		var apiErr *httpx.Error
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusPaymentRequired {
-			s.Cache.Set(ctx, key, cachedChart{NotCovered: apiErr.Reason}, s.Config.TechnicalsTTL)
+			s.Cache.Set(ctx, key, cachedChart{NotCovered: true, Reason: apiErr.Reason}, s.Config.TechnicalsTTL)
 		}
 		if err != nil {
 			return PriceChartSeries{}, err

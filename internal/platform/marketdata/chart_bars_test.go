@@ -147,7 +147,14 @@ func TestPriceChartStoredRefused(t *testing.T) {
 		// One source for every range: a bar older than the asked range counts.
 		"one yahoo bar before the range, flag off": {spoil: `UPDATE market_price_bars SET provider = 'yahoo' WHERE instrument_key = $1 AND date = '2025-06-02'`},
 		"london, fmp bars":                         {symbol: "VOD.L", yahoo: true},
-		"london, yahoo bars":                       {symbol: "VOD.L", provider: ProviderYahoo, yahoo: true, stored: true},
+		// 1 June 2026 is a Monday: the next bar kept is 14 or 15 days later.
+		"14 days between bars": {
+			spoil:  `DELETE FROM market_price_bars WHERE instrument_key = $1 AND date > '2026-06-01' AND date < '2026-06-15'`,
+			stored: true,
+		},
+		"15 days between bars": {spoil: `DELETE FROM market_price_bars WHERE instrument_key = $1 AND date > '2026-06-01' AND date < '2026-06-16'`},
+		"a close of zero":      {spoil: `UPDATE market_price_bars SET close = 0 WHERE instrument_key = $1 AND date = '2026-06-01'`},
+		"london, yahoo bars":   {symbol: "VOD.L", provider: ProviderYahoo, yahoo: true, stored: true},
 		"london, one fmp bar": {
 			symbol: "VOD.L", provider: ProviderYahoo, yahoo: true,
 			spoil: `UPDATE market_price_bars SET provider = 'fmp' WHERE instrument_key = $1 AND date = '2026-06-01'`,
@@ -248,6 +255,17 @@ func TestPriceChartNotCoveredIsRemembered(t *testing.T) {
 	fx.cache.RemoveAll() // the TTL has passed
 	if _, err := fx.svc.PriceChart(ctx, "VWCE.DE", "5Y"); Status(err) != 402 || fx.stub.count(eodPath) != 2 {
 		t.Errorf("after the TTL: %v, %d calls", err, fx.stub.count(eodPath))
+	}
+}
+
+// The upstream stub cannot produce a 402 without a reason, so the entry is
+// written as the cache would hold it.
+func TestPriceChartNotCoveredWithoutReason(t *testing.T) {
+	fx := chartFixture(t, true)
+	ctx := context.Background()
+	fx.cache.Set(ctx, "market:price-chart:AAPL:1Y", map[string]any{"notCovered": true}, 60)
+	if _, err := fx.svc.PriceChart(ctx, "AAPL", "1Y"); Status(err) != 402 || fx.stub.count(eodPath) != 0 {
+		t.Fatalf("want the remembered 402: %v, %d calls", err, fx.stub.count(eodPath))
 	}
 }
 

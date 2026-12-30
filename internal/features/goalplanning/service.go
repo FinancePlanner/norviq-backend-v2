@@ -14,6 +14,7 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/goalplanningdb"
@@ -38,6 +39,7 @@ type service struct {
 	db     *pgxpool.Pool
 	q      *goalplanningdb.Queries
 	quotes Quoter
+	rates  fx.Rates // nil: portfolio.RatesFor, new for every plan
 	now    func() time.Time
 }
 

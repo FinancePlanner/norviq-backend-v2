@@ -133,7 +133,7 @@ func (a *App) CheckIdempotentWrite(rdb *MemRedis, user uuid.UUID, w IdempotentWr
 		"expired session":           {session(signer, user, -time.Hour), http.StatusUnauthorized},
 		"session of another secret": {session(auth.NewSigner("forged"), user, time.Hour), http.StatusUnauthorized},
 		"unknown personal token":    {auth.PATPrefix + "unknown", http.StatusUnauthorized},
-		"token without the scope":   {a.personalToken(user, "goals:read"), http.StatusForbidden},
+		"token without the scope":   {a.PersonalToken(user, "goals:read"), http.StatusForbidden},
 	} {
 		if r := send(c.token); r.Status != c.status {
 			a.T.Errorf("%s = %d %s, want %d", name, r.Status, r.Body, c.status)
@@ -147,7 +147,7 @@ func (a *App) CheckIdempotentWrite(rdb *MemRedis, user uuid.UUID, w IdempotentWr
 	// The scope is checked before the replay: a token that loses the scope loses
 	// the response it stored itself.
 	path, body = w.New()
-	pat := a.personalToken(user, w.Scopes...)
+	pat := a.PersonalToken(user, w.Scopes...)
 	stored := send(pat)
 	if w.FirstPartyOnly {
 		if stored.Status != http.StatusForbidden {
@@ -173,8 +173,8 @@ func (a *App) CheckIdempotentWrite(rdb *MemRedis, user uuid.UUID, w IdempotentWr
 	}
 }
 
-// personalToken stores a personal access token for user.
-func (a *App) personalToken(user uuid.UUID, scopes ...string) string {
+// PersonalToken stores a personal access token for user.
+func (a *App) PersonalToken(user uuid.UUID, scopes ...string) string {
 	a.T.Helper()
 	token := auth.PATPrefix + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := a.Deps.DB.Exec(context.Background(),

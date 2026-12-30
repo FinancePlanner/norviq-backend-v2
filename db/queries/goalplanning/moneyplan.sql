@@ -92,3 +92,13 @@ FROM budget_plan_items
 WHERE user_id = $1 AND snapshot_id = $2
 GROUP BY pillar
 ORDER BY pillar;
+
+-- name: ListPlanContributions :many
+-- The money logged to some of the user's goals, oldest first. It leaves out
+-- what was recorded before a savings goal started counting, or before a debt's
+-- balance was last given: the goal itself has that already.
+SELECT c.goal_id, c.amount, c.occurred_at FROM financial_goal_contributions c
+JOIN financial_goals g ON g.id = c.goal_id AND g.user_id = c.user_id
+WHERE c.user_id = sqlc.arg(user_id) AND c.goal_id = ANY(sqlc.arg(goal_ids)::uuid[])
+  AND COALESCE(c.created_at, c.occurred_at) >= COALESCE(g.debt_balance_at, g.counting_from, '-infinity'::timestamptz)
+ORDER BY c.occurred_at, c.id;

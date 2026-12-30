@@ -83,6 +83,10 @@ type Querier interface {
 	ListOwnedFinancialGoalsByIDs(ctx context.Context, arg ListOwnedFinancialGoalsByIDsParams) ([]FinancialGoal, error)
 	// Every budget of the user, oldest first.
 	ListPlanBudgets(ctx context.Context, userID uuid.UUID) ([]ListPlanBudgetsRow, error)
+	// The money logged to some of the user's goals, oldest first. It leaves out
+	// what was recorded before a savings goal started counting, or before a debt's
+	// balance was last given: the goal itself has that already.
+	ListPlanContributions(ctx context.Context, arg ListPlanContributionsParams) ([]ListPlanContributionsRow, error)
 	// What a budget plans to spend, own share only, by stored pillar.
 	ListPlannedByPillar(ctx context.Context, arg ListPlannedByPillarParams) ([]ListPlannedByPillarRow, error)
 	ListProposedSuggestions(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalSuggestion, error)

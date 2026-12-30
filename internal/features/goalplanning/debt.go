@@ -46,6 +46,17 @@ func debtMonths(balance, annualRate, payment float64) *int {
 	return nil
 }
 
+// debtInterest is the interest charged on balance during months of payment.
+func debtInterest(balance, annualRate, payment float64, months int) float64 {
+	total := 0.0
+	for month := 1; month <= months && balance > 0; month++ {
+		interest := balance * (annualRate / 12)
+		total += interest
+		balance += interest - payment
+	}
+	return total
+}
+
 // debtBalanceAfter is what is left of balance after months of payment. extra
 // is money logged on top, by month number from 1; money of a month that has
 // not ended yet comes off at the end, without interest.

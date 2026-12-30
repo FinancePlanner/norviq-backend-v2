@@ -12,6 +12,7 @@ import (
 // Enum raw values.
 const (
 	statusActive = "active"
+	statusPaused = "paused"
 
 	roleObservedContribution = "observed_contribution"
 	roleReductionCandidate   = "reduction_candidate"

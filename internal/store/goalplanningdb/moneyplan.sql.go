@@ -217,6 +217,48 @@ func (q *Queries) ListPlanBudgets(ctx context.Context, userID uuid.UUID) ([]List
 	return items, nil
 }
 
+const listPlanContributions = `-- name: ListPlanContributions :many
+SELECT c.goal_id, c.amount, c.occurred_at FROM financial_goal_contributions c
+JOIN financial_goals g ON g.id = c.goal_id AND g.user_id = c.user_id
+WHERE c.user_id = $1 AND c.goal_id = ANY($2::uuid[])
+  AND COALESCE(c.created_at, c.occurred_at) >= COALESCE(g.debt_balance_at, g.counting_from, '-infinity'::timestamptz)
+ORDER BY c.occurred_at, c.id
+`
+
+type ListPlanContributionsParams struct {
+	UserID  uuid.UUID
+	GoalIds []uuid.UUID
+}
+
+type ListPlanContributionsRow struct {
+	GoalID     uuid.UUID
+	Amount     float64
+	OccurredAt time.Time
+}
+
+// The money logged to some of the user's goals, oldest first. It leaves out
+// what was recorded before a savings goal started counting, or before a debt's
+// balance was last given: the goal itself has that already.
+func (q *Queries) ListPlanContributions(ctx context.Context, arg ListPlanContributionsParams) ([]ListPlanContributionsRow, error) {
+	rows, err := q.db.Query(ctx, listPlanContributions, arg.UserID, arg.GoalIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlanContributionsRow{}
+	for rows.Next() {
+		var i ListPlanContributionsRow
+		if err := rows.Scan(&i.GoalID, &i.Amount, &i.OccurredAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPlannedByPillar = `-- name: ListPlannedByPillar :many
 SELECT pillar,
        sum(CASE WHEN split_mode = 'shared' THEN planned_amount * (user_share_percent / 100) ELSE planned_amount END)::double precision AS planned

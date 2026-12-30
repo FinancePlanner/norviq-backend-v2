@@ -35,8 +35,18 @@ func planForProduct(productID string) string {
 }
 
 // upsertEntitlement is DefaultBillingService.upsertEntitlement (and the
-// identical blocks in restore and coupon redemption).
+// identical blocks in restore and coupon redemption). A lifetime coupon is no
+// purchase, so what RevenueCat knows never takes its Pro away.
 func upsertEntitlement(ctx context.Context, q *billingdb.Queries, now time.Time, userID uuid.UUID, level string, subscriptionID *uuid.UUID) error {
+	if level == "free" {
+		lifetime, err := q.HasLifetimeCoupon(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if lifetime {
+			level, subscriptionID = "pro", nil
+		}
+	}
 	ent, err := q.EntitlementByUser(ctx, userID)
 	switch {
 	case err == nil:

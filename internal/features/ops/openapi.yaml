@@ -3305,7 +3305,7 @@ paths:
       operationId: getMarketPressure
       tags: [MarketData]
       summary: Get buying/selling pressure for a symbol
-      description: Relative trading volume vs the 30-session average, recent insider activity (90 days), a 0-100 pressure temperature (50 = balanced), and a relative-volume history series. The insider section is null when unavailable.
+      description: Relative trading volume vs the 30-session average, recent insider activity (90 days), a 0-100 pressure temperature (50 = balanced), and a relative-volume history series. The insider section counts only purchases and sales; it is absent when unavailable or when there were none in the window.
       security:
         - bearerAuth: []
       parameters:

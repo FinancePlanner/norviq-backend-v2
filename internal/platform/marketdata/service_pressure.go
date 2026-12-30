@@ -112,7 +112,8 @@ func (s *Service) Pressure(ctx context.Context, rawSymbol string) (MarketPressur
 	return resp, nil
 }
 
-// pressureInsider degrades to nil (the section hides) on any failure.
+// pressureInsider is nil (the section hides) on any failure, and when the window
+// holds no purchase or sale: the apps would show zeros as "net buying 0".
 func (s *Service) pressureInsider(ctx context.Context, symbol string, now time.Time) *MarketPressureInsider {
 	trades, err := s.FMP.InsiderTrades(ctx, symbol, 0, pressureInsiderFetchLimit)
 	if err != nil {
@@ -151,6 +152,9 @@ func (s *Service) pressureInsider(ctx context.Context, symbol string, now time.T
 			name = *t.ReportingName
 		}
 		out.Notable = append(out.Notable, MarketPressureInsiderTrade{Name: name, Role: t.TypeOfOwner, Side: side, Shares: shares, Date: date})
+	}
+	if out.BuyCount+out.SellCount == 0 {
+		return nil
 	}
 	sort.SliceStable(out.Notable, func(i, j int) bool { return out.Notable[i].Shares > out.Notable[j].Shares })
 	if len(out.Notable) > pressureNotableLimit {

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/store/goalplanningdb"
 
 	"github.com/google/uuid"
@@ -80,7 +81,10 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 		}
 		b.convert.converted = b.convert.converted || convert.approximate()
 		g := plannedGoal{row: row, rate: rate, targetMonth: monthOf(row.TargetDate), saved: value.amount, unpriced: value.unpriced}
-		g.goal.months, g.datePassed = paymentsLeft(open, g.targetMonth)
+		var beforeOpen bool
+		g.goal.months, beforeOpen = paymentsLeft(open, g.targetMonth)
+		// The open month can be the next one, and this month still has days left.
+		g.datePassed = beforeOpen && portfolio.StartOfDay(row.TargetDate).Before(portfolio.StartOfDay(b.now))
 		g.fill(open, money)
 		goals = append(goals, g)
 	}

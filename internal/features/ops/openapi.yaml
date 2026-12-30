@@ -12449,21 +12449,21 @@ components:
         months that have one.
       required: [amount, monthlyIncome, incomeSource, incomeConfirmedAt, askIncomeAgain, monthlySpending, spendingSource, futureYou, yearlyCostsNotInSpending, guess, guessDifference, monthsUsed, monthsWithoutSpending, monthsWithoutRate, monthsWithAmountTooLarge, monthsWithGuessedCurrency]
       properties:
-        amount: { type: number, format: double, nullable: true, description: "monthlyIncome less monthlySpending and yearlyCostsNotInSpending. It can be negative. Null while the income or the spending is unknown." }
+        amount: { type: number, format: double, nullable: true, description: "monthlyIncome less monthlySpending and yearlyCostsNotInSpending, if there is any. It can be negative. Null while the income or the spending is unknown." }
         monthlyIncome: { type: number, format: double, nullable: true, description: "Null when none was entered and no budget has a salary above 0" }
         incomeSource: { type: string, nullable: true, enum: [budget, entered, null], description: "budget is the average salary of the budgets, entered is the user's own figure. Null while the income is unknown." }
         incomeConfirmedAt: { type: string, format: date-time, nullable: true, description: When the user last entered or confirmed the income. Null without an entered income. }
         askIncomeAgain: { type: boolean, description: The income was never confirmed or more than twelve months ago }
         monthlySpending: { type: number, format: double, nullable: true, description: "Without the money put into the pillar Future You. Null when none was entered and no finished month can be used." }
         spendingSource: { type: string, nullable: true, enum: [recorded, entered, null], description: "recorded is the average of the expenses, entered is the user's own figure. Null while the spending is unknown." }
-        futureYou: { type: number, format: double, description: What went into the pillar Future You in an average month. It is not part of the spending. }
-        yearlyCostsNotInSpending: { type: number, format: double, description: "A twelfth of the yearly costs of months that were not used, which the recorded spending cannot contain. 0 with entered spending." }
+        futureYou: { type: number, format: double, nullable: true, description: What went into the pillar Future You in an average month. It is not part of the spending. Null when monthsUsed is empty. }
+        yearlyCostsNotInSpending: { type: number, format: double, nullable: true, description: "A twelfth of the yearly costs of months that were not used, which the recorded spending cannot contain. 0 with entered spending. Null when monthsUsed is empty." }
         guess: { type: number, format: double, nullable: true, description: What the user guessed is left in a month. Null when there is no guess. }
         guessDifference: { type: number, format: double, nullable: true, description: amount less guess. Null when one of them is. }
         monthsUsed: { type: array, items: { type: string }, description: The finished months that have expenses and were counted }
         monthsWithoutSpending: { type: array, items: { type: string }, description: Finished months without any expense. They are not counted. }
         monthsWithoutRate: { type: array, items: { type: string }, description: Months with expenses in a currency without an exchange rate. They are not counted. }
-        monthsWithAmountTooLarge: { type: array, items: { type: string }, description: "Months with an amount above 1000000000000. A finished month whose spending or salary is that large is not counted and is in no other list. Without a salary in the months used, an earlier month or the current one is here when its salary was passed over. The month of the budget that would be typicalMonth is here when a planned amount or its salary is that large; if only a planned amount is, the month still counts." }
+        monthsWithAmountTooLarge: { type: array, items: { type: string }, description: "Months with an amount above 1000000000000. A finished month whose spending or salary is that large is not counted and is in no other list. Without a salary in the months used, an earlier month or the current one is here when its salary was passed over. The month of the budget that would be typicalMonth is here when a planned amount or its salary is that large. A month that is here only for a planned amount is still counted, unless it is the current one, is before the last twelve finished months, or is also in monthsWithoutSpending or monthsWithoutRate." }
         monthsWithGuessedCurrency: { type: array, items: { type: string }, description: "Months without a budget. Their expenses are taken to be in the currency of the nearest budget, or of the plan if there is none." }
     MoneyPlanGoal:
       type: object
@@ -12481,8 +12481,8 @@ components:
         savedAtMonthStart: { type: number, format: double, description: "What was saved when the open month began. For a debt it is what was paid off by then. For an invested goal it is what its holdings are worth today, because no earlier value is stored, so it moves with the prices during the month and already contains what was logged." }
         loggedThisMonth: { type: number, format: double, description: Money logged with a date in the open month or later }
         targetMonth: { type: string, example: "2027-12" }
-        monthsLeft: { type: integer, minimum: 1, maximum: 1200, description: "Payments from the open month to targetMonth, both included. 1 when the date has passed." }
-        datePassed: { type: boolean, description: targetMonth is before the open month }
+        monthsLeft: { type: integer, minimum: 1, maximum: 1200, description: "Payments from the open month to targetMonth, both included. 1 when targetMonth is before the open month." }
+        datePassed: { type: boolean, description: "The target date is over, in UTC, and targetMonth is before the open month. It is false for a date still to come, also when the open month is already the next one." }
         complete: { type: boolean, description: The goal needs no more money }
         monthlyNeed: { type: number, format: double, description: "The level payment that completes the goal by its date. For a debt it comes on top of the minimum payment. 0 for a complete goal." }
         thisMonth: { type: number, format: double, nullable: true, description: What the goal gets in the open month of the money available. Null while that is unknown. }
@@ -12501,10 +12501,10 @@ components:
       properties:
         balance: { type: number, format: double, description: "What is owed at the start of the open month, worked out from the last balance given. Less the goal's loggedThisMonth it is roughly what is owed now." }
         minimumPayment: { type: number, format: double, description: The minimum payment. It is part of the spending and not of the plan's money. }
-        payment: { type: number, format: double, description: minimumPayment and newMoney }
+        payment: { type: number, format: double, description: "minimumPayment and newMoney, or 0 when nothing is owed" }
         newMoney: { type: number, format: double, description: "What comes on top of the minimum, the goal's monthlyNeed" }
         interest: { type: number, format: double, description: "In total, until the debt is cleared with payment" }
-        monthsOnMinimum: { type: integer, nullable: true, description: Payments until the minimum alone clears the debt. Null when it never does. }
+        monthsOnMinimum: { type: integer, nullable: true, description: Payments until the minimum alone clears the debt. 0 when nothing is owed. Null when it never does. }
         interestOnMinimum: { type: number, format: double, nullable: true, description: "In total, paying only the minimum. Null when that never clears the debt." }
         neverClearsOnMinimum: { type: boolean, description: "The minimum does not cover the interest, or takes more than 1200 months" }
     MoneyPlanParkedGoal:

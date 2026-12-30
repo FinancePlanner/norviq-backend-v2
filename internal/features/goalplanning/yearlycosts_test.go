@@ -134,7 +134,7 @@ func TestYearlyCostsInThePlan(t *testing.T) {
 	noRate := a.cost(costBody("Visa", 240, "USD", 5))
 
 	p := a.plan()
-	wantNumber(t, "not in the spending", &p.RealNumber.YearlyCostsNotInSpending, 50)
+	wantNumber(t, "not in the spending", p.RealNumber.YearlyCostsNotInSpending, 50)
 	wantNumber(t, "real number", p.RealNumber.Amount, 3000-2400-50)
 	wantList(t, "missing currencies", p.MissingCurrencies, "USD")
 	if p.TypicalMonth == nil {

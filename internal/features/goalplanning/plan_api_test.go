@@ -245,7 +245,7 @@ func TestPlanSarah(t *testing.T) {
 	wantText(t, "income source", real.IncomeSource, "budget")
 	wantNumber(t, "spending", real.MonthlySpending, 2746)
 	wantText(t, "spending source", real.SpendingSource, "recorded")
-	wantNumber(t, "Future You", &real.FutureYou, 300)
+	wantNumber(t, "Future You", real.FutureYou, 300)
 	wantNumber(t, "guess", real.Guess, 700)
 	wantNumber(t, "guess difference", real.GuessDifference, -186)
 	wantText(t, "income confirmed at", real.IncomeConfirmedAt, "null")
@@ -493,6 +493,37 @@ func TestPlanDebtWithAHighMinimum(t *testing.T) {
 	wantText(t, "finish", g.FinishMonth, "2027-06")
 }
 
+// A debt that is cleared costs nothing any more, not even its minimum. Less
+// than half a cent counts as cleared.
+func TestPlanDebtThatIsCleared(t *testing.T) {
+	a := entered(t, "", 500)
+	balances := map[string]float64{"Cleared": 0, "Nearly": 0.004}
+	for _, name := range []string{"Cleared", "Nearly"} {
+		body := by("2027-12-31", debtBody(name, 2400, 60, 0))
+		id := a.goal(body)
+		body["debtBalance"] = balances[name]
+		a.put(a.token, id, body)
+	}
+	p := a.plan()
+	if len(p.Goals) != 2 {
+		t.Fatalf("goals %+v", p.Goals)
+	}
+	for _, g := range p.Goals {
+		if !g.Complete || g.Debt == nil || g.Debt.Balance != balances[g.Name] {
+			t.Fatalf("%s: %+v, debt %+v", g.Name, g, g.Debt)
+		}
+		wantNumber(t, g.Name+": minimum", &g.Debt.MinimumPayment, 60)
+		wantNumber(t, g.Name+": payment", &g.Debt.Payment, 0)
+		wantNumber(t, g.Name+": new money", &g.Debt.NewMoney, 0)
+		wantNumber(t, g.Name+": interest", &g.Debt.Interest, 0)
+		wantText(t, g.Name+": months on the minimum", g.Debt.MonthsOnMinimum, "0")
+		wantText(t, g.Name+": interest on the minimum", g.Debt.InterestOnMinimum, "0")
+		if g.Debt.NeverClearsOnMinimum {
+			t.Errorf("%s: never clears", g.Name)
+		}
+	}
+}
+
 func TestPlanBeforeSetUp(t *testing.T) {
 	a := newPlanAPI(t, "")
 	before := a.fingerprints()
@@ -502,7 +533,7 @@ func TestPlanBeforeSetUp(t *testing.T) {
 		`"isSetUp":false,"needs":["income","spending","goals"],"openMonth":"2027-01","openUntil":"2027-02-07",` +
 		`"firstPaymentMonth":"2027-01","fundingOrder":"nearest_first","realNumber":{"amount":null,"monthlyIncome":null,` +
 		`"incomeSource":null,"incomeConfirmedAt":null,"askIncomeAgain":true,"monthlySpending":null,"spendingSource":null,` +
-		`"futureYou":0,"yearlyCostsNotInSpending":0,"guess":null,"guessDifference":null,"monthsUsed":[],` +
+		`"futureYou":null,"yearlyCostsNotInSpending":null,"guess":null,"guessDifference":null,"monthsUsed":[],` +
 		`"monthsWithoutSpending":["2025-12","2026-01","2026-02","2026-03","2026-04","2026-05","2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"],` +
 		`"monthsWithoutRate":[],"monthsWithAmountTooLarge":[],"monthsWithGuessedCurrency":[]},"extraPerMonth":0,"available":null,"need":null,` +
 		`"difference":null,"coveragePercent":null,"extraToCover":null,"goals":[],"parked":[],"leftOut":[],` +
@@ -516,6 +547,22 @@ func TestPlanBeforeSetUp(t *testing.T) {
 		t.Errorf("plan  %s\nwant %s", r.Body, want)
 	}
 	a.expectNothingWritten(before)
+}
+
+// What the records would say stays unknown until a month of them is used, also
+// when the user's own figures make the real number known.
+func TestPlanWithoutAUsedMonth(t *testing.T) {
+	a := entered(t, "", 500)
+	a.cost(costBody("Holiday", 600, "EUR", 8))
+	real := a.plan().RealNumber
+	wantNumber(t, "real number", real.Amount, 500)
+	wantText(t, "Future You", real.FutureYou, "null")
+	wantText(t, "yearly costs not in the spending", real.YearlyCostsNotInSpending, "null")
+
+	a.spent("2026-11-10", "fun", 100)
+	real = a.plan().RealNumber
+	wantText(t, "Future You with a month", real.FutureYou, "0")
+	wantText(t, "yearly costs not in the entered spending", real.YearlyCostsNotInSpending, "0")
 }
 
 // Without income or spending the goals still say what they need.
@@ -691,8 +738,8 @@ func TestPlanWithRecordsTooLarge(t *testing.T) {
 			r := p.RealNumber
 			wantNumber(t, "real number", r.Amount, 504)
 			wantNumber(t, "spending", r.MonthlySpending, 2746)
-			wantNumber(t, "future you", &r.FutureYou, 300)
-			wantNumber(t, "yearly costs not in spending", &r.YearlyCostsNotInSpending, 10)
+			wantNumber(t, "future you", r.FutureYou, 300)
+			wantNumber(t, "yearly costs not in spending", r.YearlyCostsNotInSpending, 10)
 			wantList(t, "needs", p.Needs)
 			wantList(t, "months with an amount too large", r.MonthsWithAmountTooLarge, bad)
 			wantList(t, "months used", r.MonthsUsed, eleven...)
@@ -706,7 +753,7 @@ func TestPlanWithRecordsTooLarge(t *testing.T) {
 			p = a.save(map[string]any{"monthlyIncome": 3000})
 			r = p.RealNumber
 			wantNumber(t, "real number with an income", r.Amount, 244)
-			wantNumber(t, "future you with an income", &r.FutureYou, 300)
+			wantNumber(t, "future you with an income", r.FutureYou, 300)
 			wantList(t, "months with an amount too large, with an income", r.MonthsWithAmountTooLarge, bad)
 			wantList(t, "months used with an income", r.MonthsUsed, eleven...)
 		})
@@ -1251,6 +1298,36 @@ func TestPlanGoalDatePassed(t *testing.T) {
 	wantNumber(t, "need", &g.MonthlyNeed, 300)
 	wantText(t, "finish", g.FinishMonth, "2027-02")
 	wantText(t, "late", g.Late, "true")
+}
+
+// A plan made on the first days of a month starts with the next one, so a date
+// in this month is before the open month without being over.
+func TestPlanGoalDateOfThisMonth(t *testing.T) {
+	a := newPlanAPI(t, "")
+	a.atDay("2027-01-02")
+	a.goal(by("2027-01-20", savingsBody("Japan", 300, 0)))
+	for day, passed := range map[string]bool{
+		"2027-01-02": false, "2027-01-19": false, "2027-01-20": false, "2027-01-21": true, "2027-01-25": true,
+	} {
+		a.atDay(day)
+		p := a.plan()
+		g := goalsNamed(t, p, "Japan")[0]
+		if p.OpenMonth != "2027-02" || g.DatePassed != passed || g.MonthsLeft != 1 {
+			t.Errorf("%s: open month %s, date passed %v, months left %d; want 2027-02, %v, 1", day, p.OpenMonth, g.DatePassed, g.MonthsLeft, passed)
+		}
+	}
+}
+
+// The payment of an open month can still be made after a date in it.
+func TestPlanGoalDateOfTheOpenMonth(t *testing.T) {
+	a := newPlanAPI(t, "")
+	a.save(map[string]any{"firstPaymentMonth": "2026-12"})
+	a.goal(by("2026-12-31", savingsBody("Japan", 300, 0)))
+	a.atDay("2027-01-02")
+	p := a.plan()
+	if g := goalsNamed(t, p, "Japan")[0]; p.OpenMonth != "2026-12" || g.DatePassed || g.MonthsLeft != 1 {
+		t.Errorf("open month %s, goal %+v", p.OpenMonth, g)
+	}
 }
 
 func TestPlanNegativeSurplus(t *testing.T) {

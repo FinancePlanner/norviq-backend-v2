@@ -65,7 +65,8 @@ type Plan struct {
 	YearlyCosts       []YearlyCost  `json:"yearlyCosts"`
 }
 
-// RealNumber is what is left in an average month.
+// RealNumber is what is left in an average month. FutureYou and
+// YearlyCostsNotInSpending are null when no month is used.
 type RealNumber struct {
 	Amount                    *float64 `json:"amount"`
 	MonthlyIncome             *float64 `json:"monthlyIncome"`
@@ -74,8 +75,8 @@ type RealNumber struct {
 	AskIncomeAgain            bool     `json:"askIncomeAgain"`
 	MonthlySpending           *float64 `json:"monthlySpending"`
 	SpendingSource            *string  `json:"spendingSource"`
-	FutureYou                 float64  `json:"futureYou"`
-	YearlyCostsNotInSpending  float64  `json:"yearlyCostsNotInSpending"`
+	FutureYou                 *float64 `json:"futureYou"`
+	YearlyCostsNotInSpending  *float64 `json:"yearlyCostsNotInSpending"`
 	Guess                     *float64 `json:"guess"`
 	GuessDifference           *float64 `json:"guessDifference"`
 	MonthsUsed                []string `json:"monthsUsed"`
@@ -106,7 +107,7 @@ type PlanGoal struct {
 	LoggedThisMonth            float64   `json:"loggedThisMonth"`
 	TargetMonth                string    `json:"targetMonth"`
 	MonthsLeft                 int       `json:"monthsLeft"`
-	DatePassed                 bool      `json:"datePassed"`
+	DatePassed                 bool      `json:"datePassed"` // the date is over, and its month is before the open one
 	Complete                   bool      `json:"complete"`
 	MonthlyNeed                float64   `json:"monthlyNeed"`
 	ThisMonth                  *float64  `json:"thisMonth"`
@@ -123,7 +124,8 @@ type PlanGoal struct {
 // PlanDebt is what clearing a debt by its date costs, next to paying only the
 // minimum. NewMoney is the part of Payment above the minimum. Balance is what is
 // owed at the start of the open month, so Balance less the goal's
-// LoggedThisMonth is roughly what is owed now.
+// LoggedThisMonth is roughly what is owed now. Of a cleared debt only the
+// balance and the minimum are not 0.
 type PlanDebt struct {
 	Balance              float64  `json:"balance"`
 	MinimumPayment       float64  `json:"minimumPayment"`
@@ -233,14 +235,15 @@ func realNumberDTO(r realNumber, b *planBasis) RealNumber {
 		Amount: r.amount, MonthlyIncome: r.income, MonthlySpending: r.spending,
 		IncomeConfirmedAt:         timestampPtr(confirmed),
 		AskIncomeAgain:            confirmed == nil || addMonths(*confirmed, incomeConfirmedMonths).Before(b.now),
-		FutureYou:                 r.futureYou,
-		YearlyCostsNotInSpending:  r.yearlyNotInSpending,
 		Guess:                     b.settings.GuessMonthly,
 		MonthsUsed:                monthList(r.monthsUsed),
 		MonthsWithoutSpending:     monthList(r.monthsWithoutSpending),
 		MonthsWithoutRate:         monthList(r.monthsWithoutRate),
 		MonthsWithAmountTooLarge:  monthList(r.monthsWithAmountTooLarge),
 		MonthsWithGuessedCurrency: monthList(r.monthsWithGuessedCurrency),
+	}
+	if len(r.monthsUsed) > 0 {
+		out.FutureYou, out.YearlyCostsNotInSpending = &r.futureYou, &r.yearlyNotInSpending
 	}
 	source := func(value *float64, entered bool, otherwise string) *string {
 		if value == nil {
@@ -319,6 +322,10 @@ func (g planGoal) debtPlanInterest(newMoney float64) float64 {
 }
 
 func (g planGoal) debtDTO() *PlanDebt {
+	if g.complete() {
+		// Nothing is owed, so nothing is paid any more, not even the minimum.
+		return &PlanDebt{Balance: g.balance, MinimumPayment: g.minimum, MonthsOnMinimum: intPtr(0), InterestOnMinimum: new(float64)}
+	}
 	newMoney := g.monthlyNeed()
 	out := &PlanDebt{
 		Balance: g.balance, MinimumPayment: g.minimum, Payment: g.minimum + newMoney, NewMoney: newMoney,

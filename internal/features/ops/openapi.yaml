@@ -2549,6 +2549,65 @@ paths:
           description: Token lacks the market:read scope
         '404':
           description: The feature is off
+  /v1/market/share/comparison:
+    get:
+      operationId: getCompanyComparisonImage
+      tags: [MarketData]
+      summary: Two or three companies side by side as an image to post
+      description: >-
+        A 1080×1350 PNG with each company's market value, its revenue, net
+        income and operating profit of the last twelve months (from its SEC
+        filings), forward P/E and price to sales. The best and the worst value
+        of a row are marked. Only companies that report to the SEC in US
+        dollars are covered. A company whose main figures are missing or in
+        doubt is refused; the image is never half filled. The first request for
+        a company may take some seconds. The image is the same for every
+        caller; send `If-None-Match` to avoid downloading it again. At most 10
+        requests a minute.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: symbols
+          in: query
+          required: true
+          description: Two or three different stock symbols, separated by commas. The image keeps their order.
+          schema:
+            type: string
+            example: NVDA,AMD
+        - name: lang
+          in: query
+          description: Language of the texts. Anything unknown is English.
+          schema:
+            type: string
+            enum: [en, pt-PT]
+            default: en
+      responses:
+        '200':
+          description: OK
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: The image has not changed
+        '400':
+          description: Not two or three different symbols (code `comparison_symbols`)
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '422':
+          description: >-
+            A company is not covered (code `comparison_not_covered`);
+            `details.symbol` names it. Its main figures are missing, in doubt
+            or restated since its last annual report
+        '429':
+          description: Too many requests
+        '502':
+          description: Company figures or current prices of one trading day are temporarily unavailable
+        '503':
+          description: Too many images are being drawn; try again shortly
   /v1/market/share/{card}:
     get:
       operationId: getMarketShareImage

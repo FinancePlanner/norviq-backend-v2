@@ -35,6 +35,7 @@ type session struct {
 	day     string // yyyy-MM-dd, New York
 	fetched time.Time
 	rows    []marketdata.LargeCapMover
+	over    bool // the day has ended, though fetched is earlier
 }
 
 // newestSession keeps the rows of the newest trading day in snap: a name
@@ -65,7 +66,7 @@ func (s session) dateLine(w words) string {
 		return w.closeOf(s.day)
 	}
 	line := marketbrief.LongDate(s.day, w.lang) + ", " + s.fetched.Format("15:04") + " " + w.newYork
-	if s.fetched.Before(end) {
+	if s.fetched.Before(end) && !s.over {
 		line += ", " + w.marketOpen
 	}
 	return line
@@ -143,6 +144,7 @@ type words struct {
 	closePrefix, newYork, marketOpen  string
 	bands                             map[marketmood.Band]string
 	periods                           map[string]string
+	comparison                        comparisonWords
 }
 
 func (w words) closeOf(day string) string {
@@ -173,7 +175,8 @@ func wordsFor(lang string) words {
 }
 
 var wordsEN = words{
-	lang: marketbrief.LanguageEn, edition: "US stocks",
+	comparison: comparisonEN,
+	lang:       marketbrief.LanguageEn, edition: "US stocks",
 	moodTitle: "Market mood", heatmapTitle: "Heat map", moversTitle: "Top movers",
 	moodNote:    "Describes the market at this close. It does not predict it. Not financial advice.",
 	heatmapNote: "Among the 150 largest US companies. Size is market value, color is the day’s change. Not financial advice.",
@@ -191,7 +194,8 @@ var wordsEN = words{
 }
 
 var wordsPT = words{
-	lang: marketbrief.LanguagePtPT, edition: "Ações dos EUA",
+	comparison: comparisonPT,
+	lang:       marketbrief.LanguagePtPT, edition: "Ações dos EUA",
 	moodTitle: "Sentimento do mercado", heatmapTitle: "Mapa de calor", moversTitle: "Maiores variações",
 	moodNote:    "Descreve o mercado neste fecho. Não o prevê. Não é aconselhamento financeiro.",
 	heatmapNote: "Entre as 150 maiores empresas dos EUA. O tamanho é o valor de mercado, a cor é a variação do dia. Não é aconselhamento financeiro.",

@@ -118,7 +118,7 @@ func drawComparison(s Surface, b *ComparisonBody, left, top, right, bottom float
 		x := xOf(i)
 		cx := x + float64(colW/2)
 		drawCompanyMark(s, c, cx-comparisonPlate/2, top)
-		s.Text(cx, nameBase, SansSemiBold, ns, Dark.Text, Wrap(s, SansSemiBold, ns, colW, names[i], 1)[0], AlignCenter)
+		s.Text(cx, nameBase, SansSemiBold, ns, Dark.Text, strings.Join(Wrap(s, SansSemiBold, ns, colW, names[i], 1), ""), AlignCenter)
 		s.Text(cx, symbolBase, SansMedium, symbolSize, Dark.Muted, fitLine(s, symbolSize, colW, c.Symbol), AlignCenter)
 		s.Text(cx, valueBase, SansSemiBold, vs, Dark.Text, c.Value, AlignCenter)
 		s.Text(cx, labelBase, SansMedium, labelSize, Dark.Muted, fitLine(s, labelSize, colW, c.ValueLabel), AlignCenter)
@@ -220,13 +220,15 @@ func drawCompanyMark(s Surface, c *ComparisonCompany, x, y float64) {
 		s.Text(x+comparisonPlate/2, y+comparisonPlate/2+size*capHeight/2, SansSemiBold, size, Dark.Text, c.Initial, AlignCenter)
 		return
 	}
-	s.FillRect(x, y, comparisonPlate, comparisonPlate, color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF})
 	w, h := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
 	// A logo that brings its own background fills the plate; one without needs
 	// air around it.
 	inset := 0.0
 	if _, _, _, a := img.At(img.Bounds().Min.X, img.Bounds().Min.Y).RGBA(); a < 0xFFFF {
 		inset = 10
+	}
+	if inset > 0 || w != h {
+		s.FillRect(x, y, comparisonPlate, comparisonPlate, color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF})
 	}
 	k := (comparisonPlate - 2*inset) / max(w, h)
 	w, h = float64(w*k), float64(h*k)

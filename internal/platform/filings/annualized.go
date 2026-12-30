@@ -10,7 +10,7 @@ import (
 // The tags companies state these figures under, in order of preference.
 var (
 	revenueTags = []string{
-		"Revenues",
+		TagRevenues,
 		TagNetOfInterest,
 		"RevenueFromContractWithCustomerExcludingAssessedTax",
 		"RevenueFromContractWithCustomerIncludingAssessedTax",
@@ -23,9 +23,11 @@ var (
 	operatingTags = []string{"OperatingIncomeLoss"}
 )
 
-// TagNetOfInterest is a bank's total revenue; TagProfitLoss includes the part
+// TagRevenues is a company's stated total and TagNetOfInterest a bank's;
+// TagProfitLoss includes the part
 // of the profit that belongs to other owners.
 const (
+	TagRevenues      = "Revenues"
 	TagNetOfInterest = "RevenuesNetOfInterestExpense"
 	TagProfitLoss    = "ProfitLoss"
 )

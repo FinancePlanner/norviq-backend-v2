@@ -180,3 +180,11 @@ func TestRenderComparison(t *testing.T) {
 		t.Errorf("%d×%d, %v", cfg.Width, cfg.Height, err)
 	}
 }
+
+func TestComparisonWithoutNames(t *testing.T) {
+	m := sampleComparison(2)
+	m.Comparison.Companies[0].Name = " "
+	if _, err := RenderMarket(m); err != nil {
+		t.Error(err)
+	}
+}

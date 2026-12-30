@@ -226,7 +226,7 @@ type closeMonthInput struct {
 
 // ClosedMonth is what closing a month did, and the plan after it. Logged has the
 // goals that got money. Unallocated, in the plan's currency, is what no goal
-// could take. It is not logged.
+// took: more than they need, or too little to split. It is not logged.
 type ClosedMonth struct {
 	Month       string        `json:"month"`
 	Logged      []LoggedMoney `json:"logged"`

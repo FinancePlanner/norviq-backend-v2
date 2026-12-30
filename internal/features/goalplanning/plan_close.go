@@ -141,7 +141,7 @@ func roundMoney(amount float64, currency string) float64 {
 // goal's currency and rounded; unallocated is in currency, the plan's. What
 // rounding leaves goes to the goals that are paid, as far as they need it, the
 // one paid last first. It stays in unallocated when it is too little to add to
-// any part. Without a conversion the parts and unallocated add up to amount.
+// a part of a goal that is paid. Without a conversion the parts and unallocated add up to amount.
 func shareOut(goals []plannedGoal, amount float64, currency string, order fundingOrder) (parts []float64, unallocated float64) {
 	engine, earlier := make([]planGoal, len(goals)), make([]earlierMoney, len(goals))
 	var fixed, others []int

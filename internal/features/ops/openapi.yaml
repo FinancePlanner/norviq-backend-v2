@@ -12783,7 +12783,7 @@ components:
               goalId: { type: string, format: uuid }
               amount: { type: number, format: double, description: "In currency, rounded to its smallest amount" }
               currency: { type: string, description: The goal's own currency }
-        unallocated: { type: number, format: double, description: "The part of the amount that no goal could take, in the currency of the plan. It is not logged to any goal." }
+        unallocated: { type: number, format: double, description: "The part of the amount that no goal took, in the currency of the plan: more than the goals need, or too little to split. It is not logged to any goal." }
         plan: { $ref: '#/components/schemas/MoneyPlan' }
     MoneyPlanPreviewInput:
       type: object

@@ -344,6 +344,8 @@ func AllJobs() []Job {
 		marketbrief.Job{},
 		// Daily market mood score and its alerts (also needs MARKET_MOOD_ENABLED).
 		marketmood.Job{},
+		// Public comparisons: fresh figures after each trading day.
+		marketshare.RefreshJob{},
 		// Bank reconcile sync (bank_sync_job).
 		banking.SyncJob{},
 		// IBKR daily sync (ibkr_sync_job).

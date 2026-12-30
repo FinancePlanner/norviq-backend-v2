@@ -52,6 +52,9 @@ type exportFile struct {
 // exportCache is an LRU of rendered exports with a single-flight fill: ten
 // readers of a cold key cost one render. Stored bytes are never modified.
 type exportCache struct {
+	// turn lets one render of this cache run at a time; nil when any number of
+	// them may take a slot.
+	turn   chan struct{}
 	mu     sync.Mutex
 	max    int
 	order  *list.List // front = most recent; values are *exportEntry
@@ -119,6 +122,14 @@ func (c *exportCache) fill(ctx context.Context, key string, render func() (expor
 		}
 		wait := time.NewTimer(exportFillTimeout)
 		defer wait.Stop()
+		if c.turn != nil {
+			select {
+			case c.turn <- struct{}{}:
+				defer func() { <-c.turn }()
+			case <-wait.C:
+				return nil, errRendererBusy()
+			}
+		}
 		select {
 		case renderSlots <- struct{}{}:
 		case <-wait.C:
@@ -170,6 +181,14 @@ type RenderCache struct{ c *exportCache }
 // NewRenderCache keeps at most size rendered images.
 func NewRenderCache(size int, logger *slog.Logger) *RenderCache {
 	return &RenderCache{c: newExportCache(size, logger)}
+}
+
+// NewPublicRenderCache is a RenderCache for images that anyone can ask for. It
+// draws one at a time, so visitors never hold every render slot.
+func NewPublicRenderCache(size int, logger *slog.Logger) *RenderCache {
+	r := NewRenderCache(size, logger)
+	r.c.turn = make(chan struct{}, 1)
+	return r
 }
 
 // PNG returns the cached image for key, or renders it once however many

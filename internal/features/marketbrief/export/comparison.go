@@ -117,7 +117,7 @@ func drawComparison(s Surface, b *ComparisonBody, left, top, right, bottom float
 		c := &b.Companies[i]
 		x := xOf(i)
 		cx := x + float64(colW/2)
-		drawCompanyMark(s, c, cx-comparisonPlate/2, top)
+		drawCompanyMark(s, c, cx-comparisonPlate/2, top, comparisonPlate)
 		s.Text(cx, nameBase, SansSemiBold, ns, Dark.Text, strings.Join(Wrap(s, SansSemiBold, ns, colW, names[i], 1), ""), AlignCenter)
 		s.Text(cx, symbolBase, SansMedium, symbolSize, Dark.Muted, fitLine(s, symbolSize, colW, c.Symbol), AlignCenter)
 		s.Text(cx, valueBase, SansSemiBold, vs, Dark.Text, c.Value, AlignCenter)
@@ -209,15 +209,16 @@ func drawComparisonRow(s Surface, r *ComparisonRow, c comparisonColumns, y, h fl
 
 // drawCompanyMark draws the logo, whole and centered on its plate, or the
 // company's initial.
-func drawCompanyMark(s Surface, c *ComparisonCompany, x, y float64) {
+func drawCompanyMark(s Surface, c *ComparisonCompany, x, y, plate float64) {
+	scale := plate / comparisonPlate
 	var img image.Image
 	if len(c.Logo) > 0 {
 		img, _, _ = image.Decode(bytes.NewReader(c.Logo))
 	}
 	if img == nil || img.Bounds().Empty() {
-		s.FillRect(x, y, comparisonPlate, comparisonPlate, Dark.Elevated)
-		const size = 46.0
-		s.Text(x+comparisonPlate/2, y+comparisonPlate/2+size*capHeight/2, SansSemiBold, size, Dark.Text, c.Initial, AlignCenter)
+		s.FillRect(x, y, plate, plate, Dark.Elevated)
+		size := float64(46 * scale)
+		s.Text(x+float64(plate/2), y+float64(plate/2)+float64(size*capHeight/2), SansSemiBold, size, Dark.Text, c.Initial, AlignCenter)
 		return
 	}
 	w, h := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
@@ -225,12 +226,12 @@ func drawCompanyMark(s Surface, c *ComparisonCompany, x, y float64) {
 	// air around it.
 	inset := 0.0
 	if _, _, _, a := img.At(img.Bounds().Min.X, img.Bounds().Min.Y).RGBA(); a < 0xFFFF {
-		inset = 10
+		inset = float64(10 * scale)
 	}
 	if inset > 0 || w != h {
-		s.FillRect(x, y, comparisonPlate, comparisonPlate, color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF})
+		s.FillRect(x, y, plate, plate, color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF})
 	}
-	k := (comparisonPlate - 2*inset) / max(w, h)
+	k := (plate - float64(2*inset)) / max(w, h)
 	w, h = float64(w*k), float64(h*k)
-	s.Image(img, x+float64((comparisonPlate-w)/2), y+float64((comparisonPlate-h)/2), w, h)
+	s.Image(img, x+float64((plate-w)/2), y+float64((plate-h)/2), w, h)
 }

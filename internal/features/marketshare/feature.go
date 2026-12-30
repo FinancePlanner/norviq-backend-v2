@@ -44,12 +44,15 @@ const cacheSize = 12
 // cache of their own so that they cannot push out the cards.
 const comparisonCacheSize = 24
 
+// publicCacheSize is for the public ones, which have four images each.
+const publicCacheSize = 48
+
 // LargeCapSource prices the US large caps (marketdata.Service).
 type LargeCapSource interface {
 	LargeCaps(ctx context.Context) (marketdata.LargeCapSnapshot, error)
 }
 
-// Feature mounts GET /v1/market/share/:card.
+// Feature mounts GET /v1/market/share/:card and /v1/public/comparisons.
 type Feature struct {
 	// Prices defaults to the shared market data service (tests).
 	Prices LargeCapSource
@@ -72,36 +75,24 @@ func (Feature) Name() string { return "marketshare" }
 
 // Register implements server.Feature.
 func (f Feature) Register(d *server.Deps, r *server.Routes) error {
-	if f.Prices == nil || f.Companies == nil {
-		svc, err := market.SharedService(d)
-		if err != nil {
-			return err
-		}
-		if f.Prices == nil {
-			f.Prices = svc
-		}
-		if f.Companies == nil {
-			f.Companies = svc
-		}
+	src, err := f.sources(d)
+	if err != nil {
+		return err
 	}
-	store := cache.New(d.Redis, "market share", d.Logger)
-	if f.Reports == nil {
-		s, err := config.Load[settings]()
-		if err != nil {
+	if f.Prices == nil {
+		if f.Prices, err = market.SharedService(d); err != nil {
 			return err
 		}
-		f.Reports = filings.New(filings.Settings{
-			SEC: edgar.New(edgar.Settings{UserAgent: s.SECUserAgent}), Cache: store, Logger: d.Logger,
-		})
 	}
 	if f.Now == nil {
 		f.Now = time.Now
 	}
 	h := &handlers{
-		d: d, prices: f.Prices, mood: f.Mood, companies: f.Companies, reports: f.Reports, now: f.Now, logger: d.Logger,
-		logos:       newLogos(f.LogoTransport, store, d.Logger),
+		d: d, prices: f.Prices, mood: f.Mood, src: src, now: f.Now, logger: d.Logger,
+		logos:       newLogos(f.LogoTransport, newStore(d), d.Logger),
 		cache:       marketbrief.NewRenderCache(cacheSize, d.Logger),
 		comparisons: marketbrief.NewRenderCache(comparisonCacheSize, d.Logger),
+		public:      marketbrief.NewPublicRenderCache(publicCacheSize, d.Logger),
 	}
 	g := r.V1.Group("/market/share",
 		d.Limiter.Limit(100, 60*time.Second, "ratelimit:market"),
@@ -111,20 +102,51 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	)
 	g.GET("/:card", h.show)
 	g.GET("/"+cardComparison, h.comparison, d.Limiter.Limit(10, 60*time.Second, "ratelimit:market-comparison"))
+
+	// Without an account, so the limit is per address: the visitor's when the
+	// web app hands it on, else one for everybody behind the same proxy.
+	public := r.V1.Group("/public/comparisons/:symbols", d.Limiter.Limit(600, 60*time.Second, "ratelimit:public-comparison"))
+	public.GET("", h.publicShow)
+	public.GET("/image", h.publicImage)
 	return nil
 }
 
-type handlers struct {
-	d         *server.Deps
-	prices    LargeCapSource
-	mood      marketmood.Feature
-	companies CompanySource
-	reports   ReportSource
-	logos     *logos
-	now       func() time.Time
-	logger    *slog.Logger
+func newStore(d *server.Deps) cache.Cache { return cache.New(d.Redis, "market share", d.Logger) }
 
-	cache, comparisons *marketbrief.RenderCache
+// sources are the feature's own, or the shared services.
+func (f Feature) sources(d *server.Deps) (sources, error) {
+	src := sources{f.Companies, f.Reports}
+	if src.companies == nil {
+		svc, err := market.SharedService(d)
+		if err != nil {
+			return sources{}, err
+		}
+		src.companies = svc
+	}
+	if src.reports == nil {
+		s, err := config.Load[settings]()
+		if err != nil {
+			return sources{}, err
+		}
+		src.reports = filings.New(filings.Settings{
+			SEC: edgar.New(edgar.Settings{UserAgent: s.SECUserAgent}), Cache: newStore(d), Logger: d.Logger,
+		})
+	}
+	return src, nil
+}
+
+type handlers struct {
+	d      *server.Deps
+	prices LargeCapSource
+	mood   marketmood.Feature
+	src    sources
+	logos  *logos
+	now    func() time.Time
+	logger *slog.Logger
+
+	// public has a cache of its own: visitors must not push out the images of
+	// signed-in users.
+	cache, comparisons, public *marketbrief.RenderCache
 }
 
 // GET /v1/market/share/:card?lang=
@@ -155,6 +177,12 @@ func (h *handlers) show(c *echo.Context) error {
 // a hash of what it says, so a new price or a new session is a new image and
 // nothing else is. name and day are for the file's name.
 func (h *handlers) image(c *echo.Context, cache *marketbrief.RenderCache, card, name, day, lang string, img export.MarketImage) error {
+	return h.imageFor(c, "private, max-age=300", cache, card, name, day, lang, img, export.RenderMarket)
+}
+
+func (h *handlers) imageFor(c *echo.Context, cacheControl string, cache *marketbrief.RenderCache, card, name, day, lang string, img export.MarketImage,
+	render func(export.MarketImage) ([]byte, error),
+) error {
 	content, err := json.Marshal(img)
 	if err != nil {
 		return err
@@ -165,13 +193,13 @@ func (h *handlers) image(c *echo.Context, cache *marketbrief.RenderCache, card, 
 	notModified := marketbrief.ETagMatches(c.Request().Header.Get("If-None-Match"), etag)
 	var png []byte
 	if !notModified {
-		if png, err = cache.PNG(c.Request().Context(), etag, func() ([]byte, error) { return export.RenderMarket(img) }); err != nil {
+		if png, err = cache.PNG(c.Request().Context(), etag, func() ([]byte, error) { return render(img) }); err != nil {
 			return err
 		}
 	}
 	// Only a success is cacheable.
 	hdr.Set("ETag", etag)
-	hdr.Set("Cache-Control", "private, max-age=300")
+	hdr.Set("Cache-Control", cacheControl)
 	if notModified {
 		return c.NoContent(http.StatusNotModified)
 	}

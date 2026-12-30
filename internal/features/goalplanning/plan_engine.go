@@ -314,7 +314,7 @@ func earliestMonths(goals []planGoal, i int, available float64, order fundingOrd
 type planOutcome struct {
 	thisMonth float64   // what month 1 gives this goal
 	finish    *int      // month number whose payment completes it; 0 = already complete; nil = not within 1200 months
-	path      []float64 // value after months 0..months (debt: balance), to tell later whether the goal is on course
+	path      []float64 // value after months 0..months (debt: balance), for the projected line of the goal and its value on its date
 }
 
 // planWalk moves a plan through time, one month at a time.

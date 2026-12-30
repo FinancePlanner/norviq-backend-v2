@@ -3,9 +3,11 @@ package goalplanning
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"norviq-api/internal/features/portfolio"
@@ -229,28 +231,56 @@ func (s *service) goalValue(ctx context.Context, goal *goalplanningdb.FinancialG
 	return s.currentValue(ctx, allocations, goal.StartingCapital, userID)
 }
 
-// singleQuotes is the batch call of a Quoter that has none. A symbol whose
-// quote fails is left out of the answer.
-type singleQuotes struct{ Quoter }
+// Asking for quotes one symbol at a time is slower than the batch call and can
+// come on top of it, so it is limited. What has no quote by then counts as
+// unpriced, unless there is a stored close.
+const (
+	singleQuotesAtOnce  = 10
+	singleQuotesTimeout = 5 * time.Second
+)
 
-func (q singleQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
-	var out marketdata.QuoteBatchResponse
-	for _, symbol := range symbols {
-		quote, err := q.Quote(ctx, symbol)
-		if err != nil {
-			continue
-		}
-		quote.Symbol = symbol
-		out.Quotes = append(out.Quotes, quote)
-	}
-	return out, nil
+// planQuotes is the batch call of a Quoter. A Quoter's own fails as a whole
+// when one symbol fails. Then, and when it has none, each symbol is asked for
+// by itself and those that fail are left out of the answer.
+type planQuotes struct {
+	Quoter
+	logger *slog.Logger
 }
 
-func quoteSource(quotes Quoter) portfolio.QuoteSource {
-	if batch, ok := quotes.(portfolio.QuoteSource); ok {
-		return batch
+func (q planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	if source, ok := q.Quoter.(portfolio.QuoteSource); ok {
+		batch, err := source.QuoteBatch(ctx, symbols)
+		if err == nil || ctx.Err() != nil {
+			return batch, err
+		}
+		q.logger.Warn("goal plan: quote batch failed, asking per symbol", "symbols", len(symbols), "error", err)
 	}
-	return singleQuotes{quotes}
+	ctx, cancel := context.WithTimeout(ctx, singleQuotesTimeout)
+	defer cancel()
+	quotes := make([]*marketdata.QuoteResponse, len(symbols))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, singleQuotesAtOnce)
+	for i, symbol := range symbols {
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if quote, err := q.Quote(ctx, symbol); err == nil {
+				quote.Symbol = symbol
+				quotes[i] = &quote
+			}
+		})
+	}
+	wg.Wait()
+	var out marketdata.QuoteBatchResponse
+	for _, quote := range quotes {
+		if quote != nil {
+			out.Quotes = append(out.Quotes, *quote)
+		}
+	}
+	return out, nil
 }
 
 // holdingsValue is what an invested goal is worth in the plan.

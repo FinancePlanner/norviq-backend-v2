@@ -72,7 +72,7 @@ func (f Feature) service(d *server.Deps) (*service, error) {
 	}
 	return &service{
 		db: d.DB, q: goalplanningdb.New(d.DB), quotes: quotes, rates: f.Rates, now: now,
-		valuation: portfolio.ValuationService{Quotes: quoteSource(quotes), Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
+		valuation: portfolio.ValuationService{Quotes: planQuotes{quotes, d.Logger}, Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
 	}, nil
 }
 

@@ -876,6 +876,38 @@ func TestPlanAsksForAllQuotesAtOnce(t *testing.T) {
 	wantNumber(t, "value", &g.SavedAtMonthStart, 1600)
 }
 
+// strictBatch fails as a whole when one symbol fails, like the batch call of
+// the market data service.
+type strictBatch struct{ stubQuotes }
+
+func (q strictBatch) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	var out marketdata.QuoteBatchResponse
+	for _, symbol := range symbols {
+		quote, err := q.Quote(ctx, symbol)
+		if err != nil {
+			return marketdata.QuoteBatchResponse{}, err
+		}
+		quote.Symbol = symbol
+		out.Quotes = append(out.Quotes, quote)
+	}
+	return out, nil
+}
+
+// One unknown symbol leaves only its own holding without a price.
+func TestPlanPricesHoldingsNextToAnUnknownSymbol(t *testing.T) {
+	a := newPlanAPIQuoting(t, strictBatch{stubQuotes{"VWCE": 150, "ACME": 50}}, fx.Static(nil))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	eur := a.list("World", "EUR")
+	for _, symbol := range []string{"VWCE", "NOPE", "ACME"} {
+		a.holding(eur, symbol, "EUR")
+	}
+	a.invested("Retirement", 100, eur)
+	p := a.plan()
+	g := goalsNamed(t, p, "Retirement")[0]
+	wantNumber(t, "value", &g.SavedAtMonthStart, 2000)
+	wantList(t, "unpriced symbols", g.UnpricedSymbols, "NOPE")
+}
+
 func TestPlanSuggestedPlace(t *testing.T) {
 	a := entered(t, "", 500)
 	a.goal(by("2031-11-30", savingsBody("59 months", 5000, 0)))

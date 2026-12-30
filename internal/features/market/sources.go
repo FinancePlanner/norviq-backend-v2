@@ -304,8 +304,8 @@ func (s *sweeper) fetchYahoo(ctx context.Context, symbol string, from time.Time)
 // good part of the stored history is refused, because later sweeps only extend
 // it and would never bring the rest back.
 //
-// Like the FMP fallback it fills market_price_bars only; price_history feeds
-// the charts users see.
+// Like the FMP fallback it fills market_price_bars only. The daily price chart
+// reads these bars, and shows Yahoo's only when MARKET_CHART_YAHOO_CLOSES is on.
 func (s *sweeper) storeYahoo(ctx context.Context, symbol string, series *yahoochart.Series, today time.Time, rebuild bool) error {
 	bars := make([]marketdata.PriceBarResponse, len(series.Bars))
 	for i, b := range series.Bars {

@@ -1,8 +1,11 @@
 package marketdata
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +57,14 @@ func execSQL(t *testing.T, fx *fixture, sql string, args ...any) {
 	if _, err := fx.pool.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// addPartialBar stores what the history job can leave for today: a price from
+// the middle of the session, newer than the anchor.
+func addPartialBar(t *testing.T, fx *fixture, symbol string) {
+	t.Helper()
+	execSQL(t, fx, `INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+		VALUES ($1, '2026-12-21', 999, 999, 999, 999, 999, 'EUR', 'fmp')`, symbol)
 }
 
 func priceChart(t *testing.T, fx *fixture, symbol, rng string) PriceChartSeries {
@@ -134,11 +145,20 @@ func TestPriceChartStoredRefused(t *testing.T) {
 		yahoo            bool
 		daysLater        int // past the clock's Monday
 		spoil            string
+		partial          bool // a bar newer than the anchor
 		stored           bool // the stored closes are still used
 	}{
-		"nothing wrong":                          {stored: true},
-		"seven days old":                         {daysLater: 4, stored: true},
-		"eight days old":                         {daysLater: 5},
+		"nothing wrong":  {stored: true},
+		"seven days old": {daysLater: 4, stored: true},
+		"eight days old": {daysLater: 5},
+		// The age is the anchor's, whatever was written after it.
+		"anchor seven days old, newer bar": {daysLater: 4, partial: true, stored: true},
+		"anchor eight days old, newer bar": {daysLater: 5, partial: true},
+		"old anchor, a hole, then fresh bars": {spoil: `WITH hole AS (
+			DELETE FROM market_price_bars WHERE instrument_key = $1 AND date > '2026-06-01' AND date < '2026-12-01')
+			UPDATE market_history_anchors SET anchor_date = '2026-06-01',
+			anchor_close = (SELECT close FROM market_price_bars WHERE instrument_key = $1 AND date = '2026-06-01')
+			WHERE instrument_key = $1`},
 		"no anchor":                              {spoil: `DELETE FROM market_history_anchors WHERE instrument_key = $1`},
 		"anchor off":                             {spoil: `UPDATE market_history_anchors SET anchor_close = anchor_close * 1.01 WHERE instrument_key = $1`},
 		"blank currency":                         {spoil: `UPDATE market_price_bars SET currency = '' WHERE instrument_key = $1`},
@@ -173,6 +193,9 @@ func TestPriceChartStoredRefused(t *testing.T) {
 			if tc.spoil != "" {
 				execSQL(t, fx, tc.spoil, tc.symbol)
 			}
+			if tc.partial {
+				addPartialBar(t, fx, tc.symbol)
+			}
 			now := fx.svc.Now().AddDate(0, 0, tc.daysLater)
 			fx.svc.Now = func() time.Time { return now }
 
@@ -185,6 +208,55 @@ func TestPriceChartStoredRefused(t *testing.T) {
 				t.Errorf("want FMP: %d FMP calls, %d points", calls, len(got.Points))
 			}
 		})
+	}
+}
+
+func TestPriceChartEndsOnTheAnchorDay(t *testing.T) {
+	fx := chartFixture(t, true)
+	seedTwoYears(t, fx, "AAPL", "fmp")
+	addPartialBar(t, fx, "AAPL")
+	points := priceChart(t, fx, "AAPL", "1M").Points
+	last := points[len(points)-1]
+	if last.Date != "2026-12-18" || last.Close != chartClose(rday(2026, 12, 18)) || fx.stub.count(eodPath) != 0 {
+		t.Fatalf("last point %+v, FMP calls %d", last, fx.stub.count(eodPath))
+	}
+}
+
+// Deployments with the switch on and off can share one cache.
+func TestPriceChartCacheFollowsTheYahooSwitch(t *testing.T) {
+	fx := chartFixture(t, true)
+	seedTwoYears(t, fx, "AAPL", ProviderYahoo)
+	fx.svc.Config.ChartYahooCloses = true
+	if got := priceChart(t, fx, "AAPL", "1Y"); len(got.Points) < 2 {
+		t.Fatalf("switch on: %+v", got)
+	}
+	fx.svc.Config.ChartYahooCloses = false
+	if got := priceChart(t, fx, "AAPL", "1Y"); len(got.Points) != 1 || got.Points[0].Close != fmpClose {
+		t.Fatalf("switch off served %d points of Yahoo's", len(got.Points))
+	}
+
+	// What FMP does not cover with the switch off, the stored closes may with it on.
+	seedTwoYears(t, fx, "VWCE.DE", ProviderYahoo)
+	fx.stub.on(eodPath, 402, "premium")
+	if _, err := fx.svc.PriceChart(context.Background(), "VWCE.DE", "1Y"); Status(err) != 402 {
+		t.Fatalf("switch off: %v", err)
+	}
+	fx.svc.Config.ChartYahooCloses = true
+	if got := priceChart(t, fx, "VWCE.DE", "1Y"); len(got.Points) < 2 {
+		t.Fatalf("switch on: %+v", got)
+	}
+}
+
+func TestPriceChartLogsWhyStoredClosesAreRefused(t *testing.T) {
+	fx := chartFixture(t, true)
+	var logs bytes.Buffer
+	fx.svc.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	seedTwoYears(t, fx, "AAPL", ProviderYahoo)
+	priceChart(t, fx, "AAPL", "1Y")
+	for _, want := range []string{"level=INFO", "symbol=AAPL", `reason="a source that is switched off"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("no %s in %q", want, logs.String())
+		}
 	}
 }
 

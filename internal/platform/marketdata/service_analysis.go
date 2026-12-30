@@ -385,6 +385,10 @@ func (s *Service) PriceChart(ctx context.Context, rawSymbol, rawRange string) (P
 // other errors are not.
 func (s *Service) dailyChart(ctx context.Context, symbol, rng string, now time.Time) (PriceChartSeries, error) {
 	key := "market:price-chart:" + symbol + ":" + rng
+	if s.Config.ChartYahooCloses {
+		// Deployments can share a cache and differ in this switch.
+		key += ":yahoo"
+	}
 	var hot cachedChart
 	if s.Cache.Get(ctx, key, &hot) {
 		if hot.NotCovered {

@@ -4604,7 +4604,9 @@ paths:
         answered from the closes the server has stored when that history is
         usable, and otherwise from the market data provider; they have no open,
         high or low when they come from stored closes or from the provider's
-        daily history. The short ranges (`1H`, `1D`, `1W`) use intraday prices,
+        daily history. A series from stored closes ends on the last completed
+        day the server has verified, which can be a few days ago. The short
+        ranges (`1H`, `1D`, `1W`) use intraday prices,
         with open, high and low only when the source has them. When intraday
         prices are not available for the symbol, they fall back to daily closes
         (`1H` then covers the same days as `1D`) and `range` still says what was

@@ -2600,7 +2600,9 @@ paths:
         '422':
           description: >-
             A company is not covered (code `comparison_not_covered`);
-            `details.symbol` names it
+            `details.symbol` names it. Its main figures are missing, in doubt
+            or restated since its last annual report, or its shares no longer
+            trade
         '429':
           description: Too many requests
         '502':

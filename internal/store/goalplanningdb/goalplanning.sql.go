@@ -96,6 +96,16 @@ func (q *Queries) DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedCo
 	return result.RowsAffected(), nil
 }
 
+const deleteProposedSuggestions = `-- name: DeleteProposedSuggestions :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed'
+`
+
+func (q *Queries) DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteProposedSuggestions, goalID)
+	return err
+}
+
 const deleteStaleProposedSuggestions = `-- name: DeleteStaleProposedSuggestions :exec
 DELETE FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed' AND created_at < $2::timestamptz

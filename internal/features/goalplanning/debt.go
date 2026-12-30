@@ -213,10 +213,7 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 	rate, minimum := debtTerms(goal)
 	paidOff := func(balance float64) float64 { return math.Max(0, goal.TargetAmount-balance) }
 
-	start := now
-	if goal.CreatedAt != nil {
-		start = *goal.CreatedAt
-	}
+	start := lineStart(goal, now)
 	elapsed := max(0, monthsBetween(start, now))
 	remaining := monthsLeft(goal, now, targetDate)
 	value := paidOff(balance)
@@ -230,6 +227,12 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 		driftMonths = intPtr(*completion - remaining)
 		d := dateString(addMonths(now, *completion))
 		completionDate = &d
+	}
+	warnings := []string{}
+	// A debt can also have no completion because it takes more than a century, or
+	// because nothing at all is paid.
+	if interest := balance * rate / 12; completion == nil && interest > 0 && minimum+planned <= interest {
+		warnings = append(warnings, "The monthly payment doesn't cover the interest, so this debt never clears.")
 	}
 	return Progress{
 		GoalID:                      apijson.FormatUUID(goal.ID),
@@ -246,7 +249,7 @@ func (s *service) debtProgress(ctx context.Context, goal *goalplanningdb.Financi
 		PlannedMonthlyContribution:  planned,
 		ObservedMonthlyContribution: observed,
 		Trajectory:                  debtTrajectory(goal, start, targetDate, balance, minimum+planned, elapsed, snapshots),
-		Warnings:                    []string{},
+		Warnings:                    warnings,
 		CalculatedAt:                timestamp(now),
 	}, nil
 }

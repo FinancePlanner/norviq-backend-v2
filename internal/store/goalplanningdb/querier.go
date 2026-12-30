@@ -22,6 +22,7 @@ type Querier interface {
 	DeleteFinancialGoal(ctx context.Context, id uuid.UUID) error
 	DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedContributionParams) (int64, error)
 	DeleteOwnedYearlyCost(ctx context.Context, arg DeleteOwnedYearlyCostParams) (int64, error)
+	DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUID) error
 	DeleteStaleProposedSuggestions(ctx context.Context, arg DeleteStaleProposedSuggestionsParams) error
 	ExpenseCategoryOwned(ctx context.Context, arg ExpenseCategoryOwnedParams) (bool, error)
 	// PortfolioList.query.filter(userId).sort(\.$isDefault, .descending).first().

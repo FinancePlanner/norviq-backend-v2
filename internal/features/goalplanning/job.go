@@ -139,7 +139,9 @@ func (j *dailyRunner) evaluate(ctx context.Context, goal *goalplanningdb.Financi
 	if _, err := j.svc.suggestions(ctx, goal, goal.UserID); err != nil {
 		return err
 	}
-	if len(progress.Warnings) > 0 {
+	// Only the value of an invested goal is ever an estimate, and its warnings say
+	// so. That of a debt says why it never clears.
+	if goalKind(goal.Kind) == kindInvest && len(progress.Warnings) > 0 {
 		return nil
 	}
 	var previous *goalplanningdb.FinancialGoalProgressSnapshot

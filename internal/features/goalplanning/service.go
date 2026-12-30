@@ -169,11 +169,7 @@ func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGo
 		annualReturn = *o.expectedAnnualReturn
 	}
 	projected := futureValue(value, trajectoryContribution, annualReturn, monthsRemaining, goal.AnnualContributionGrowth)
-	createdAt := now
-	if goal.CreatedAt != nil {
-		createdAt = *goal.CreatedAt
-	}
-	monthsElapsed := max(0, monthsBetween(createdAt, now))
+	monthsElapsed := max(0, monthsBetween(lineStart(goal, now), now))
 	plannedToday := futureValue(goal.StartingCapital, goal.MonthlyContribution, goal.ExpectedAnnualReturn, monthsElapsed, goal.AnnualContributionGrowth)
 	targetAtDate := inflatedTarget(goal.TargetAmount, goal.InflationAssumption, monthsRemaining)
 	completion := monthsToTarget(value, goal.TargetAmount, trajectoryContribution, annualReturn, goal.AnnualContributionGrowth, goal.InflationAssumption)
@@ -395,14 +391,24 @@ func (s *service) supportsAllocationAdvice(ctx context.Context, goal *goalplanni
 	return true, nil
 }
 
+// lineStart is when the planned line of a goal starts, from its starting
+// capital. That of a converted goal is what the user confirmed on that day.
+func lineStart(goal *goalplanningdb.FinancialGoal, now time.Time) time.Time {
+	switch {
+	case goal.CountingFrom != nil:
+		return *goal.CountingFrom
+	case goal.CreatedAt != nil:
+		return *goal.CreatedAt
+	default:
+		return now
+	}
+}
+
 // makeTrajectory is GoalPlanningService.makeTrajectory.
 func makeTrajectory(goal *goalplanningdb.FinancialGoal, targetDate time.Time, currentValue, monthlyContribution, annualReturn float64,
 	snapshots []goalplanningdb.FinancialGoalProgressSnapshot, now time.Time,
 ) []TrajectoryPoint {
-	start := now
-	if goal.CreatedAt != nil {
-		start = *goal.CreatedAt
-	}
+	start := lineStart(goal, now)
 	totalMonths := max(1, monthsLeft(goal, start, targetDate))
 	elapsed := max(0, monthsBetween(start, now))
 	byMonth := snapshotValues(snapshots)

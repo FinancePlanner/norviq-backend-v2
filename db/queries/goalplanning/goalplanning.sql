@@ -206,6 +206,10 @@ WHERE calculated_at < sqlc.arg(cutoff)::timestamptz AND is_month_end = false;
 DELETE FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed' AND created_at < sqlc.arg(cutoff)::timestamptz;
 
+-- name: DeleteProposedSuggestions :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed';
+
 -- name: ListProposedSuggestions :many
 SELECT * FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed'

@@ -10220,6 +10220,8 @@ paths:
     get:
       operationId: listFinancialGoalSuggestions
       tags: [GoalPlanning]
+      description: >
+        The proposed suggestions, stored for a day. A goal that changes its kind loses them.
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Deterministic adjustment options, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/GoalSuggestion' } } } } } }
   /v1/financial-goals/{id}/suggestions/{suggestionId}/accept:
@@ -12463,7 +12465,12 @@ components:
         currentValue: { type: number, format: double }
         targetAmount: { type: number, format: double }
         percentComplete: { type: number, format: double }
-        plannedValueToday: { type: number, format: double }
+        plannedValueToday:
+          type: number
+          format: double
+          description: >
+            Where the planned line is today. It starts from the starting capital when the goal is created, or
+            when an invested goal becomes a savings goal.
         projectedValueAtTarget: { type: number, format: double }
         projectedCompletionDate: { type: string, format: date, nullable: true }
         driftAmount: { type: number, format: double }
@@ -12472,7 +12479,12 @@ components:
         plannedMonthlyContribution: { type: number, format: double }
         observedMonthlyContribution: { type: number, format: double }
         trajectory: { type: array, items: { $ref: '#/components/schemas/GoalTrajectoryPoint' } }
-        warnings: { type: array, items: { type: string } }
+        warnings:
+          type: array
+          items: { type: string }
+          description: >
+            What makes the figures an estimate, such as a holding without a live price, or why a debt never
+            clears with its monthly payment.
         calculatedAt: { type: string, format: date-time }
     GoalOverviewItem:
       type: object
@@ -12504,7 +12516,13 @@ components:
       type: object
       properties:
         monthlyContribution: { type: number, format: double, minimum: 0, maximum: 1000000000000, nullable: true }
-        expectedAnnualReturn: { type: number, format: double, nullable: true }
+        expectedAnnualReturn:
+          type: number
+          format: double
+          nullable: true
+          description: >
+            For a savings goal, any return from 0 to 0.10. For the other kinds, at most one percentage point
+            away from the goal's own.
         targetDate: { type: string, format: date, nullable: true }
     GoalWhatIfResponse:
       type: object

@@ -382,11 +382,17 @@ func (h *handler) update(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	now := h.svc.now()
+	now, previousKind := h.svc.now(), goal.Kind
 	if err := h.svc.applyInput(ctx, goal, &in, p, now); err != nil {
 		return err
 	}
 	err = h.svc.inTx(ctx, func(q *goalplanningdb.Queries) error {
+		// What was proposed for the old kind can make no sense for the new one.
+		if goal.Kind != previousKind {
+			if err := q.DeleteProposedSuggestions(ctx, goal.ID); err != nil {
+				return err
+			}
+		}
 		if err := q.UpdateFinancialGoal(ctx, goalplanningdb.UpdateFinancialGoalParams{
 			ID: goal.ID, PortfolioListID: goal.PortfolioListID, Name: goal.Name, GoalType: goal.GoalType,
 			TargetAmount: goal.TargetAmount, TargetDate: goal.TargetDate, BaseCurrency: goal.BaseCurrency,
@@ -434,6 +440,16 @@ func (h *handler) progress(c *echo.Context) error {
 	return httpx.OK(c, p)
 }
 
+// validWhatIfReturn reports whether a what-if on goal can assume annualReturn. A
+// savings goal takes any rate it can be saved with. The others stay within one
+// percentage point of their own.
+func validWhatIfReturn(goal *goalplanningdb.FinancialGoal, annualReturn float64) bool {
+	if goalKind(goal.Kind) == kindSavings {
+		return within(annualReturn, 0, maximumSavingsReturn)
+	}
+	return finite(annualReturn) && math.Abs(annualReturn-goal.ExpectedAnnualReturn) <= 0.010_001
+}
+
 func (h *handler) whatIf(c *echo.Context) error {
 	userID, goal, err := h.ownedGoal(c)
 	if err != nil {
@@ -444,7 +460,7 @@ func (h *handler) whatIf(c *echo.Context) error {
 		return err
 	}
 	if (in.MonthlyContribution != nil && !within(*in.MonthlyContribution, 0, maximumAmount)) ||
-		(in.ExpectedAnnualReturn != nil && !(finite(*in.ExpectedAnnualReturn) && math.Abs(*in.ExpectedAnnualReturn-goal.ExpectedAnnualReturn) <= 0.010_001)) {
+		(in.ExpectedAnnualReturn != nil && !validWhatIfReturn(goal, *in.ExpectedAnnualReturn)) {
 		return httpx.BadRequest("Invalid what-if assumptions")
 	}
 	var targetDate *time.Time

@@ -39,8 +39,7 @@ type Querier interface {
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
 	InsertAllocation(ctx context.Context, arg InsertAllocationParams) error
 	InsertCategoryLink(ctx context.Context, arg InsertCategoryLinkParams) error
-	// No row is inserted when the month is closed already.
-	InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) (int64, error)
+	InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) error
 	InsertContribution(ctx context.Context, arg InsertContributionParams) error
 	InsertFinancialGoal(ctx context.Context, arg InsertFinancialGoalParams) error
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error
@@ -111,6 +110,7 @@ type Querier interface {
 	// Serializes the transactions that add a yearly cost for one user, because each
 	// counts the costs first.
 	LockYearlyCosts(ctx context.Context, userID uuid.UUID) error
+	PlanMonthIsClosed(ctx context.Context, arg PlanMonthIsClosedParams) (bool, error)
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)
 	PruneDailySnapshots(ctx context.Context, cutoff time.Time) error
 	SnapshotExistsSince(ctx context.Context, arg SnapshotExistsSinceParams) (bool, error)

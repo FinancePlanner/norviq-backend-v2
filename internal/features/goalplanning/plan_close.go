@@ -2,6 +2,7 @@ package goalplanning
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -14,19 +15,32 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Closing a month: the user confirms what they put aside, and it is logged to
 // their goals the way the plan shares it.
 
 // closable is nil when month can be closed now, by a client that was shown the
-// plan in currency.
-func (b *planBasis) closable(month calendarMonth, currency string) error {
+// plan in currency. A client that lost the answer of a close asks for the same
+// month again. It is told that the month is closed, so that the user does not
+// enter the money a second time.
+func (b *planBasis) closable(ctx context.Context, q *goalplanningdb.Queries, month calendarMonth, currency string) error {
 	if !b.saved {
 		return httpx.Conflict("Save the settings of the plan before you close a month.")
 	}
 	if currency != b.convert.to {
 		return httpx.Conflict("The plan is now in " + b.convert.to + ". Load it again before closing the month.")
+	}
+	if b.lastClosed != nil && month <= *b.lastClosed {
+		// A month before the last closed one can have passed unclosed.
+		closed, err := q.PlanMonthIsClosed(ctx, goalplanningdb.PlanMonthIsClosedParams{UserID: b.userID, Month: month.start()})
+		if err != nil {
+			return err
+		}
+		if closed {
+			return httpx.Conflict(month.String() + " is closed already, with the amount you confirmed then. Load the plan again.")
+		}
 	}
 	if open := b.openMonth(); month != open {
 		return httpx.Conflict("The plan is on " + open.String() + " now. Load it again.")
@@ -50,7 +64,7 @@ func (s *service) closeMonth(ctx context.Context, userID uuid.UUID, acceptLangua
 	if err != nil {
 		return ClosedMonth{}, err
 	}
-	if err := b.closable(month, in.Currency); err != nil {
+	if err := b.closable(ctx, s.q, month, in.Currency); err != nil {
 		return ClosedMonth{}, err
 	}
 	rows, err := s.q.ListFinancialGoalsByUser(ctx, userID)
@@ -75,18 +89,15 @@ func (s *service) closeMonth(ctx context.Context, userID uuid.UUID, acceptLangua
 		if err != nil {
 			return err
 		}
-		if err := b.closable(month, in.Currency); err != nil {
+		if err := b.closable(ctx, q, month, in.Currency); err != nil {
 			return err
 		}
-		inserted, err := q.InsertClosedPlanMonth(ctx, goalplanningdb.InsertClosedPlanMonthParams{
+		// Every close holds the lock, so none can have stored the month since.
+		if err := q.InsertClosedPlanMonth(ctx, goalplanningdb.InsertClosedPlanMonthParams{
 			UserID: userID, Month: month.start(), TransfersDone: in.TransfersDone, SpendingNormal: in.SpendingNormal,
 			YearlyCostsKnown: in.YearlyCostsKnown, Amount: amount, Currency: in.Currency, Unallocated: unallocated, ClosedAt: b.now,
-		})
-		if err != nil {
+		}); err != nil {
 			return err
-		}
-		if inserted == 0 {
-			return httpx.Conflict(month.String() + " is closed already. Load the plan again.")
 		}
 		day := dayInMonth(b.now, month)
 		for i, part := range parts {
@@ -96,7 +107,9 @@ func (s *service) closeMonth(ctx context.Context, userID uuid.UUID, acceptLangua
 			goal := goals[i].row
 			if err := q.InsertContribution(ctx, goalplanningdb.InsertContributionParams{
 				ID: uuid.New(), GoalID: goal.ID, UserID: userID, Amount: part, OccurredAt: day, CreatedAt: &b.now,
-			}); err != nil {
+			}); isForeignKeyViolation(err) {
+				return httpx.Conflict("A goal was deleted in the meantime. Load the plan again.")
+			} else if err != nil {
 				return err
 			}
 			out.Logged = append(out.Logged, LoggedMoney{GoalID: apijson.FormatUUID(goal.ID), Amount: part, Currency: goal.BaseCurrency})
@@ -104,6 +117,11 @@ func (s *service) closeMonth(ctx context.Context, userID uuid.UUID, acceptLangua
 		return nil
 	})
 	return out, err
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23503"
 }
 
 // dayInMonth is the day of now, or the last one of month if that is over.

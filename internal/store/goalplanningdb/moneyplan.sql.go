@@ -113,13 +113,12 @@ func (q *Queries) GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetPara
 	return i, err
 }
 
-const insertClosedPlanMonth = `-- name: InsertClosedPlanMonth :execrows
+const insertClosedPlanMonth = `-- name: InsertClosedPlanMonth :exec
 INSERT INTO money_plan_months (
     user_id, month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
 )
-ON CONFLICT (user_id, month) DO NOTHING
 `
 
 type InsertClosedPlanMonthParams struct {
@@ -134,9 +133,8 @@ type InsertClosedPlanMonthParams struct {
 	ClosedAt         time.Time
 }
 
-// No row is inserted when the month is closed already.
-func (q *Queries) InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertClosedPlanMonth,
+func (q *Queries) InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) error {
+	_, err := q.db.Exec(ctx, insertClosedPlanMonth,
 		arg.UserID,
 		arg.Month,
 		arg.TransfersDone,
@@ -147,10 +145,7 @@ func (q *Queries) InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPla
 		arg.Unallocated,
 		arg.ClosedAt,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const insertYearlyCost = `-- name: InsertYearlyCost :exec
@@ -431,6 +426,25 @@ SELECT pg_advisory_xact_lock(hashtext('yearly-costs:' || $1::uuid::text))
 func (q *Queries) LockYearlyCosts(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockYearlyCosts, userID)
 	return err
+}
+
+const planMonthIsClosed = `-- name: PlanMonthIsClosed :one
+SELECT EXISTS (
+    SELECT 1 FROM money_plan_months
+    WHERE user_id = $1 AND month = $2
+)
+`
+
+type PlanMonthIsClosedParams struct {
+	UserID uuid.UUID
+	Month  time.Time
+}
+
+func (q *Queries) PlanMonthIsClosed(ctx context.Context, arg PlanMonthIsClosedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, planMonthIsClosed, arg.UserID, arg.Month)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updateOwnedYearlyCost = `-- name: UpdateOwnedYearlyCost :execrows

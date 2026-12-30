@@ -192,8 +192,31 @@ func TestCloseMonthTwice(t *testing.T) {
 	a, holiday, _ := sarah(t)
 	a.atDay("2027-01-25")
 	a.close("2027-01", 417)
-	expectStatus(t, a.tryClose("2027-01", closing(417)), http.StatusConflict, "The plan is on 2027-02 now. Load it again.")
+	expectStatus(t, a.tryClose("2027-01", closing(417)), http.StatusConflict, closedAlready)
 	wantList(t, "money", a.money(holiday), "2027-01-25 417")
+}
+
+// closedAlready tells a client that lost the first answer that it worked.
+const closedAlready = "2027-01 is closed already, with the amount you confirmed then. Load the plan again."
+
+// Only a month that was closed is called closed, not one that was skipped.
+func TestCloseMonthInThePast(t *testing.T) {
+	a, _, _ := sarah(t)
+	a.atDay("2027-01-25")
+	a.close("2027-01", 417)
+	a.atDay("2027-06-20")
+	const onJune = "The plan is on 2027-06 now. Load it again."
+	expect := func() {
+		t.Helper()
+		for month, reason := range map[string]string{"2026-12": onJune, "2027-01": closedAlready, "2027-02": onJune} {
+			expectStatus(t, a.tryClose(month, closing(417)), http.StatusConflict, reason)
+		}
+	}
+	expect()
+	a.close("2027-06", 417)
+	a.atDay("2027-07-02")
+	expectStatus(t, a.tryClose("2027-02", closing(417)), http.StatusConflict, "The plan is on 2027-07 now. Load it again.")
+	expectStatus(t, a.tryClose("2027-01", closing(417)), http.StatusConflict, closedAlready)
 }
 
 func TestCloseMonthAtTheSameTime(t *testing.T) {
@@ -295,7 +318,7 @@ func TestCloseMonthWhileThePlanChanges(t *testing.T) {
 		"closed elsewhere": {func(a *planAPI) {
 			a.exec(`INSERT INTO money_plan_months (user_id, month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated)
 				VALUES ($1, '2027-01-01', true, true, true, 5, 'EUR', 5)`, a.user)
-		}, "The plan is on 2027-02 now."},
+		}, closedAlready},
 		"too late": {func(a *planAPI) { a.atDay("2027-02-08") }, "The plan is on 2027-02 now."},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -309,6 +332,41 @@ func TestCloseMonthWhileThePlanChanges(t *testing.T) {
 			quotes.change = func() { tc.change(a) }
 			expectStatus(t, a.tryClose("2027-01", closing(400)), http.StatusConflict, tc.reason)
 			wantList(t, "money", a.money(goal))
+		})
+	}
+}
+
+// A goal that is deleted during a close is the only fault of the contributions
+// that loading the plan again helps with.
+func TestCloseMonthThatCannotBeLogged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change string
+		status int
+		reason string
+	}{
+		"the goal is deleted": {`DELETE FROM financial_goals`, http.StatusConflict, "A goal was deleted in the meantime. Load the plan again."},
+		"another fault": {
+			`ALTER TABLE financial_goal_contributions ADD CONSTRAINT small CHECK (amount < 1)`, http.StatusInternalServerError, "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			quotes := &changingQuotes{stubQuotes: stubQuotes{"VWCE": 150}}
+			a := newPlanAPIQuoting(t, quotes, fx.Static(nil))
+			a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+			world := a.list("World", "EUR")
+			a.holding(world, "VWCE", "EUR")
+			a.invested("Retirement", 100, world)
+			a.atDay("2027-01-25")
+			quotes.change = func() { a.exec(tc.change) }
+			expectStatus(t, a.tryClose("2027-01", closing(400)), tc.status, tc.reason)
+			wantList(t, "closed months", a.closedMonths())
+			var contributions int
+			if err := a.Deps.DB.QueryRow(context.Background(), `SELECT count(*) FROM financial_goal_contributions`).Scan(&contributions); err != nil || contributions != 0 {
+				t.Errorf("%d contributions, %v", contributions, err)
+			}
+			if n := a.checks.Load(); n != 0 {
+				t.Errorf("%d achievement checks", n)
+			}
 		})
 	}
 }

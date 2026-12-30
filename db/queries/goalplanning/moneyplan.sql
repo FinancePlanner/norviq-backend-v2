@@ -33,14 +33,18 @@ WHERE user_id = $1
 ORDER BY month DESC
 LIMIT 1;
 
--- name: InsertClosedPlanMonth :execrows
--- No row is inserted when the month is closed already.
+-- name: PlanMonthIsClosed :one
+SELECT EXISTS (
+    SELECT 1 FROM money_plan_months
+    WHERE user_id = $1 AND month = $2
+);
+
+-- name: InsertClosedPlanMonth :exec
 INSERT INTO money_plan_months (
     user_id, month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
-)
-ON CONFLICT (user_id, month) DO NOTHING;
+);
 
 -- name: ListYearlyCosts :many
 SELECT * FROM yearly_costs

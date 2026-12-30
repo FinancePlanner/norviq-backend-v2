@@ -10045,7 +10045,7 @@ paths:
         '400': { description: "The body cannot be read, or a field is missing" }
         '401': { description: Unauthorized }
         '403': { description: Token lacks the required scope }
-        '409': { description: "The month is not the open one, for example because it is closed already, or it has not started. Or `currency` is not the currency of the plan, or the plan has no saved settings. Nothing is stored. `reason` says what to do." }
+        '409': { description: "The month is closed already, is not the open one, or has not started. Or `currency` is not the currency of the plan, the plan has no saved settings, or a goal was deleted in the meantime. This request stored nothing. `reason` says which it is, and what to do. After an answer that got lost, a month that is closed already means that its money was logged." }
         '422': { description: "The month is not written like `2027-01`, or `amount` is out of range" }
   /v1/financial-goals/bulk:
     patch:

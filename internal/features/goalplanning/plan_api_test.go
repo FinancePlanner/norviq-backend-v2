@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1496,6 +1497,40 @@ func TestSettings(t *testing.T) {
 }
 
 // The user confirms the figure they saw, so they send it.
+// Two saves at the same moment each keep what the other one changed. The first
+// save of a user has no row to lock yet.
+func TestSettingsSavedAtTheSameTime(t *testing.T) {
+	// With the stored rates, which are read from the database as well.
+	t.Setenv("FX_VALUATION_ENABLED", "true")
+	a := newPlanAPIWith(t, nil)
+	save := func(times int) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range times {
+			for _, change := range []map[string]any{{"fundingOrder": "side_by_side"}, {"firstPaymentMonth": "2026-12"}} {
+				wg.Go(func() {
+					if r := a.Do(http.MethodPut, settingsPath, a.token, inEuros(change)); r.Status != http.StatusOK {
+						t.Errorf("%v: %d %s", change, r.Status, r.Body)
+					}
+				})
+			}
+		}
+		wg.Wait()
+		if p := a.plan(); p.FundingOrder != "side_by_side" || p.FirstPaymentMonth != "2026-12" {
+			t.Errorf("%s from %s, want side_by_side from 2026-12", p.FundingOrder, p.FirstPaymentMonth)
+		}
+	}
+	for range 15 {
+		a.exec(`DELETE FROM money_plan_settings`)
+		save(1)
+		a.save(map[string]any{"fundingOrder": "nearest_first", "firstPaymentMonth": "2027-01"})
+		save(1)
+	}
+	// More saves than connections: those that wait for the lock must not keep
+	// the one that has it from its next query.
+	save(int(a.Deps.DB.Config().MaxConns))
+}
+
 func TestConfirmTheBudgetsIncome(t *testing.T) {
 	a, _, _ := sarah(t)
 	for method, path := range map[string]string{http.MethodPut: settingsPath, http.MethodPost: previewPath} {

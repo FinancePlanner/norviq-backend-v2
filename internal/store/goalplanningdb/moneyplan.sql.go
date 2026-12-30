@@ -343,6 +343,17 @@ func (q *Queries) ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]Year
 	return items, nil
 }
 
+const lockMoneyPlanSettings = `-- name: LockMoneyPlanSettings :exec
+SELECT pg_advisory_xact_lock(hashtext('money-plan-settings:' || $1::uuid::text))
+`
+
+// Serializes the transactions that save one user's settings. A lock on the row
+// would not cover the first save, which has no row yet.
+func (q *Queries) LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMoneyPlanSettings, userID)
+	return err
+}
+
 const updateOwnedYearlyCost = `-- name: UpdateOwnedYearlyCost :execrows
 UPDATE yearly_costs SET name = $3, amount = $4, currency = $5, month = $6, updated_at = $7
 WHERE id = $1 AND user_id = $2

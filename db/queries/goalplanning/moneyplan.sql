@@ -2,6 +2,11 @@
 SELECT * FROM money_plan_settings
 WHERE user_id = $1;
 
+-- name: LockMoneyPlanSettings :exec
+-- Serializes the transactions that save one user's settings. A lock on the row
+-- would not cover the first save, which has no row yet.
+SELECT pg_advisory_xact_lock(hashtext('money-plan-settings:' || sqlc.arg(user_id)::uuid::text));
+
 -- name: UpsertMoneyPlanSettings :exec
 -- The upsert keeps the original created_at.
 INSERT INTO money_plan_settings (

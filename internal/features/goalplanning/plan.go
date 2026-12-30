@@ -63,13 +63,15 @@ func (b *planBasis) openMonth() calendarMonth {
 // Without a rate between the two, the plan stays in the currency of the
 // settings and the chosen one is missing. Saved figures would be unknown
 // otherwise, and a client that sends back what it was shown would erase them.
-func (s *service) loadPlanBasis(ctx context.Context, userID uuid.UUID, acceptLanguage string) (planBasis, error) {
+//
+// Everything is read through db, also the rates of the plan's converter.
+func (s *service) loadPlanBasis(ctx context.Context, db goalplanningdb.DBTX, userID uuid.UUID, acceptLanguage string) (planBasis, error) {
 	b := planBasis{userID: userID, now: s.now()}
-	currency, source, err := portfolio.ResolveDisplayCurrency(ctx, s.db, userID, acceptLanguage)
+	currency, source, err := portfolio.ResolveDisplayCurrency(ctx, db, userID, acceptLanguage)
 	if err != nil {
 		return planBasis{}, err
 	}
-	b.settings, err = s.q.GetMoneyPlanSettings(ctx, userID)
+	b.settings, err = goalplanningdb.New(db).GetMoneyPlanSettings(ctx, userID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		b.settings = goalplanningdb.MoneyPlanSetting{
@@ -86,7 +88,7 @@ func (s *service) loadPlanBasis(ctx context.Context, userID uuid.UUID, acceptLan
 	rates := s.rates
 	if rates == nil {
 		// The store of rates keeps what it has read, so it lives for one plan.
-		rates = portfolio.RatesFor(s.db)
+		rates = portfolio.RatesFor(db)
 	}
 	_, ok, err := newConverter(rates, currency, b.now).into(ctx, 1, b.settings.Currency)
 	if err != nil {
@@ -202,7 +204,7 @@ func convertStored(ctx context.Context, c *converter, amount *float64, currency 
 
 // moneyPlan is the user's plan with ch, which is not stored. It writes nothing.
 func (s *service) moneyPlan(ctx context.Context, userID uuid.UUID, acceptLanguage string, ch planChanges) (Plan, error) {
-	b, err := s.loadPlanBasis(ctx, userID, acceptLanguage)
+	b, err := s.loadPlanBasis(ctx, s.db, userID, acceptLanguage)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -217,23 +219,32 @@ func (s *service) moneyPlan(ctx context.Context, userID uuid.UUID, acceptLanguag
 }
 
 // savePlanSettings stores in, in the plan's currency, and returns the new plan.
+// The saves of one user wait for each other, because a save keeps some of what
+// is stored. The transaction reads through its own connection only: with all
+// others waiting for the lock, there may be no second one.
 func (s *service) savePlanSettings(ctx context.Context, userID uuid.UUID, acceptLanguage string, in *planSettingsInput) (Plan, error) {
-	b, err := s.loadPlanBasis(ctx, userID, acceptLanguage)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.LockMoneyPlanSettings(ctx, userID); err != nil {
+			return err
+		}
+		b, err := s.loadPlanBasis(ctx, tx, userID, acceptLanguage)
+		if err != nil {
+			return err
+		}
+		if err := b.apply(ctx, in, false); err != nil {
+			return err
+		}
+		if !b.saved {
+			b.settings.CreatedAt = b.now
+		}
+		b.settings.UpdatedAt = b.now
+		return q.UpsertMoneyPlanSettings(ctx, goalplanningdb.UpsertMoneyPlanSettingsParams(b.settings))
+	})
 	if err != nil {
 		return Plan{}, err
 	}
-	if err := b.apply(ctx, in, false); err != nil {
-		return Plan{}, err
-	}
-	if !b.saved {
-		b.settings.CreatedAt = b.now
-	}
-	b.settings.UpdatedAt = b.now
-	if err := s.q.UpsertMoneyPlanSettings(ctx, goalplanningdb.UpsertMoneyPlanSettingsParams(b.settings)); err != nil {
-		return Plan{}, err
-	}
-	b.saved = true
-	return s.planFrom(ctx, &b, nil)
+	return s.moneyPlan(ctx, userID, acceptLanguage, planChanges{})
 }
 
 // planFrom calculates the plan from its basis, with changes to the goals.

@@ -98,6 +98,9 @@ type Querier interface {
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
 	ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error)
+	// Serializes the transactions that save one user's settings. A lock on the row
+	// would not cover the first save, which has no row yet.
+	LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)
 	PruneDailySnapshots(ctx context.Context, cutoff time.Time) error
 	SnapshotExistsSince(ctx context.Context, arg SnapshotExistsSinceParams) (bool, error)

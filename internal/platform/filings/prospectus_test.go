@@ -57,7 +57,8 @@ func TestAnnualizedFromProspectus(t *testing.T) {
 }
 
 // The first annual report replaces the prospectus. The twelve months of a
-// quarter earlier still come from it, for sources that lag behind.
+// quarter earlier still come from it. A company that grows this fast stays
+// refused all the same until the market data provider has the new figures too.
 func TestAnnualReportReplacesProspectus(t *testing.T) {
 	const filed = "2027-02-26"
 	facts := maps.Clone(prospectuses[anthropic])

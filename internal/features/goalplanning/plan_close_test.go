@@ -591,6 +591,29 @@ func TestCloseMonthOfADebt(t *testing.T) {
 	}
 }
 
+// A balance has everything in it that was logged before it was given. So a debt
+// is corrected after the close, and the money of the close counts once.
+func TestCloseMonthThenCorrectTheBalance(t *testing.T) {
+	a := entered(t, "", 500)
+	a.atDay("2027-01-05")
+	body := by("2027-12-31", debtBody("Card", 2400, 60, 160))
+	id := a.goal(body)
+	a.atDay("2027-02-03")
+	wantLogged(t, a.close("2027-01", 160), "Card 160 EUR")
+	// Interest and minimum of January are not in the estimate of 2240 yet.
+	p := a.progress(a.token, id)
+	wantNumber(t, "paid off before the correction", &p.CurrentValue, 2400-2240)
+
+	a.at(a.now.Load().Add(time.Minute))
+	const february = 2400*1.015 - 60 - 160 // 2216
+	body["debtBalance"] = february
+	a.put(a.token, id, body)
+	wantNumber(t, "balance in February", &a.cardAtMonthStart("2027-02").Debt.Balance, february)
+	p = a.progress(a.token, id)
+	wantNumber(t, "paid off", &p.CurrentValue, 2400-february)
+	wantProjected(t, p, "2027-02", 2400-february)
+}
+
 func TestCloseMonthOfAnInvestedGoal(t *testing.T) {
 	a := entered(t, "", 500)
 	world := a.list("World", "EUR")

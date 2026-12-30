@@ -91,6 +91,13 @@ func (c *Client) Get(ctx context.Context, url string) ([]byte, error) {
 	return body, nil
 }
 
+// Read hands the body of url to read as it arrives. After a network failure
+// the file is asked for again and read is called again, so it must start over
+// each time.
+func (c *Client) Read(ctx context.Context, url string, read func(io.Reader) error) error {
+	return c.fetch(ctx, url, getTimeout, read)
+}
+
 // Download saves url to path. path appears only once the whole body has
 // arrived; until then it is written to path+".part".
 func (c *Client) Download(ctx context.Context, url, path string) (err error) {

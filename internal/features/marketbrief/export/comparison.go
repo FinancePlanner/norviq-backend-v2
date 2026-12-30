@@ -60,8 +60,9 @@ const (
 const comparisonPlate = 88.0
 
 // comparisonTick is the width of the best value's tick, comparisonTickGap the
-// space between it and the figure.
+// space between it and the figure, comparisonPad the space around both.
 const (
+	comparisonPad     = 8.0
 	comparisonTick    = 18.0
 	comparisonTickGap = 9.0
 )
@@ -76,7 +77,6 @@ var (
 func drawComparison(s Surface, b *ComparisonBody, left, top, right, bottom float64) {
 	const (
 		gap        = 16.0 // between columns
-		pad        = 6.0  // inside a cell, outside the tick
 		nameSize   = 30.0
 		symbolSize = 24.0
 		valueSize  = 54.0
@@ -143,15 +143,14 @@ func drawComparison(s Surface, b *ComparisonBody, left, top, right, bottom float
 		}
 		y += groupH
 		s.Line(left, y, right, y, hairline, goldHair, 0)
-		// One size for the whole group, with room for the tick on both sides, so
-		// that every figure stays centered.
+		// One size for the whole group, with room for the tick.
 		var figures []string
 		for ri := range g.Rows {
 			for _, c := range g.Rows[ri].Cells {
 				figures = append(figures, c.Text)
 			}
 		}
-		size := fitSize(s, SansSemiBold, cellSize, 18, colW-2*(pad+comparisonTick+comparisonTickGap), figures...)
+		size := fitSize(s, SansSemiBold, cellSize, 18, colW-2*comparisonPad-comparisonTick-comparisonTickGap, figures...)
 		for ri := range g.Rows {
 			drawComparisonRow(s, &g.Rows[ri], comparisonColumns{
 				left: left, labelW: labelW, colW: colW, xOf: xOf, gap: cellGap,
@@ -195,9 +194,14 @@ func drawComparisonRow(s Surface, r *ComparisonRow, c comparisonColumns, y, h fl
 			s.FillRect(x, y+c.gap, c.colW, h-2*c.gap, comparisonWorstFill)
 		}
 		cx := x + float64(c.colW/2)
+		half := float64(s.Measure(SansSemiBold, c.cellSize, cell.Text) / 2)
+		if cell.Tone == ToneBest {
+			// A wide figure moves left as far as its tick needs.
+			cx = min(cx, x+c.colW-comparisonPad-comparisonTick-comparisonTickGap-half)
+		}
 		s.Text(cx, mid+float64(c.cellSize*capHeight/2), SansSemiBold, c.cellSize, ink, cell.Text, AlignCenter)
 		if cell.Tone == ToneBest {
-			tx := cx + float64(s.Measure(SansSemiBold, c.cellSize, cell.Text)/2) + comparisonTickGap
+			tx := cx + half + comparisonTickGap
 			s.Polyline([][2]float64{{tx, mid + 1}, {tx + 7, mid + 8}, {tx + comparisonTick, mid - 8}}, 4, ink)
 		}
 	}

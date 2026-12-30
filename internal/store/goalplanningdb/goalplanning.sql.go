@@ -1173,7 +1173,8 @@ func (q *Queries) ListProposedSuggestions(ctx context.Context, goalID uuid.UUID)
 }
 
 const listRecordedContributions = `-- name: ListRecordedContributions :many
-SELECT amount, occurred_at FROM financial_goal_contributions
+SELECT amount, occurred_at, COALESCE(created_at, occurred_at)::timestamptz AS recorded_at
+FROM financial_goal_contributions
 WHERE goal_id = $1 AND user_id = $2
   AND ($3::timestamptz IS NULL
        OR COALESCE(created_at, occurred_at) >= $3::timestamptz)
@@ -1188,6 +1189,7 @@ type ListRecordedContributionsParams struct {
 type ListRecordedContributionsRow struct {
 	Amount     float64
 	OccurredAt time.Time
+	RecordedAt time.Time
 }
 
 // The money logged to a goal, optionally only what was recorded from a moment
@@ -1202,7 +1204,7 @@ func (q *Queries) ListRecordedContributions(ctx context.Context, arg ListRecorde
 	items := []ListRecordedContributionsRow{}
 	for rows.Next() {
 		var i ListRecordedContributionsRow
-		if err := rows.Scan(&i.Amount, &i.OccurredAt); err != nil {
+		if err := rows.Scan(&i.Amount, &i.OccurredAt, &i.RecordedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

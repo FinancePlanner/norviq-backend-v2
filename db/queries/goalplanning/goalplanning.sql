@@ -150,7 +150,8 @@ WHERE goal_id = $1 AND user_id = $2 AND occurred_at >= sqlc.arg(since)::timestam
 -- The money logged to a goal, optionally only what was recorded from a moment
 -- on: a contribution's date is a day, but a goal changes kind (and a debt's
 -- balance is corrected) in the middle of one.
-SELECT amount, occurred_at FROM financial_goal_contributions
+SELECT amount, occurred_at, COALESCE(created_at, occurred_at)::timestamptz AS recorded_at
+FROM financial_goal_contributions
 WHERE goal_id = $1 AND user_id = $2
   AND (sqlc.narg(recorded_from)::timestamptz IS NULL
        OR COALESCE(created_at, occurred_at) >= sqlc.narg(recorded_from)::timestamptz);

@@ -408,3 +408,39 @@ func TestEveryKindDecodesOnInstalledIPhones(t *testing.T) {
 		})
 	}
 }
+
+// New terms hold from the current month on. The months already gone were
+// charged on the old ones, so the change alone pays nothing off.
+func TestNewDebtTermsKeepThePast(t *testing.T) {
+	for name, tc := range map[string]struct{ rate, minimum float64 }{
+		"higher minimum": {0.18, 100},
+		"higher rate":    {0.24, 60},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, nil)
+			_, token := e.user("terms")
+			goal := e.create(token, debtBody("Card", 2400, 60, 160))
+			e.log(token, goal.ID, 100)
+			past := `- interval '3 months' - interval '10 days'`
+			e.exec(`UPDATE financial_goals SET debt_balance_at = debt_balance_at `+past+`, created_at = created_at `+past+` WHERE id = $1`, uuid.MustParse(goal.ID))
+			e.exec(`UPDATE financial_goal_contributions SET occurred_at = occurred_at `+past+`, created_at = created_at `+past+` WHERE goal_id = $1`, uuid.MustParse(goal.ID))
+			e.log(token, goal.ID, 50)
+			balance := 2400*1.015 - 60 - 100
+			for range 2 {
+				balance = balance*1.015 - 60
+			}
+			e.expectValue(token, goal.ID, 2400-(balance-50))
+
+			body := debtBody("Card", 2400, tc.minimum, 160)
+			body["debtAnnualRate"] = tc.rate
+			body["debtBalance"] = balance - 50
+			e.put(token, goal.ID, body)
+			e.expectValue(token, goal.ID, 2400-(balance-50))
+
+			// The running month did not start over: 25 days later it ends,
+			// on the new terms.
+			e.exec(`UPDATE financial_goals SET debt_balance_at = debt_balance_at - interval '25 days' WHERE id = $1`, uuid.MustParse(goal.ID))
+			e.expectValue(token, goal.ID, 2400-(balance*(1+tc.rate/12)-tc.minimum-50))
+		})
+	}
+}

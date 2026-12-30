@@ -178,12 +178,23 @@ func (s *service) applyDebt(ctx context.Context, goal *goalplanningdb.FinancialG
 			goal.DebtBalance, goal.DebtBalanceAt = &balance, &now
 		}
 	}
-	if in.Kind != nil && in.DebtAnnualRate != nil {
-		goal.DebtAnnualRate = in.DebtAnnualRate
+	if in.Kind == nil {
+		return nil
 	}
-	if in.Kind != nil && in.DebtMinimumPayment != nil {
-		goal.DebtMinimumPayment = in.DebtMinimumPayment
+	oldRate, oldMinimum := debtTerms(goal)
+	rate, minimum := oldRate, oldMinimum
+	if in.DebtAnnualRate != nil {
+		rate = *in.DebtAnnualRate
 	}
+	if in.DebtMinimumPayment != nil {
+		minimum = *in.DebtMinimumPayment
+	}
+	if rate != oldRate || minimum != oldMinimum {
+		if err := s.closeDebtMonths(ctx, goal); err != nil {
+			return err
+		}
+	}
+	goal.DebtAnnualRate, goal.DebtMinimumPayment = &rate, &minimum
 	return nil
 }
 

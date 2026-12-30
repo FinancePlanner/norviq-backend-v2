@@ -79,6 +79,12 @@ func (s *service) debtBalanceNow(ctx context.Context, q *goalplanningdb.Queries,
 	if goal.DebtBalance == nil || goal.DebtBalanceAt == nil {
 		return goal.TargetAmount, nil
 	}
+	return s.debtBalanceAfterMonths(ctx, q, goal, max(0, monthsBetween(*goal.DebtBalanceAt, s.now())), nil)
+}
+
+// debtBalanceAfterMonths moves the stored balance by months, with the money
+// recorded since it was given and, if before is set, before that moment.
+func (s *service) debtBalanceAfterMonths(ctx context.Context, q *goalplanningdb.Queries, goal *goalplanningdb.FinancialGoal, months int, before *time.Time) (float64, error) {
 	rows, err := q.ListRecordedContributions(ctx, goalplanningdb.ListRecordedContributionsParams{
 		GoalID: goal.ID, UserID: goal.UserID, RecordedFrom: goal.DebtBalanceAt,
 	})
@@ -87,13 +93,32 @@ func (s *service) debtBalanceNow(ctx context.Context, q *goalplanningdb.Queries,
 	}
 	extra := map[int]float64{}
 	for _, r := range rows {
+		if before != nil && !r.RecordedAt.Before(*before) {
+			continue
+		}
 		// A contribution is dated by day, so one made on the day of the
 		// balance is "before" it.
 		extra[max(0, monthsBetween(*goal.DebtBalanceAt, r.OccurredAt))+1] += r.Amount
 	}
 	rate, minimum := debtTerms(goal)
-	months := max(0, monthsBetween(*goal.DebtBalanceAt, s.now()))
 	return debtBalanceAfter(*goal.DebtBalance, rate, minimum, months, extra), nil
+}
+
+// closeDebtMonths stores the balance at the start of the running month, so
+// that new terms change nothing about the months already charged. The running
+// month keeps its start, and the money recorded in it still counts.
+func (s *service) closeDebtMonths(ctx context.Context, goal *goalplanningdb.FinancialGoal) error {
+	months := monthsBetween(*goal.DebtBalanceAt, s.now())
+	if months <= 0 {
+		return nil
+	}
+	start := addMonths(*goal.DebtBalanceAt, months)
+	balance, err := s.debtBalanceAfterMonths(ctx, s.q, goal, months, &start)
+	if err != nil {
+		return err
+	}
+	goal.DebtBalance, goal.DebtBalanceAt = &balance, &start
+	return nil
 }
 
 // debtProgress is progress for a debt: the value is what has been paid off,

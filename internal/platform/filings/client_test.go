@@ -37,11 +37,12 @@ func (c *memCache) Set(_ context.Context, key string, v any, _ int) {
 
 type sec struct {
 	lists, files atomic.Int32
+	noList       atomic.Bool
 	// fail answers a file request itself and says so.
 	fail func(w http.ResponseWriter, n int32) bool
 }
 
-const tickerList = `{"0":{"cik_str":1045810,"ticker":"NVDA","title":"NVIDIA CORP"},"1":{"cik_str":19617,"ticker":"JPM","title":"JPM"},
+const tickersFile = `{"0":{"cik_str":1045810,"ticker":"NVDA","title":"NVIDIA CORP"},"1":{"cik_str":19617,"ticker":"JPM","title":"JPM"},
 "2":{"cik_str":7,"ticker":"SPY","title":"A fund"},"3":{"cik_str":19617,"ticker":"JPM-B","title":"JPM"}}`
 
 func newClient(t *testing.T, s *sec) *Client {
@@ -49,7 +50,11 @@ func newClient(t *testing.T, s *sec) *Client {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "tickers.json") {
 			s.lists.Add(1)
-			_, _ = w.Write([]byte(tickerList))
+			if s.noList.Load() {
+				http.Error(w, "busy", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(tickersFile))
 			return
 		}
 		n := s.files.Add(1)
@@ -176,4 +181,63 @@ func TestAnnualizedCallerLeaves(t *testing.T) {
 	if s.files.Load() != 1 {
 		t.Errorf("%d files read", s.files.Load())
 	}
+}
+
+// A company that is known does not wait while another one's file is read.
+func TestAnnualizedKnownDoesNotWait(t *testing.T) {
+	reached, release := make(chan struct{}), make(chan struct{})
+	c := newClient(t, &sec{fail: func(_ http.ResponseWriter, n int32) bool {
+		if n == 2 {
+			close(reached)
+			<-release
+		}
+		return false
+	}})
+	if _, err := c.Annualized(t.Context(), "NVDA"); err != nil {
+		t.Fatal(err)
+	}
+	slow := make(chan error)
+	go func() { _, err := c.Annualized(t.Context(), "JPM"); slow <- err }()
+	<-reached
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Annualized(ctx, "NVDA"); err != nil {
+		t.Errorf("a known company: %v", err)
+	}
+	close(release)
+	if err := <-slow; err != nil {
+		t.Error(err)
+	}
+}
+
+// An old ticker list goes on working while the SEC does not give a new one,
+// and another server finds it in the cache.
+func TestTickersOutage(t *testing.T) {
+	s := &sec{}
+	c := newClient(t, s)
+	var hours atomic.Int64
+	c.s.Now = func() time.Time { return at("2026-12-30").Add(time.Duration(hours.Load()) * time.Hour) }
+	// refreshed waits for the refresh that runs behind an answer.
+	refreshed := func(c *Client) {
+		<-c.flight.DoChan(tickersKey, func() (any, error) { return struct{}{}, nil })
+	}
+	if _, err := c.Annualized(t.Context(), "NVDA"); err != nil {
+		t.Fatal(err)
+	}
+	s.noList.Store(true)
+	hours.Store(30)
+	for range 3 {
+		if _, err := c.Annualized(t.Context(), "NVDA"); err != nil {
+			t.Error(err)
+		}
+		refreshed(c)
+	}
+	if n := s.lists.Load(); n != 2 {
+		t.Errorf("the list was asked for %d times, want 2", n)
+	}
+	restarted := New(c.s)
+	if _, err := restarted.Annualized(t.Context(), "NVDA"); err != nil {
+		t.Errorf("after a restart: %v", err)
+	}
+	refreshed(restarted)
 }

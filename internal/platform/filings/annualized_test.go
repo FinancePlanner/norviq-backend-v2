@@ -22,6 +22,11 @@ func k(start, end string, v float64) fact {
 	return fact{Start: start, End: end, Value: v, Form: "10-K", Filed: end}
 }
 
+// again is last year's nine months as this year's report repeats them.
+func again(v float64) fact {
+	return fact{Start: "2025-01-01", End: "2025-09-30", Value: v, Form: "10-Q", Filed: "2026-11-01"}
+}
+
 // year is a company with a calendar year whose third quarter is the newest.
 func year() []fact {
 	return []fact{
@@ -47,6 +52,13 @@ func TestTwelveMonths(t *testing.T) {
 		"a restated year wins": {
 			append(year(), fact{Start: "2025-01-01", End: "2025-12-31", Value: 390, Form: "10-K/A", Filed: "2026-10-05"}),
 			"2026-09-30", 390 + 420 - 280, true,
+		},
+		"last year's part again, unchanged": {append(year(), again(280)), "2026-09-30", 540, true},
+		// A unit was sold: the year still has it, last year's part no longer.
+		"last year's part without a unit": {append(year(), again(180)), "2026-09-30", 0, false},
+		"and the year without it": {
+			append(year(), again(180), fact{Start: "2025-01-01", End: "2025-12-31", Value: 270, Form: "10-K/A", Filed: "2026-11-20"}),
+			"2026-09-30", 270 + 420 - 180, true,
 		},
 		"other forms do not count": {
 			append(year(), fact{Start: "2025-01-01", End: "2025-12-31", Value: 1, Form: "8-K", Filed: "2026-10-05"}),
@@ -77,6 +89,9 @@ func TestAnnualize(t *testing.T) {
 	c, ok := annualize(facts(), now)
 	if !ok || c.End != "2026-09-30" || c.Revenue[0].Value != 540 || c.NetIncome[0].Tag != "NetIncomeLoss" || c.OperatingIncome == nil {
 		t.Fatalf("%+v %v", c, ok)
+	}
+	if c.Filed != "2026-09-30" {
+		t.Errorf("filed %s", c.Filed)
 	}
 	if b := c.Revenue[0].Before; b == nil || *b != 400+260-180 {
 		t.Errorf("a quarter earlier: %v", b)

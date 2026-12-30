@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +80,7 @@ func newFirm(t *testing.T, name string, value, revenue, net float64) *firm {
 	return &firm{
 		report: filings.Company{
 			End:             "2026-09-30",
+			Filed:           "2026-12-20",
 			Revenue:         []filings.Amount{{Tag: filings.TagRevenues, Value: revenue * 1e9}},
 			NetIncome:       []filings.Amount{{Tag: "NetIncomeLoss", Value: net * 1e9}},
 			OperatingIncome: ptr(net * 1.2e9),
@@ -92,6 +94,8 @@ func newFirm(t *testing.T, name string, value, revenue, net float64) *firm {
 		basics: marketdata.BasicFinancialsResponse{Metric: metric},
 	}
 }
+
+func day(t *testing.T) time.Time { return ny(t, "2026-12-28 18:00") }
 
 func threeFirms(t *testing.T) *fakeFirms {
 	return &fakeFirms{firms: map[string]*firm{
@@ -254,11 +258,23 @@ func TestCompanyFigures(t *testing.T) {
 		"the provider is a quarter behind": {func(f *firm) {
 			f.report.Revenue[0] = filings.Amount{Tag: filings.TagRevenues, Value: 440e9, Before: ptr(361.81e9)}
 		}, true},
+		"the provider stays a quarter behind": {func(f *firm) {
+			f.report.Filed = "2026-11-20"
+			f.report.Revenue[0] = filings.Amount{Tag: filings.TagRevenues, Value: 440e9, Before: ptr(361.81e9)}
+		}, false},
+		"no ratios": {func(f *firm) { f.basics.Metric = nil }, false},
+		// The profile is older than yesterday's jump, the financials are not.
+		"a jump yesterday": {func(f *firm) {
+			f.quote.CurrentPrice, f.quote.PreviousClose = 125, ptr(124.0)
+			*f.profile.MarketCapitalization /= 1.25
+			*f.profile.ShareOutstanding /= 1.25
+		}, true},
+		"a split, with yesterday's price as it was": {func(f *firm) { f.quote.CurrentPrice, f.quote.PreviousClose = 10, ptr(100.0) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := threeFirms(t)
 			c.change(f.firms["AAA"])
-			got, err := companyFigures(t.Context(), "AAA", f, f)
+			got, err := companyFigures(t.Context(), "AAA", f, f, day(t))
 			_, refused := errors.AsType[*errNotCovered](err)
 			if (err == nil) != c.ok || refused == c.ok {
 				t.Errorf("%+v %v", got, err)
@@ -267,7 +283,7 @@ func TestCompanyFigures(t *testing.T) {
 	}
 
 	f := threeFirms(t)
-	got, err := companyFigures(t.Context(), "AAA", f, f)
+	got, err := companyFigures(t.Context(), "AAA", f, f, day(t))
 	if err != nil || got.name != "Alpha" || got.marketValue != 3360e9 || got.revenue != 361.81e9 || *got.forwardPE != 20 {
 		t.Errorf("%+v %v", got, err)
 	}
@@ -275,17 +291,17 @@ func TestCompanyFigures(t *testing.T) {
 	brk := newFirm(t, "Berkshire Hathaway Inc", 1250, 395, 77)
 	*brk.profile.ShareOutstanding /= 1500
 	f.firms["BRK.B"] = brk
-	if got, err := companyFigures(t.Context(), "BRK.B", f, f); err != nil || got.marketValue != 1250e9 {
+	if got, err := companyFigures(t.Context(), "BRK.B", f, f, day(t)); err != nil || got.marketValue != 1250e9 {
 		t.Errorf("BRK.B: %+v %v", got, err)
 	}
 	// Losses ahead have no multiple: a negative one would look the cheapest.
 	f.firms["AAA"].basics.Metric["forwardPE"] = marketdata.NumberValue(-8)
-	if got, _ = companyFigures(t.Context(), "AAA", f, f); got.forwardPE != nil {
+	if got, _ = companyFigures(t.Context(), "AAA", f, f, day(t)); got.forwardPE != nil {
 		t.Errorf("forward P/E %v", *got.forwardPE)
 	}
 	// An unknown company costs the provider nothing.
 	f.asked.Store(0)
-	if _, err = companyFigures(t.Context(), "ZZZ", f, f); err == nil || f.asked.Load() != 0 {
+	if _, err = companyFigures(t.Context(), "ZZZ", f, f, day(t)); err == nil || f.asked.Load() != 0 {
 		t.Errorf("%v after %d questions", err, f.asked.Load())
 	}
 }
@@ -293,33 +309,57 @@ func TestCompanyFigures(t *testing.T) {
 func TestPickRevenue(t *testing.T) {
 	const contracts = "RevenueFromContractWithCustomerExcludingAssessedTax"
 	a := func(tag string, v float64) filings.Amount { return filings.Amount{Tag: tag, Value: v} }
+	before := func(tag string, v, b float64) filings.Amount { return filings.Amount{Tag: tag, Value: v, Before: &b} }
+	const finance = "Financial Services"
 	for name, c := range map[string]struct {
 		amounts   []filings.Amount
 		reference float64
 		industry  string
+		fresh     bool
 		want      float64 // 0: refused
 	}{
-		"the total, not the contracts": {[]filings.Amount{a(filings.TagRevenues, 395), a(contracts, 270)}, 395, "Financial Services", 395},
-		"only contracts, and they fit": {[]filings.Amount{a(contracts, 45.9)}, 45.9, "Financial Services", 45.9},
-		"only a part":                  {[]filings.Amount{a(contracts, 10)}, 92, "Banking", 0},
-		"a bank's own total":           {[]filings.Amount{a(contracts, 43.9), a(filings.TagNetOfInterest, 77.6)}, 82.7, "Financial Services", 77.6},
-		"a broker before interest":     {[]filings.Amount{a(filings.TagRevenues, 27.1)}, 30.5, "Financial Services", 27.1},
-		"a broker above the provider":  {[]filings.Amount{a(filings.TagRevenues, 34)}, 30.5, "Financial Services", 0},
-		"others may not be below":      {[]filings.Amount{a(filings.TagRevenues, 27.1)}, 30.5, "Utilities", 0},
-		"no reference, a stated total": {[]filings.Amount{a(contracts, 5), a(filings.TagRevenues, 9)}, 0, "", 9},
-		"no reference, no total":       {[]filings.Amount{a(contracts, 5)}, 0, "", 0},
-		"no sales yet":                 {[]filings.Amount{a(filings.TagRevenues, 0)}, 0, "", 0},
+		"the total, not the contracts": {[]filings.Amount{a(filings.TagRevenues, 395), a(contracts, 270)}, 395, finance, false, 395},
+		"only contracts, and they fit": {[]filings.Amount{a(contracts, 45.9)}, 45.9, finance, false, 45.9},
+		"only a part":                  {[]filings.Amount{a(contracts, 10)}, 92, "Banking", false, 0},
+		"a bank's own total":           {[]filings.Amount{a(contracts, 43.9), a(filings.TagNetOfInterest, 77.6)}, 82.7, finance, false, 77.6},
+		"a broker before interest":     {[]filings.Amount{a(filings.TagRevenues, 27.1)}, 30.5, finance, false, 27.1},
+		"a broker above the provider":  {[]filings.Amount{a(filings.TagRevenues, 34)}, 30.5, finance, false, 0},
+		"a bank above the provider":    {[]filings.Amount{a(filings.TagNetOfInterest, 500)}, 100, "Banking", false, 0},
+		"a bank far below it":          {[]filings.Amount{a(filings.TagRevenues, 1)}, 100, "Banking", false, 0},
+		"others may not be below":      {[]filings.Amount{a(filings.TagRevenues, 27.1)}, 30.5, "Utilities", false, 0},
+		"no reference":                 {[]filings.Amount{a(filings.TagRevenues, 9)}, 0, "", false, 0},
+		"no sales yet":                 {[]filings.Amount{a(filings.TagRevenues, 0)}, 0, "", false, 0},
+		// The older figure of a part does not beat the newest total.
+		"the newest figure first": {[]filings.Amount{before(filings.TagRevenues, 97, 104), before(contracts, 88, 99)}, 99, "", true, 97},
+		"a quarter behind":        {[]filings.Amount{before(filings.TagRevenues, 120, 100)}, 100, "", true, 120},
+		"but not for long":        {[]filings.Amount{before(filings.TagRevenues, 120, 100)}, 100, "", false, 0},
+		"nor by any amount":       {[]filings.Amount{before(filings.TagRevenues, 300, 100)}, 100, "", true, 0},
 	} {
-		if got, ok := pickRevenue(c.amounts, c.reference, c.industry); ok != (c.want != 0) || ok && got != c.want {
+		if got, ok := pickRevenue(c.amounts, c.reference, c.industry, c.fresh); ok != (c.want != 0) || ok && got != c.want {
 			t.Errorf("%s: %v %v, want %v", name, got, ok, c.want)
 		}
 	}
-	profit := []filings.Amount{a("NetIncomeLoss", 3.56), a(filings.TagProfitLoss, 6.86)}
-	if got, ok := pickNetIncome(profit, 3.5); !ok || got != 3.56 {
-		t.Errorf("net income %v %v", got, ok)
-	}
-	if got, ok := pickNetIncome(profit[1:], 0); ok {
-		t.Errorf("a profit that includes other owners passes: %v", got)
+}
+
+func TestPickNetIncome(t *testing.T) {
+	const own = "NetIncomeLoss"
+	for name, c := range map[string]struct {
+		amounts   []filings.Amount
+		reference float64
+		fresh     bool
+		want      float64 // 0: refused
+	}{
+		"the shareholders' part":            {[]filings.Amount{{Tag: own, Value: 3.56}, {Tag: filings.TagProfitLoss, Value: 6.86}}, 3.5, false, 3.56},
+		"a loss":                            {[]filings.Amount{{Tag: own, Value: -3}}, 0, false, -3},
+		"a loss with other owners' part":    {[]filings.Amount{{Tag: filings.TagProfitLoss, Value: -3}}, 0, false, 0},
+		"a profit the provider knows not":   {[]filings.Amount{{Tag: own, Value: 40, Before: ptr(38.0)}}, 0, true, 0},
+		"a first profit":                    {[]filings.Amount{{Tag: own, Value: 4, Before: ptr(-2.0)}}, 0, true, 4},
+		"a first loss":                      {[]filings.Amount{{Tag: own, Value: -4, Before: ptr(2.0)}}, 2, true, -4},
+		"a first loss, long after a report": {[]filings.Amount{{Tag: own, Value: -4, Before: ptr(2.0)}}, 2, false, 0},
+	} {
+		if got, ok := pickNetIncome(c.amounts, c.reference, c.fresh); ok != (c.want != 0) || ok && got != c.want {
+			t.Errorf("%s: %v %v, want %v", name, got, ok, c.want)
+		}
 	}
 }
 
@@ -374,16 +414,23 @@ func TestPricedSession(t *testing.T) {
 		"after the close":            {[]string{"2026-12-28 16:00", "2026-12-28 15:59"}, "2026-12-28 18:00", "Close of 28 December 2026"},
 		"next morning":               {[]string{"2026-12-28 16:00", "2026-12-28 16:00"}, "2026-12-29 08:00", "Close of 28 December 2026"},
 		"during the day, the oldest": {[]string{"2026-12-28 14:05", "2026-12-28 14:03"}, "2026-12-28 14:06", "28 December 2026, 14:03 New York, market open"},
-		"an old price is no close":   {[]string{"2026-12-28 16:00", "2026-12-28 11:00"}, "2026-12-28 18:00", "28 December 2026, 11:00 New York, market open"},
+		"an old price is no close":   {[]string{"2026-12-28 16:00", "2026-12-28 11:00"}, "2026-12-28 18:00", "28 December 2026, 11:00 New York"},
 		"different days":             {[]string{"2026-12-28 16:00", "2026-12-24 13:00"}, "2026-12-28 18:00", ""},
+		"no longer traded":           {[]string{"2026-12-28 16:00", "2026-11-13 16:00"}, "2026-12-28 18:00", "S1"},
 	} {
 		var columns []figures
-		for _, p := range c.prices {
-			columns = append(columns, figures{pricedAt: ny(t, p)})
+		for i, p := range c.prices {
+			columns = append(columns, figures{symbol: "S" + strconv.Itoa(i), pricedAt: ny(t, p)})
 		}
-		s, ok := pricedSession(columns, ny(t, c.now))
-		if ok != (c.want != "") || ok && s.dateLine(wordsEN) != c.want {
-			t.Errorf("%s: %v %q", name, ok, s.dateLine(wordsEN))
+		s, err := pricedSession(columns, ny(t, c.now))
+		got := ""
+		if e, ok := errors.AsType[*errNotCovered](err); ok {
+			got = e.symbol
+		} else if err == nil {
+			got = s.dateLine(wordsEN)
+		}
+		if got != c.want {
+			t.Errorf("%s: %q %v, want %q", name, got, err, c.want)
 		}
 	}
 }
@@ -397,13 +444,16 @@ func TestComparisonTexts(t *testing.T) {
 		for _, symbols := range [][]string{{"AAA", "BBB"}, {"AAA", "BBB", "CC.B"}} {
 			var columns []figures
 			for _, s := range symbols {
-				c, err := companyFigures(t.Context(), s, f, f)
+				c, err := companyFigures(t.Context(), s, f, f, day(t))
 				if err != nil {
 					t.Fatal(err)
 				}
 				columns = append(columns, c)
 			}
-			s, _ := pricedSession(columns, ny(t, "2026-12-28 18:00"))
+			s, err := pricedSession(columns, ny(t, "2026-12-28 18:00"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			m := buildComparison(columns, make([][]byte, len(columns)), s, lang)
 			rec := &textSpy{PNGSurface: export.NewPNGSurface(1080, 1350)}
 			export.DrawMarket(rec, m)

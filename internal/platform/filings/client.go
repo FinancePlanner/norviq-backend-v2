@@ -33,7 +33,12 @@ const (
 
 	cacheTTL    = 6 * 60 * 60 // seconds
 	tickersTTL  = 24 * time.Hour
-	loadTimeout = time.Minute
+	tickersKept = 30 * 24 * 60 * 60 // seconds
+	// tickersRetry is the pause after a list that could not be read.
+	tickersRetry = 10 * time.Minute
+	loadTimeout  = time.Minute
+	// queueTimeout is how long a company waits for the files before its own.
+	queueTimeout = 2 * time.Minute
 	// maxFile is far above the largest file today (9 MB).
 	maxFile = 64 << 20
 )
@@ -61,9 +66,9 @@ type Client struct {
 	turn   chan struct{}
 	flight singleflight.Group
 
-	mu        sync.Mutex
-	tickers   map[string]int
-	tickersAt time.Time
+	mu             sync.Mutex
+	tickers        *tickerList
+	tickersRetryAt time.Time
 }
 
 // New builds a Client.
@@ -89,8 +94,8 @@ func New(s Settings) *Client {
 	return &Client{s: s, turn: make(chan struct{}, 1)}
 }
 
-// stored is a cached answer; a nil Company is ErrNotCovered.
-type stored struct {
+// storedCompany is a cached answer; a nil Company is ErrNotCovered.
+type storedCompany struct {
 	Company *Company `json:"company,omitempty"`
 }
 
@@ -100,9 +105,7 @@ type stored struct {
 func (c *Client) Annualized(ctx context.Context, symbol string) (Company, error) {
 	// The work is shared, so one caller hanging up must not fail the others.
 	ch := c.flight.DoChan(strings.ReplaceAll(strings.ToUpper(symbol), ".", "-"), func() (any, error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loadTimeout)
-		defer cancel()
-		return c.load(ctx, strings.ReplaceAll(strings.ToUpper(symbol), ".", "-"))
+		return c.load(context.WithoutCancel(ctx), strings.ReplaceAll(strings.ToUpper(symbol), ".", "-"))
 	})
 	select {
 	case res := <-ch:
@@ -123,58 +126,117 @@ func (c *Client) load(ctx context.Context, ticker string) (company Company, err 
 			company, err = Company{}, fmt.Errorf("filings: panic: %v", p)
 		}
 	}()
-	select {
-	case c.turn <- struct{}{}:
-		defer func() { <-c.turn }()
-	case <-ctx.Done():
-		return Company{}, ctx.Err()
-	}
 	cik, err := c.cik(ctx, ticker)
 	if err != nil {
 		return Company{}, err
 	}
 	key := "filings:annualized:v1:" + strconv.Itoa(cik)
-	var hit stored
-	if c.s.Cache.Get(ctx, key, &hit) {
-		if hit.Company == nil {
-			return Company{}, ErrNotCovered
-		}
-		return *hit.Company, nil
+	// A known company does not wait for another one's file.
+	if company, err, ok := c.stored(ctx, key); ok {
+		return company, err
 	}
+	queue, cancel := context.WithTimeout(ctx, queueTimeout)
+	defer cancel()
+	select {
+	case c.turn <- struct{}{}:
+		defer func() { <-c.turn }()
+	case <-queue.Done():
+		return Company{}, queue.Err()
+	}
+	// Two symbols of one company may have waited for the same file.
+	if company, err, ok := c.stored(ctx, key); ok {
+		return company, err
+	}
+	ctx, cancelLoad := context.WithTimeout(ctx, loadTimeout)
+	defer cancelLoad()
 	facts, err := c.facts(ctx, cik)
 	if err != nil {
 		return Company{}, err
 	}
 	company, ok := annualize(facts, c.s.Now())
 	if !ok {
-		c.s.Cache.Set(ctx, key, stored{}, cacheTTL)
+		c.s.Cache.Set(ctx, key, storedCompany{}, cacheTTL)
 		return Company{}, ErrNotCovered
 	}
-	c.s.Cache.Set(ctx, key, stored{Company: &company}, cacheTTL)
+	c.s.Cache.Set(ctx, key, storedCompany{Company: &company}, cacheTTL)
 	return company, nil
 }
 
-// cik is the SEC's number for ticker, from its own list. An older list is used
-// when a new one cannot be read. Callers hold the turn.
+// stored is the kept answer under key; ok is false when there is none.
+func (c *Client) stored(ctx context.Context, key string) (company Company, err error, ok bool) {
+	var hit storedCompany
+	if !c.s.Cache.Get(ctx, key, &hit) {
+		return Company{}, nil, false
+	}
+	if hit.Company == nil {
+		return Company{}, ErrNotCovered, true
+	}
+	return *hit.Company, nil, true
+}
+
+// tickerList is the SEC's list of who trades under which symbol.
+type tickerList struct {
+	ReadAt time.Time      `json:"readAt"`
+	CIK    map[string]int `json:"cik"`
+}
+
+const tickersKey = "filings:tickers:v1"
+
+// cik is the SEC's number for ticker. Only the very first list is waited for:
+// an old one answers while a new one is read.
 func (c *Client) cik(ctx context.Context, ticker string) (int, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.tickers == nil || c.s.Now().Sub(c.tickersAt) > tickersTTL {
-		list, err := c.readTickers(ctx)
-		switch {
-		case err == nil:
-			c.tickers, c.tickersAt = list, c.s.Now()
-		case c.tickers == nil:
-			return 0, err
-		default:
-			c.s.Logger.Warn("filings ticker list is old", "read_at", c.tickersAt, "error", err)
+	list, retryAt := c.tickers, c.tickersRetryAt
+	c.mu.Unlock()
+	if list == nil {
+		var kept tickerList
+		if c.s.Cache.Get(ctx, tickersKey, &kept) && len(kept.CIK) > 0 {
+			list = &kept
+			c.mu.Lock()
+			if c.tickers == nil {
+				c.tickers = list
+			}
+			c.mu.Unlock()
 		}
 	}
-	cik, ok := c.tickers[ticker]
+	now := c.s.Now()
+	switch {
+	case list == nil:
+		select {
+		case res := <-c.refreshTickers(ctx):
+			if res.Err != nil {
+				return 0, res.Err
+			}
+			list = res.Val.(*tickerList)
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	case now.Sub(list.ReadAt) > tickersTTL && !now.Before(retryAt):
+		c.refreshTickers(ctx)
+	}
+	cik, ok := list.CIK[ticker]
 	if !ok {
 		return 0, ErrNotCovered
 	}
 	return cik, nil
+}
+
+func (c *Client) refreshTickers(ctx context.Context) <-chan singleflight.Result {
+	return c.flight.DoChan(tickersKey, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loadTimeout)
+		defer cancel()
+		cik, err := c.readTickers(ctx)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err != nil {
+			c.s.Logger.Warn("filings ticker list not read", "error", err)
+			c.tickersRetryAt = c.s.Now().Add(tickersRetry)
+			return nil, err
+		}
+		c.tickers = &tickerList{ReadAt: c.s.Now(), CIK: cik}
+		c.s.Cache.Set(ctx, tickersKey, c.tickers, tickersKept)
+		return c.tickers, nil
+	})
 }
 
 func (c *Client) readTickers(ctx context.Context) (list map[string]int, err error) {

@@ -35,6 +35,7 @@ type session struct {
 	day     string // yyyy-MM-dd, New York
 	fetched time.Time
 	rows    []marketdata.LargeCapMover
+	over    bool // the day has ended, though fetched is earlier
 }
 
 // newestSession keeps the rows of the newest trading day in snap: a name
@@ -65,7 +66,7 @@ func (s session) dateLine(w words) string {
 		return w.closeOf(s.day)
 	}
 	line := marketbrief.LongDate(s.day, w.lang) + ", " + s.fetched.Format("15:04") + " " + w.newYork
-	if s.fetched.Before(end) {
+	if s.fetched.Before(end) && !s.over {
 		line += ", " + w.marketOpen
 	}
 	return line

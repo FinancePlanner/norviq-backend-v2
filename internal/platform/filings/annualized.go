@@ -2,6 +2,7 @@ package filings
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -54,18 +55,27 @@ func near(a, b time.Time, days int) bool {
 	return d >= -days && d <= days
 }
 
-// history is a tag's amounts by period; periods lists the newest first.
+// report is one filing's amount for a period.
+type report struct {
+	filed string // yyyy-MM-dd
+	value float64
+}
+
+// history is a tag's amounts by period, each period's in the order they were
+// filed; periods lists the newest first.
 type history struct {
-	by      map[period]float64
+	by      map[period][]report
 	periods []period
 }
 
-// amounts are a tag's amounts by period, from quarterly and annual reports. Of
-// a period reported more than once the latest report wins: it may be restated.
+// value is the latest amount filed for p: an earlier one may be restated.
+func (h history) value(p period) float64 { return h.by[p][len(h.by[p])-1].value }
+
+// amounts are a tag's amounts by period, from quarterly and annual reports.
 func amounts(facts []fact) history {
 	facts = slices.Clone(facts)
 	slices.SortStableFunc(facts, func(a, b fact) int { return cmp.Compare(a.Filed, b.Filed) })
-	out := map[period]float64{}
+	out := map[period][]report{}
 	for i := range facts {
 		f := &facts[i]
 		if !strings.HasPrefix(f.Form, "10-Q") && !strings.HasPrefix(f.Form, "10-K") {
@@ -76,7 +86,8 @@ func amounts(facts []fact) history {
 		if err1 != nil || err2 != nil || !end.After(start) {
 			continue
 		}
-		out[period{start, end}] = f.Value
+		p := period{start, end}
+		out[p] = append(out[p], report{f.Filed, f.Value})
 	}
 	h := history{by: out}
 	for p := range out {
@@ -88,7 +99,9 @@ func amounts(facts []fact) history {
 
 // twelveMonths is the amount of the twelve months that end on end: a full
 // year, or the last full year plus this year so far, less the same part of
-// last year. ok is false when a piece is missing; nothing is estimated.
+// last year. ok is false when a piece is missing; nothing is estimated. It is
+// also false when that part was restated after the year was filed, as after a
+// spin-off: the year still counts what the part no longer does.
 func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 	var soFar period
 	for _, p := range h.periods {
@@ -96,7 +109,7 @@ func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 			continue
 		}
 		if p.isYear() {
-			return h.by[p], true
+			return h.value(p), true
 		}
 		// The longest one is the year so far; a shorter one is its last quarter.
 		if p.days() < 350 && p.days() > soFar.days() {
@@ -113,11 +126,29 @@ func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 		for _, before := range h.periods {
 			if near(before.start, year.start, 5) && near(before.end, end.AddDate(-1, 0, 0), 10) &&
 				before.days() >= soFar.days()-8 && before.days() <= soFar.days()+8 {
-				return h.by[year] + h.by[soFar] - h.by[before], true
+				if h.restatedSince(before, year) {
+					return 0, false
+				}
+				return h.value(year) + h.value(soFar) - h.value(before), true
 			}
 		}
 	}
 	return 0, false
+}
+
+// restatedSince reports that part has another amount now than it had when year
+// was last filed.
+func (h history) restatedSince(part, year period) bool {
+	reports := h.by[part]
+	filed := h.by[year][len(h.by[year])-1].filed
+	then := reports[0].value
+	for _, r := range reports {
+		if r.filed <= filed {
+			then = r.value
+		}
+	}
+	now := h.value(part)
+	return math.Abs(now-then) > 0.01*max(math.Abs(now), math.Abs(then))
 }
 
 // Amount is what a company states under one tag for the twelve months to
@@ -133,7 +164,8 @@ type Amount struct {
 // dollars. Revenue and NetIncome list every tag it uses, preferred ones first:
 // which one is the total differs by company, and the caller has to check.
 type Company struct {
-	End             string   `json:"end"` // yyyy-MM-dd
+	End             string   `json:"end"`   // yyyy-MM-dd
+	Filed           string   `json:"filed"` // when End was first reported
 	Revenue         []Amount `json:"revenue"`
 	NetIncome       []Amount `json:"netIncome"`
 	OperatingIncome *float64 `json:"operatingIncome,omitempty"`
@@ -182,7 +214,17 @@ func annualize(facts map[string][]fact, now time.Time) (c Company, ok bool) {
 		}
 		return out
 	}
-	c = Company{End: end.Format(time.DateOnly), Revenue: list(revenueTags), NetIncome: list(netIncomeTags)}
+	filed := ""
+	for _, tags := range [][]string{revenueTags, netIncomeTags} {
+		for _, tag := range tags {
+			for p, reports := range byTag[tag].by {
+				if p.end.Equal(end) && (filed == "" || reports[0].filed < filed) {
+					filed = reports[0].filed
+				}
+			}
+		}
+	}
+	c = Company{End: end.Format(time.DateOnly), Filed: filed, Revenue: list(revenueTags), NetIncome: list(netIncomeTags)}
 	if op := list(operatingTags); len(op) > 0 {
 		c.OperatingIncome = &op[0].Value
 	}

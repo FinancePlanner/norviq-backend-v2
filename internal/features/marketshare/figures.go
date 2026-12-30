@@ -49,6 +49,9 @@ const (
 	sameAmount = 0.05
 	// sameValue is the same for a market value, whose price moves in between.
 	sameValue = 0.10
+	// providerLag is how long after a report the provider may still show the
+	// quarter before.
+	providerLag = 21 * 24 * time.Hour
 )
 
 // sharesPerUnit is for a class of shares that is a fixed part of the one the
@@ -57,7 +60,7 @@ var sharesPerUnit = map[string]float64{"BRK.B": 1500}
 
 // companyFigures collects one company's column. The filings come first: they
 // refuse an unknown symbol without asking the market data provider.
-func companyFigures(ctx context.Context, symbol string, reports ReportSource, companies CompanySource) (figures, error) {
+func companyFigures(ctx context.Context, symbol string, reports ReportSource, companies CompanySource, now time.Time) (figures, error) {
 	refuse := func(reason string) (figures, error) { return figures{}, &errNotCovered{symbol, reason} }
 	report, err := reports.Annualized(ctx, symbol)
 	if errors.Is(err, filings.ErrNotCovered) {
@@ -71,10 +74,12 @@ func companyFigures(ctx context.Context, symbol string, reports ReportSource, co
 		profile marketdata.CompanyProfileResponse
 		basics  marketdata.BasicFinancialsResponse
 	)
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() (err error) { quote, err = companies.Quote(gctx, symbol); return err })
-	g.Go(func() (err error) { profile, err = companies.Profile(gctx, symbol); return err })
-	g.Go(func() (err error) { basics, err = companies.BasicFinancials(gctx, symbol); return err })
+	// A failure does not cancel the others: they may be shared with another
+	// request.
+	var g errgroup.Group
+	g.Go(func() (err error) { quote, err = companies.Quote(ctx, symbol); return err })
+	g.Go(func() (err error) { profile, err = companies.Profile(ctx, symbol); return err })
+	g.Go(func() (err error) { basics, err = companies.BasicFinancials(ctx, symbol); return err })
 	if err := g.Wait(); err != nil {
 		if e, ok := errors.AsType[*httpx.Error](err); ok && e.Status == http.StatusNotFound {
 			return refuse(e.Reason)
@@ -95,19 +100,17 @@ func companyFigures(ctx context.Context, symbol string, reports ReportSource, co
 	if profile.Logo != nil {
 		f.logo = *profile.Logo
 	}
-	// Shares and value are in millions. The profile may be a day old, so the
-	// value may also fit the previous close.
-	shares, stated := *profile.ShareOutstanding*1e6, *profile.MarketCapitalization*1e6
+	metric := func(key string) float64 { v, _ := basics.Metric[key].Number(); return v }
+	// Shares and values are in millions.
+	shares := *profile.ShareOutstanding * 1e6
 	if n, ok := sharesPerUnit[symbol]; ok {
 		shares *= n
 	}
 	f.marketValue = quote.CurrentPrice * shares
-	if f.marketValue <= 0 || !within(f.marketValue, stated, sameValue) &&
-		(quote.PreviousClose == nil || !within(*quote.PreviousClose*shares, stated, sameValue)) {
+	if !plausibleValue(quote, shares, *profile.MarketCapitalization*1e6, metric("marketCapitalization")*1e6) {
 		return refuse("price times shares is not the stated market value")
 	}
 
-	metric := func(key string) float64 { v, _ := basics.Metric[key].Number(); return v }
 	// The provider's own revenue and profit, from ratios of one day.
 	implied := func(ratio string) float64 {
 		if r := metric(ratio); r > 0 {
@@ -119,11 +122,13 @@ func companyFigures(ctx context.Context, symbol string, reports ReportSource, co
 	if profile.FinnhubIndustry != nil {
 		industry = *profile.FinnhubIndustry
 	}
+	filed, err := time.Parse(time.DateOnly, report.Filed)
+	fresh := err == nil && now.Sub(filed) < providerLag
 	var ok bool
-	if f.revenue, ok = pickRevenue(report.Revenue, implied("psTTM"), industry); !ok {
+	if f.revenue, ok = pickRevenue(report.Revenue, implied("psTTM"), industry, fresh); !ok {
 		return refuse("the sources disagree about revenue")
 	}
-	if f.netIncome, ok = pickNetIncome(report.NetIncome, implied("peTTM")); !ok {
+	if f.netIncome, ok = pickNetIncome(report.NetIncome, implied("peTTM"), fresh); !ok {
 		return refuse("the sources disagree about net income")
 	}
 	if pe := metric("forwardPE"); pe > 0 {
@@ -136,54 +141,93 @@ func within(v, reference, share float64) bool {
 	return reference > 0 && math.Abs(v/reference-1) <= share
 }
 
-// distance is how far a is from reference, as a share of it. Just after a
-// report the reference may still be a quarter behind, so the nearer counts.
-func distance(a filings.Amount, reference float64) float64 {
-	d := math.Abs(a.Value/reference - 1)
-	if a.Before != nil {
-		d = min(d, math.Abs(*a.Before/reference-1))
+// plausibleValue reports that price times shares is the market value one of
+// the stated ones says. Those may be a day old, so the previous close may fit
+// in place of the price, unless the two are so far apart that the shares were
+// split in between.
+func plausibleValue(q marketdata.QuoteResponse, shares float64, stated ...float64) bool {
+	if q.CurrentPrice <= 0 || shares <= 0 {
+		return false
 	}
-	return d
+	prices := []float64{q.CurrentPrice}
+	if q.PreviousClose != nil {
+		if !within(q.CurrentPrice, *q.PreviousClose, 0.4) {
+			return false
+		}
+		prices = append(prices, *q.PreviousClose)
+	}
+	for _, price := range prices {
+		for _, value := range stated {
+			if within(price*shares, value, sameValue) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
+// Banks and brokers state their revenue after the interest they pay, the
+// provider before it. Theirs was between half of the provider's and all of it
+// for the ones measured (Goldman Sachs 0.50, American Express 0.94).
+const financeLeast = 0.4
+
 // pickRevenue finds a company's total revenue among the tags it uses. The
-// reference is the market data provider's revenue, 0 when unknown. For banks
-// and brokers it includes the interest they pay, so their own total is lower.
-func pickRevenue(amounts []filings.Amount, reference float64, industry string) (float64, bool) {
-	finance := industry == "Banking" || industry == "Financial Services"
-	best, bestDistance := -1, math.Inf(1)
-	for i, a := range amounts {
-		if a.Value <= 0 {
-			continue
-		}
-		if finance && a.Tag == filings.TagNetOfInterest {
-			return a.Value, true
-		}
-		if reference <= 0 {
-			if a.Tag == filings.TagRevenues {
-				return a.Value, true
-			}
-			continue
-		}
-		if d := distance(a, reference); d < bestDistance {
-			best, bestDistance = i, d
+// reference is the market data provider's revenue, 0 when unknown: then nothing
+// is certain. fresh says that the provider may not know the newest report yet,
+// so that the figure of a quarter earlier may fit in place of the newest.
+func pickRevenue(amounts []filings.Amount, reference float64, industry string, fresh bool) (float64, bool) {
+	same := func(_ filings.Amount, v float64) bool { return within(v, reference, sameAmount) }
+	afterInterest := func(_ filings.Amount, v float64) bool {
+		return v >= financeLeast*reference && v <= (1+sameAmount)*reference
+	}
+	tagged := func(tag string, fits func(filings.Amount, float64) bool) func(filings.Amount, float64) bool {
+		return func(a filings.Amount, v float64) bool { return a.Tag == tag && fits(a, v) }
+	}
+	rules := []func(filings.Amount, float64) bool{same}
+	if industry == "Banking" || industry == "Financial Services" {
+		rules = []func(filings.Amount, float64) bool{
+			tagged(filings.TagNetOfInterest, afterInterest), same, tagged(filings.TagRevenues, afterInterest),
 		}
 	}
-	if best < 0 {
+	if reference <= 0 {
 		return 0, false
 	}
-	a := amounts[best]
-	ok := bestDistance <= sameAmount || finance && a.Tag == filings.TagRevenues && a.Value < reference
-	return a.Value, ok
+	for _, fits := range rules {
+		for _, a := range amounts {
+			if a.Value > 0 && fits(a, a.Value) {
+				return a.Value, true
+			}
+		}
+		if !fresh {
+			continue
+		}
+		for _, a := range amounts {
+			// One quarter does not change a year's revenue by more than this.
+			if a.Before != nil && fits(a, *a.Before) && within(a.Value, *a.Before, 0.3) {
+				return a.Value, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // pickNetIncome finds the profit that belongs to the shareholders. The
-// reference is the provider's, 0 when it has none, as for a loss.
-func pickNetIncome(amounts []filings.Amount, reference float64) (float64, bool) {
+// reference is the provider's, 0 when it has none: that is a loss, now or, for
+// a fresh report, a quarter earlier.
+func pickNetIncome(amounts []filings.Amount, reference float64, fresh bool) (float64, bool) {
+	fits := func(a filings.Amount, v float64) bool {
+		if reference > 0 {
+			return within(v, reference, sameAmount)
+		}
+		return v <= 0 && a.Tag != filings.TagProfitLoss
+	}
 	for _, a := range amounts {
-		switch {
-		case reference > 0 && distance(a, reference) <= sameAmount,
-			reference <= 0 && a.Tag != filings.TagProfitLoss:
+		if fits(a, a.Value) {
+			return a.Value, true
+		}
+	}
+	for _, a := range amounts {
+		if fresh && a.Before != nil && fits(a, *a.Before) {
 			return a.Value, true
 		}
 	}

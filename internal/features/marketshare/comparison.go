@@ -74,61 +74,73 @@ func (h *handlers) comparison(c *echo.Context) error {
 		return err
 	}
 	lang := marketbrief.ResolveLanguage(httpx.QueryString(c, "lang"))
-	ctx, cancel := context.WithTimeout(c.Request().Context(), comparisonTimeout)
+	// Not canceled when the caller leaves or a company is refused: what is
+	// asked for may be shared with another request, and is kept for the next.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request().Context()), comparisonTimeout)
 	defer cancel()
 
 	columns := make([]figures, len(symbols))
 	logos := make([][]byte, len(symbols))
-	g, gctx := errgroup.WithContext(ctx)
+	var g errgroup.Group
 	for i, symbol := range symbols {
 		g.Go(func() (err error) {
-			if columns[i], err = companyFigures(gctx, symbol, h.reports, h.companies); err == nil {
-				logos[i] = h.logos.get(gctx, columns[i].logo)
+			if columns[i], err = companyFigures(ctx, symbol, h.reports, h.companies, h.now()); err == nil {
+				logos[i] = h.logos.get(ctx, columns[i].logo)
 			}
 			return err
 		})
 	}
-	if err := g.Wait(); err != nil {
+	err = g.Wait()
+	if err := c.Request().Context().Err(); err != nil {
+		return err
+	}
+	var s session
+	if err == nil {
+		s, err = pricedSession(columns, h.now())
+	}
+	if err != nil {
 		if e, ok := errors.AsType[*errNotCovered](err); ok {
 			h.logger.Info("comparison refused", "symbol", e.symbol, "reason", e.reason)
 			return httpx.CodedAbort(http.StatusUnprocessableEntity, "comparison_not_covered",
 				"We do not have complete figures for "+e.symbol+".").WithDetails(map[string]string{"symbol": e.symbol})
 		}
-		if c.Request().Context().Err() != nil {
-			return c.Request().Context().Err()
-		}
 		h.logger.Warn("comparison failed", "symbols", symbols, "error", err)
 		return httpx.Abort(http.StatusBadGateway, "Company figures are temporarily unavailable.")
-	}
-	s, ok := pricedSession(columns, h.now())
-	if !ok {
-		h.logger.Warn("comparison prices are of different days", "symbols", symbols)
-		return errNoPrices()
 	}
 	return h.image(c, h.comparisons, cardComparison, strings.ToLower(strings.ReplaceAll(strings.Join(symbols, "-"), ".", "")), s.day, lang, buildComparison(columns, logos, s, lang))
 }
 
-// pricedSession is the trading day all prices are of, as of the oldest one. ok
-// is false when they are of different days.
-func pricedSession(columns []figures, now time.Time) (s session, ok bool) {
+// pricedSession is the trading day all prices are of, as of the oldest one.
+// Prices of different days are an error: one of them is late, or, days behind,
+// of a company that is no longer traded.
+func pricedSession(columns []figures, now time.Time) (session, error) {
 	ny := newYork()
+	oldest, newest := 0, 0
 	for i := range columns {
-		at := columns[i].pricedAt.In(ny)
-		day := at.Format(time.DateOnly)
-		if i > 0 && day != s.day {
-			return session{}, false
+		if columns[i].pricedAt.Before(columns[oldest].pricedAt) {
+			oldest = i
 		}
-		s.day = day
-		if i == 0 || at.Before(s.fetched) {
-			s.fetched = at
+		if columns[i].pricedAt.After(columns[newest].pricedAt) {
+			newest = i
 		}
 	}
+	from, to := columns[oldest].pricedAt.In(ny), columns[newest].pricedAt.In(ny)
+	s := session{day: from.Format(time.DateOnly), fetched: from}
+	if s.day != to.Format(time.DateOnly) {
+		// Longer than any closed weekend.
+		if to.Sub(from) > 5*24*time.Hour {
+			return session{}, &errNotCovered{columns[oldest].symbol, "it has not traded since " + s.day}
+		}
+		return session{}, errors.New("prices are of different days")
+	}
+	end := marketbrief.NYSEClose(s.day)
+	s.over = !now.Before(end.Add(settleTime))
 	// A price of the last minutes, read well after them, is the close. An
 	// older one is shown with its own time.
-	if end := marketbrief.NYSEClose(s.day); !s.fetched.Before(end.Add(-5*time.Minute)) && !now.Before(end.Add(settleTime)) {
+	if s.over && !from.Before(end.Add(-5*time.Minute)) {
 		s.fetched = now.In(ny)
 	}
-	return s, true
+	return s, nil
 }
 
 func buildComparison(columns []figures, logos [][]byte, s session, lang string) export.MarketImage {

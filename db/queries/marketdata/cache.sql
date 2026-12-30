@@ -161,6 +161,12 @@ SELECT date, adjusted_close FROM market_price_bars
 WHERE instrument_key = $1 AND date BETWEEN sqlc.arg(from_date)::date AND sqlc.arg(to_date)::date
 ORDER BY date ASC;
 
+-- name: MarketPriceBarChart :many
+-- close, not adjusted_close: split-adjusted, dividends not taken out.
+SELECT date, close, volume, currency, provider FROM market_price_bars
+WHERE instrument_key = $1 AND date BETWEEN sqlc.arg(from_date)::date AND sqlc.arg(to_date)::date
+ORDER BY date ASC;
+
 -- name: MarketHistoryAnchor :many
 -- Zero rows means no anchor: the history has not been verified by the job.
 SELECT anchor_date, anchor_close FROM market_history_anchors

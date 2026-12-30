@@ -528,6 +528,53 @@ func (q *Queries) MarketHistoryAnchor(ctx context.Context, instrumentKey string)
 	return items, nil
 }
 
+const marketPriceBarChart = `-- name: MarketPriceBarChart :many
+SELECT date, close, volume, currency, provider FROM market_price_bars
+WHERE instrument_key = $1 AND date BETWEEN $2::date AND $3::date
+ORDER BY date ASC
+`
+
+type MarketPriceBarChartParams struct {
+	InstrumentKey string
+	FromDate      time.Time
+	ToDate        time.Time
+}
+
+type MarketPriceBarChartRow struct {
+	Date     time.Time
+	Close    float64
+	Volume   *float64
+	Currency string
+	Provider string
+}
+
+// close, not adjusted_close: split-adjusted, dividends not taken out.
+func (q *Queries) MarketPriceBarChart(ctx context.Context, arg MarketPriceBarChartParams) ([]MarketPriceBarChartRow, error) {
+	rows, err := q.db.Query(ctx, marketPriceBarChart, arg.InstrumentKey, arg.FromDate, arg.ToDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MarketPriceBarChartRow{}
+	for rows.Next() {
+		var i MarketPriceBarChartRow
+		if err := rows.Scan(
+			&i.Date,
+			&i.Close,
+			&i.Volume,
+			&i.Currency,
+			&i.Provider,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const marketPriceBarCloses = `-- name: MarketPriceBarCloses :many
 SELECT date, adjusted_close FROM market_price_bars
 WHERE instrument_key = $1 AND date BETWEEN $2::date AND $3::date

@@ -42,6 +42,8 @@ type Querier interface {
 	ListPriceHistory(ctx context.Context, arg ListPriceHistoryParams) ([]ListPriceHistoryRow, error)
 	// Zero rows means no anchor: the history has not been verified by the job.
 	MarketHistoryAnchor(ctx context.Context, instrumentKey string) ([]MarketHistoryAnchorRow, error)
+	// close, not adjusted_close: split-adjusted, dividends not taken out.
+	MarketPriceBarChart(ctx context.Context, arg MarketPriceBarChartParams) ([]MarketPriceBarChartRow, error)
 	MarketPriceBarCloses(ctx context.Context, arg MarketPriceBarClosesParams) ([]MarketPriceBarClosesRow, error)
 	// Zero rows means no coverage (Swift's coverage.lastDate == nil).
 	MarketPriceBarLastDate(ctx context.Context, arg MarketPriceBarLastDateParams) ([]time.Time, error)

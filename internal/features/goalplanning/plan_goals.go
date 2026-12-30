@@ -1,0 +1,107 @@
+package goalplanning
+
+import (
+	"context"
+	"math"
+
+	"norviq-api/internal/apijson"
+	"norviq-api/internal/store/goalplanningdb"
+
+	"github.com/google/uuid"
+)
+
+// plannedGoal is an active goal at the start of the open month. Its amounts are
+// in the plan's currency, except those of row.
+type plannedGoal struct {
+	row         *goalplanningdb.FinancialGoal
+	goal        planGoal
+	rate        float64 // the plan's currency for one unit of the goal's
+	targetMonth calendarMonth
+	datePassed  bool
+	saved       float64 // debt: paid off; invested goal: worth today
+	logged      float64 // money dated in the open month or later
+	unpriced    []string
+}
+
+// planGoals is the active goals of rows, in the same order. Goals that cannot
+// be counted, because of a rate or a price, are in leftOut instead.
+func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanningdb.FinancialGoal) (goals []plannedGoal, leftOut []LeftOutGoal, err error) {
+	leftOut = []LeftOutGoal{}
+	open := b.openMonth()
+	var ids []uuid.UUID
+	for i := range rows {
+		row := &rows[i]
+		if row.Status != statusActive {
+			continue
+		}
+		// With a converter of its own, because a goal that is left out has no
+		// amount in the plan.
+		convert := b.convert.fresh()
+		rate, ok, err := convert.into(ctx, 1, row.BaseCurrency)
+		if err != nil {
+			return nil, nil, err
+		}
+		value := holdingsValue{}
+		if !ok {
+			value.leftOut = reasonNoRate
+		} else if goalKind(row.Kind) == kindInvest {
+			if value, err = s.investedValue(ctx, row, convert); err != nil {
+				return nil, nil, err
+			}
+		}
+		b.convert.markMissing(convert.missing()...)
+		if value.leftOut != "" {
+			leftOut = append(leftOut, LeftOutGoal{ID: apijson.FormatUUID(row.ID), Name: row.Name, Reason: value.leftOut})
+			continue
+		}
+		b.convert.converted = b.convert.converted || convert.approximate()
+		g := plannedGoal{row: row, rate: rate, targetMonth: monthOf(row.TargetDate), saved: value.amount, unpriced: value.unpriced}
+		g.goal.months, g.datePassed = paymentsLeft(open, g.targetMonth)
+		goals, ids = append(goals, g), append(ids, row.ID)
+	}
+	if len(goals) == 0 {
+		return nil, leftOut, nil
+	}
+	contributions, err := s.q.ListPlanContributions(ctx, goalplanningdb.ListPlanContributionsParams{UserID: b.userID, GoalIds: ids})
+	if err != nil {
+		return nil, nil, err
+	}
+	byGoal := map[uuid.UUID][]goalplanningdb.ListPlanContributionsRow{}
+	for _, c := range contributions {
+		byGoal[c.GoalID] = append(byGoal[c.GoalID], c)
+	}
+	for i := range goals {
+		goals[i].fill(open, byGoal[goals[i].row.ID])
+	}
+	return goals, leftOut, nil
+}
+
+// fill adds the amounts of g, whose money is oldest first. An invested goal has
+// its value already.
+func (g *plannedGoal) fill(open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) {
+	before := len(money)
+	for before > 0 && monthOf(money[before-1].OccurredAt) >= open {
+		before--
+		g.logged += money[before].Amount * g.rate
+	}
+
+	switch goalKind(g.row.Kind) {
+	case kindDebt:
+		balance := debtAtMonthStart(g.row, open, money)
+		rate, minimum := debtTerms(g.row)
+		g.goal.kind, g.goal.balance, g.goal.debtRate, g.goal.minimum = planDebt, balance*g.rate, rate, minimum*g.rate
+		g.saved = math.Max(0, g.row.TargetAmount-balance) * g.rate
+		return
+	case kindSavings:
+		g.saved = g.row.StartingCapital
+		for _, m := range money[:before] {
+			g.saved += m.Amount
+		}
+		g.saved *= g.rate
+	}
+	g.goal.value, g.goal.target = g.saved, g.row.TargetAmount*g.rate
+	if goalKind(g.row.Kind) == kindInvest || g.row.ExpectedAnnualReturn > 0 {
+		g.goal.kind = planGrowing
+		g.goal.annualReturn, g.goal.inflation = g.row.ExpectedAnnualReturn, g.row.InflationAssumption
+	}
+}

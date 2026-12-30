@@ -361,18 +361,18 @@ func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Ti
 		if budget != nil {
 			currency = budget.CurrencyCode
 		}
-		hasRate := true
+		if _, ok, err := c.into(ctx, 1, currency); err != nil {
+			return surplusInput{}, err
+		} else if !ok {
+			in.withoutRate = append(in.withoutRate, r)
+			continue
+		}
 		for _, row := range spending {
-			spent, ok, err := c.into(ctx, row.Spent, currency)
+			spent, _, err := c.into(ctx, row.Spent, currency)
 			if err != nil {
 				return surplusInput{}, err
 			}
-			hasRate = ok
 			r.spending[canonicalPillar(row.Pillar)] += spent
-		}
-		if !hasRate {
-			in.withoutRate = append(in.withoutRate, monthRecord{month: m, currencyGuessed: r.currencyGuessed})
-			continue
 		}
 		if withSalary && hasBudget {
 			salary, _, err := c.into(ctx, budget.NetSalary, currency)

@@ -34,13 +34,11 @@ const (
 	planDebt                    // a debt whose minimum payment is already paid from elsewhere
 )
 
-// maximumPlanMonths is how far ahead a goal's completion is looked for, and the
-// latest date earliestMonths tries. runPlan also walks to the last date of the
-// goals, so callers keep their months within it.
+// maximumPlanMonths is how far ahead a goal's completion is looked for, also
+// that of a debt on its minimum payment, and the latest date earliestMonths
+// tries. runPlan also walks to the last date of the goals, so callers keep their
+// months within it.
 const maximumPlanMonths = 1200
-
-// maximumPrice bounds the search for the highest price a plan covers.
-const maximumPrice = 1e12
 
 // maximumPriceSteps is how far a float64 counts without gaps.
 const maximumPriceSteps = 1 << 53
@@ -269,7 +267,7 @@ func highestPrice(goals []planGoal, i int, available float64, order fundingOrder
 	}
 	// The need rises with the price: covered stays below the limit, and
 	// tooHigh above it.
-	last := math.Min(maximumPriceSteps, math.Floor(maximumPrice/step))
+	last := math.Min(maximumPriceSteps, math.Floor(maximumAmount/step))
 	covered := math.Min(last, math.Max(0, math.Floor(goal.value/step)))
 	tooHigh := covered + 1
 	for tooHigh <= last && covers(tooHigh*step) {
@@ -316,7 +314,7 @@ func earliestMonths(goals []planGoal, i int, available float64, order fundingOrd
 type planOutcome struct {
 	thisMonth float64   // what month 1 gives this goal
 	finish    *int      // month number whose payment completes it; 0 = already complete; nil = not within 1200 months
-	path      []float64 // value after months 0..months (debt: balance)
+	path      []float64 // value after months 0..months (debt: balance), to tell later whether the goal is on course
 }
 
 // planWalk moves a plan through time, one month at a time.

@@ -13,9 +13,6 @@ import (
 // contracts state it, unlike the effective rates in engine.go. Interest is
 // added before a month's payment is taken off.
 
-// maximumDebtMonths bounds every walk through a debt's future.
-const maximumDebtMonths = 1200
-
 // lastDebtPaymentDay is the last day of a month on which a debt's balance is
 // taken to be from before that month's payment.
 const lastDebtPaymentDay = 15
@@ -41,7 +38,7 @@ func debtMonths(balance, annualRate, payment float64) *int {
 	if payment <= balance*rate {
 		return nil
 	}
-	for month := 1; month <= maximumDebtMonths; month++ {
+	for month := 1; month <= maximumPlanMonths; month++ {
 		balance = balance*(1+rate) - payment
 		if balance <= 0.005 {
 			return intPtr(month)

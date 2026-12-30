@@ -12,9 +12,11 @@
 -- Both tables are personal data and go with the account (ON DELETE CASCADE).
 --
 -- Goose-only (no Fluent counterpart). New tables take no lock on existing
--- ones beyond the brief one for the users foreign key.
+-- ones beyond the brief one for the users foreign key; lock_timeout makes the
+-- migration fail instead of waiting for it behind a long transaction.
 
 -- +goose Up
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE public.money_plan_settings (
     user_id uuid NOT NULL PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
     currency text NOT NULL,
@@ -41,5 +43,6 @@ CREATE TABLE public.yearly_costs (
 CREATE INDEX yearly_costs_user_id_idx ON public.yearly_costs (user_id);
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 DROP TABLE public.yearly_costs;
 DROP TABLE public.money_plan_settings;

@@ -151,9 +151,8 @@ func TestCadenceStockSaysItsReading(t *testing.T) {
 // The longest explanations the cadence package writes (share_words.go) fit whole.
 func TestCadenceExplanationIsNotCut(t *testing.T) {
 	for _, why := range []string{
-		"A little low against its own past valuation. Lower than 80% of its 12.5 years of history against its price trend.",
-		"Muito esticado face à sua própria avaliação passada. Abaixo de 94% dos seus 12,5 anos de histórico face à tendência do preço.",
-		"Um pouco baixo face à sua própria tendência do preço. Abaixo de 80% dos seus 12,5 anos de histórico face à tendência do preço.",
+		"A little low against its own past valuation. Lower than 80% of its 12.5 years of history.",
+		"Um pouco baixo face à sua própria tendência do preço. Abaixo de 80% dos seus 12,5 anos de histórico.",
 		"Mantido em Estável por uma verificação de segurança. Abaixo de 80% dos seus 12,5 anos de histórico face à tendência do preço.",
 	} {
 		for _, shape := range []CadenceShape{CadenceWide, CadencePortrait} {

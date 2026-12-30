@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"norviq-api/internal/auth"
+	"norviq-api/internal/features/market"
 	"norviq-api/internal/features/marketbrief"
 	"norviq-api/internal/features/marketbrief/export"
 	"norviq-api/internal/features/portfolio"
@@ -364,6 +365,15 @@ func (h *handlers) nameCompanies(ctx context.Context, readings []shareReading) {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				h.d.Logger.WarnContext(ctx, "cadence.share bar currency unavailable", "symbol", r.symbol, "error", err)
 			}
+			providers, err := bars.LatestBarProvider(ctx, r.symbol)
+			if err != nil {
+				h.d.Logger.WarnContext(ctx, "cadence.share bar provider unavailable", "symbol", r.symbol, "error", err)
+			}
+			// Only Yahoo's closes are converted from pence and the like; the
+			// others are stored as quoted, under the major unit's code.
+			if quotedInMinor(stored) && !slices.Contains(providers, string(market.SourceYahoo)) {
+				stored = ""
+			}
 			var listed string
 			p, err := h.profiles.Profile(ctx, r.symbol)
 			if err != nil {
@@ -396,6 +406,16 @@ func closeCurrency(symbol, stored, listed string) string {
 // guessedUSD reports a "USD" that may only be a provider default.
 func guessedUSD(symbol, currency string) bool {
 	return currency == "USD" && strings.Contains(symbol, ".")
+}
+
+// quotedInMinor reports a currency whose exchange quotes in its hundredth
+// (pence, cents, agorot), so that an amount can be 100 times off.
+func quotedInMinor(currency string) bool {
+	switch currency {
+	case "GBP", "GBX", "ZAR", "ZAC", "ILS", "ILA":
+		return true
+	}
+	return false
 }
 
 // position is what the user holds of one stock, summed over its lots.
@@ -448,6 +468,9 @@ func positionsOf(lots []portfoliodb.Stock, known map[string]string) map[string]p
 			continue
 		}
 		code := known[sym]
+		if quotedInMinor(code) {
+			code = "" // pounds or pence: the lot does not say
+		}
 		if l.Currency != nil && strings.TrimSpace(*l.Currency) != "" {
 			code = *l.Currency
 		}

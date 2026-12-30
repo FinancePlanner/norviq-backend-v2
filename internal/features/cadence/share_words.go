@@ -74,7 +74,9 @@ func (w shareWords) why(z *ZoneDTO) string {
 	} else if z.Percentile != nil {
 		parts = append(parts, w.explanation(z)+".")
 	}
-	if c := w.comparison(z); c != "" {
+	// "Low against its own price trend" has named the lens already.
+	named := z.CappedZone == z.Zone && Zone(z.CappedZone) != ZoneSteady
+	if c := w.comparison(z, !named); c != "" {
 		parts = append(parts, c+".")
 	}
 	return strings.Join(parts, " ")
@@ -101,9 +103,9 @@ func (w shareWords) explanation(z *ZoneDTO) string {
 	}
 }
 
-// comparison ranks the reading: "Lower than 94% of the last 15 years against
-// its price trend".
-func (w shareWords) comparison(z *ZoneDTO) string {
+// comparison ranks the reading: "Lower than 94% of the last 15 years", and
+// "against its price trend" when the lens is to be named.
+func (w shareWords) comparison(z *ZoneDTO, nameLens bool) string {
 	if z.Percentile == nil {
 		return ""
 	}
@@ -111,6 +113,11 @@ func (w shareWords) comparison(z *ZoneDTO) string {
 	lens, limit := w.pick("against its price trend", "face à tendência do preço"), trendYears
 	if z.Basis == string(LensValuation) {
 		lens, limit = w.pick("on valuation", "pela avaliação"), valuationYears
+	}
+	if nameLens {
+		lens = " " + lens
+	} else {
+		lens = ""
 	}
 	var window string
 	if z.ShortHistory {
@@ -129,13 +136,13 @@ func (w shareWords) comparison(z *ZoneDTO) string {
 	}
 	switch {
 	case p == 0:
-		return w.pick("Lowest of ", "O mais baixo ") + window + " " + lens
+		return w.pick("Lowest of ", "O mais baixo ") + window + lens
 	case p == 1:
-		return w.pick("Highest of ", "O mais alto ") + window + " " + lens
+		return w.pick("Highest of ", "O mais alto ") + window + lens
 	case p < 0.5:
-		return fmt.Sprintf(w.pick("Lower than %d%% of ", "Abaixo de %d%% "), sharePercent(1-p)) + window + " " + lens
+		return fmt.Sprintf(w.pick("Lower than %d%% of ", "Abaixo de %d%% "), sharePercent(1-p)) + window + lens
 	default:
-		return fmt.Sprintf(w.pick("Higher than %d%% of ", "Acima de %d%% "), sharePercent(p)) + window + " " + lens
+		return fmt.Sprintf(w.pick("Higher than %d%% of ", "Acima de %d%% "), sharePercent(p)) + window + lens
 	}
 }
 

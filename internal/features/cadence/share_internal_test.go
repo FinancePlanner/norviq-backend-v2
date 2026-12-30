@@ -19,18 +19,18 @@ func TestShareWhy(t *testing.T) {
 	}{
 		"trend": {
 			ZoneDTO{Zone: "x3", CappedZone: "x3", Basis: "trend", Percentile: fp(0.06), SampleCount: 180},
-			"Low against its own price trend. Lower than 94% of the last 15 years against its price trend.",
-			"Baixo face à sua própria tendência do preço. Abaixo de 94% dos últimos 15 anos face à tendência do preço.",
+			"Low against its own price trend. Lower than 94% of the last 15 years.",
+			"Baixo face à sua própria tendência do preço. Abaixo de 94% dos últimos 15 anos.",
 		},
 		"valuation": {
 			ZoneDTO{Zone: "very_extended", CappedZone: "very_extended", Basis: "valuation", Percentile: fp(0.985), SampleCount: 119},
-			"Very high against its own past valuation. Higher than 99% of the last 10 years on valuation.",
-			"Muito alto face à sua própria avaliação passada. Acima de 99% dos últimos 10 anos pela avaliação.",
+			"Very high against its own past valuation. Higher than 99% of the last 10 years.",
+			"Muito alto face à sua própria avaliação passada. Acima de 99% dos últimos 10 anos.",
 		},
 		"lowest": {
 			ZoneDTO{Zone: "x4", CappedZone: "x4", Basis: "trend", Percentile: fp(0), SampleCount: 60},
-			"Very low against its own price trend. Lowest of the last 5 years against its price trend.",
-			"Muito baixo face à sua própria tendência do preço. O mais baixo dos últimos 5 anos face à tendência do preço.",
+			"Very low against its own price trend. Lowest of the last 5 years.",
+			"Muito baixo face à sua própria tendência do preço. O mais baixo dos últimos 5 anos.",
 		},
 		"one year": {
 			ZoneDTO{Zone: "steady", CappedZone: "steady", Basis: "trend", Percentile: fp(1), SampleCount: 12},
@@ -39,8 +39,8 @@ func TestShareWhy(t *testing.T) {
 		},
 		"short history": {
 			ZoneDTO{Zone: "x2", CappedZone: "x2", Basis: "trend", Percentile: fp(0.2), SampleCount: 20, ShortHistory: true, HistoryMonths: 30},
-			"A little low against its own price trend. Lower than 80% of its 2.5 years of history against its price trend.",
-			"Um pouco baixo face à sua própria tendência do preço. Abaixo de 80% dos seus 2,5 anos de histórico face à tendência do preço.",
+			"A little low against its own price trend. Lower than 80% of its 2.5 years of history.",
+			"Um pouco baixo face à sua própria tendência do preço. Abaixo de 80% dos seus 2,5 anos de histórico.",
 		},
 		// The user's own bull case is theirs: both guards read the same.
 		"held by the bull case": {
@@ -120,7 +120,7 @@ func TestCloseCurrency(t *testing.T) {
 
 func TestSharePositionLines(t *testing.T) {
 	usd, eur, pence, pounds := ptrTo("USD"), ptrTo("EUR"), ptrTo("GBX"), ptrTo("GBP")
-	known := map[string]string{"AAPL": "USD", "SAP.DE": ""}
+	known := map[string]string{"AAPL": "USD", "SAP.DE": "", "BP.L": "GBP"}
 	for name, tc := range map[string]struct {
 		lots   []portfoliodb.Stock
 		symbol string
@@ -133,6 +133,7 @@ func TestSharePositionLines(t *testing.T) {
 		"currency not known":          {[]portfoliodb.Stock{lot("SAP.DE", nil, 1, 100)}, "SAP.DE", 0, ""},
 		"one lot known, one not":      {[]portfoliodb.Stock{lot("SAP.DE", eur, 1, 100), lot("SAP.DE", nil, 1, 100)}, "SAP.DE", 0, ""},
 		"pence and pounds are pounds": {[]portfoliodb.Stock{lot("VOD.L", pence, 10, 7000), lot("VOD.L", pounds, 10, 70)}, "VOD.L", 0, "Amount invested: £1,400.00 | Average price: £70.00"},
+		"pounds or pence, not said":   {[]portfoliodb.Stock{lot("BP.L", nil, 10, 400)}, "BP.L", 0, ""},
 		"a closed lot does not count": {[]portfoliodb.Stock{lot("AAPL", eur, 0, 80), lot("AAPL", usd, 1, 100)}, "AAPL", 0, "Amount invested: $100.00 | Average price: $100.00"},
 	} {
 		if got := lineTexts(wordsFor("en").position(positionsOf(tc.lots, known)[tc.symbol], tc.share)); got != tc.want {

@@ -29,6 +29,7 @@ type shareMarket struct {
 	quotes   map[string]float64
 	asked    int // quote requests
 	fail     bool
+	slow     bool // quotes never come
 }
 
 func (m *shareMarket) Profile(_ context.Context, symbol string) (marketdata.CompanyProfileResponse, error) {
@@ -41,7 +42,11 @@ func (m *shareMarket) Profile(_ context.Context, symbol string) (marketdata.Comp
 	return marketdata.CompanyProfileResponse{Name: &p[0], Currency: &p[1]}, nil
 }
 
-func (m *shareMarket) QuoteBatch(_ context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+func (m *shareMarket) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	if m.slow {
+		<-ctx.Done()
+		return marketdata.QuoteBatchResponse{}, ctx.Err()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.asked++
@@ -138,7 +143,7 @@ func TestShareSet(t *testing.T) {
 	const public = `Apple Inc. $AAPL
 Cadence zone: 2x (monthly)
 Price: $212.50, 29 Nov 2026
-A little low against its own price trend. Lower than 82% of the last 15 years against its price trend.
+A little low against its own price trend. Lower than 82% of the last 15 years.
 Not financial advice. norviq.org`
 	if got := postText(apple.Lines, false); got != public {
 		t.Errorf("post:\n%s\nwant\n%s", got, public)
@@ -170,6 +175,42 @@ func TestShareWithoutProfilesOrQuotes(t *testing.T) {
 	}
 	if strings.Contains(got, "share:") {
 		t.Errorf("a share without a quote:\n%s", got)
+	}
+}
+
+// Finnhub's pence closes are stored under "GBP", Yahoo's are pounds.
+func TestSharePenceIsNotPounds(t *testing.T) {
+	app := shareApp(t, newShareMarket())
+	tok := app.Token(app.CreateUser(uuid.NewString() + "@example.com"))
+	for symbol, provider := range map[string]string{"VOD.L": "finnhub", "BP.L": "yahoo"} {
+		seed(t, app, seedRow{symbol: symbol, tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 70, zone: "x3", confirmed: true})
+		mustExec(t, app, `INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+			VALUES ($1, '2026-10-30', 70, 70, 70, 70, 70, 'GBP', $2)`, symbol, provider)
+	}
+	items := getSet(t, app, tok, "symbols=VOD.L,BP.L").Items
+	if got := postText(items[0].Lines, true); !strings.Contains(got, "Price: 70.00, ") {
+		t.Errorf("pence:\n%s", got)
+	}
+	if got := postText(items[1].Lines, true); !strings.Contains(got, "Price: £70.00, ") {
+		t.Errorf("pounds:\n%s", got)
+	}
+}
+
+// Slow quotes cost the portfolio share, not the post.
+func TestShareDoesNotWaitForSlowQuotes(t *testing.T) {
+	m := newShareMarket()
+	m.slow = true
+	app := shareApp(t, m)
+	me := app.CreateUser(uuid.NewString() + "@example.com")
+	seedShare(t, app)
+	hold(t, app, me, "AAPL")
+	start := time.Now()
+	got := postText(getSet(t, app, app.Token(me), "symbols=AAPL").Items[0].Lines, true)
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %s", took)
+	}
+	if !strings.Contains(got, "Amount invested: $1.00\nAverage price: ") {
+		t.Errorf("post:\n%s", got)
 	}
 }
 

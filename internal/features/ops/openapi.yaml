@@ -12251,7 +12251,7 @@ components:
         guess: { type: number, format: double, nullable: true, description: What the user guessed is left in a month. Null when there is no guess. }
         guessDifference: { type: number, format: double, nullable: true, description: amount less guess. Null when one of them is. }
         monthsUsed: { type: array, items: { type: string }, description: The finished months that have expenses and were counted }
-        monthsWithoutSpending: { type: array, items: { type: string } }
+        monthsWithoutSpending: { type: array, items: { type: string }, description: Finished months without any expense. They are not counted. }
         monthsWithoutRate: { type: array, items: { type: string }, description: Months with expenses in a currency without an exchange rate. They are not counted. }
         monthsWithAmountTooLarge: { type: array, items: { type: string }, description: "Months with an amount above 1000000000000. A finished month whose spending or salary is that large is not counted and is in no other list. Without a salary in the months used, an earlier month or the current one is here when its salary was passed over. The month of the budget that would be typicalMonth is here when a planned amount or its salary is that large; if only a planned amount is, the month still counts." }
         monthsWithGuessedCurrency: { type: array, items: { type: string }, description: "Months without a budget. Their expenses are taken to be in the currency of the nearest budget, or of the plan if there is none." }
@@ -12337,12 +12337,12 @@ components:
         monthlySpending: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: Without it the recorded expenses count }
         guess: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: What the user thinks is left in a month }
         extraPerMonth: { type: number, format: double, nullable: true, minimum: 0, maximum: 1000000000000, description: Money for the goals on top of the real number }
-        fundingOrder: { type: string, nullable: true, enum: [nearest_first, side_by_side, null] }
+        fundingOrder: { type: string, nullable: true, enum: [nearest_first, side_by_side, null], description: "How the goals share the money, see MoneyPlan. Without it the stored order stays." }
         firstPaymentMonth: { type: string, nullable: true, example: "2027-01", description: "This month, the next one, or the one that is stored" }
     MoneyPlanPreviewInput:
       type: object
       properties:
-        settings: { nullable: true, allOf: [{ $ref: '#/components/schemas/MoneyPlanSettingsInput' }] }
+        settings: { nullable: true, allOf: [{ $ref: '#/components/schemas/MoneyPlanSettingsInput' }], description: "Settings to try. Whatever is not in it stays as stored, and without it all of them do." }
         goals: { type: array, items: { $ref: '#/components/schemas/MoneyPlanGoalChange' } }
     MoneyPlanGoalChange:
       type: object
@@ -12350,8 +12350,8 @@ components:
       properties:
         id: { type: string, format: uuid }
         targetAmount: { type: number, format: double, nullable: true, minimum: 0, exclusiveMinimum: true, maximum: 1000000000000, description: In the goal's own currency. Not accepted for a debt. }
-        targetDate: { type: string, format: date, nullable: true }
-        status: { type: string, nullable: true, enum: [active, paused, completed, archived, null] }
+        targetDate: { type: string, format: date, nullable: true, description: "In the future. Without it the date of the goal stays." }
+        status: { type: string, nullable: true, enum: [active, paused, completed, archived, null], description: "Without it the status of the goal stays. Only active goals take money, and paused ones are in parked." }
     YearlyCostInput:
       type: object
       required: [name, amount, currency, month]

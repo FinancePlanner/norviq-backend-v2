@@ -303,10 +303,11 @@ func (s *Service) fmpFallbackQuote(ctx context.Context, symbol string) *Quote {
 	if match.Timestamp > 0 {
 		asOf = time.Unix(int64(match.Timestamp), 0)
 	}
+	currency, currencyKnown := listingCurrency(symbol, s.Config.DefaultCurrency)
 	mapped := Quote{
 		Symbol: symbol, Price: match.Price, Change: ptr(match.Change), PercentChange: ptr(match.ChangePercentage),
 		High: match.DayHigh, Low: match.DayLow, Open: match.Open, PreviousClose: match.PreviousClose,
-		Currency: s.Config.DefaultCurrency, CurrencyKnown: false, AsOf: asOf,
+		Currency: currency, CurrencyKnown: currencyKnown, AsOf: asOf,
 	}
 	if IsEmptyQuote(mapped) {
 		return nil
@@ -441,7 +442,7 @@ func (s *Service) History(ctx context.Context, rawSymbol string, rawFrom, rawTo 
 		return HistoryResponse{}, err
 	}
 	if s.isHistoryFresh(cached, now) {
-		resp := HistoryResponse{Symbol: symbol, Currency: s.Config.DefaultCurrency, Bars: priceBarsFromRows(cached)}
+		resp := s.storedHistory(symbol, cached)
 		s.Cache.Set(ctx, key, resp, ttl)
 		return resp, nil
 	}
@@ -452,7 +453,7 @@ func (s *Service) History(ctx context.Context, rawSymbol string, rawFrom, rawTo 
 	}
 	if len(cached) > 0 {
 		s.logger().Warn("market.history stale fallback", "symbol", symbol, "provider", providerName)
-		resp := HistoryResponse{Symbol: symbol, Currency: s.Config.DefaultCurrency, Bars: priceBarsFromRows(cached)}
+		resp := s.storedHistory(symbol, cached)
 		s.Cache.Set(ctx, key, resp, ttl)
 		return resp, nil
 	}
@@ -478,6 +479,13 @@ func (s *Service) fetchAndStoreHistory(ctx context.Context, symbol string, from,
 	return HistoryResponse{Symbol: symbol, Currency: fresh.Currency, Bars: bars}, nil
 }
 
+// storedHistory answers from stored bars, which carry no currency in
+// price_history.
+func (s *Service) storedHistory(symbol string, rows []marketdatadb.ListPriceHistoryRow) HistoryResponse {
+	currency, _ := listingCurrency(symbol, s.Config.DefaultCurrency)
+	return HistoryResponse{Symbol: symbol, Currency: currency, Bars: priceBarsFromRows(rows)}
+}
+
 // ArchivedHistory is archivedHistory: stored bars only.
 func (s *Service) ArchivedHistory(ctx context.Context, rawSymbol string, rawFrom, rawTo *string) (HistoryResponse, error) {
 	symbol, err := normalizeSymbol(rawSymbol)
@@ -492,7 +500,7 @@ func (s *Service) ArchivedHistory(ctx context.Context, rawSymbol string, rawFrom
 	if err != nil {
 		return HistoryResponse{}, err
 	}
-	return HistoryResponse{Symbol: symbol, Currency: s.Config.DefaultCurrency, Bars: priceBarsFromRows(rows)}, nil
+	return s.storedHistory(symbol, rows), nil
 }
 
 // RefreshHistory is refreshHistory: provider fetch and store, no caches and

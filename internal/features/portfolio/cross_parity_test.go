@@ -500,12 +500,12 @@ func compareGolden(path, golden string, got []byte) []string {
 // (1fdcc7a) for paritySeed, captured once in a temporary worktree at that
 // commit with the same seeded rows.
 var parityGoldens = map[string]string{
-	"/v1/portfolio/summary":     `{"baseCurrency":"USD","totalValue":2600,"totalCost":2200,"unrealizedPnl":200,"realizedPnl":0,"cashBalance":200,"allocation":[{"symbol":"NOVO","value":1400,"currency":"DKK","valueInBase":1400,"baseCurrency":"USD"},{"symbol":"AAPL","value":1000,"currency":"USD","valueInBase":1000,"baseCurrency":"USD"},{"symbol":"CASH","value":200,"currency":"USD","valueInBase":200,"baseCurrency":"USD"}],"dayChange":6,"dayChangePercent":0.23,"unrealizedPnlPercent":9.09,"asOf":"2026-12-03","fx":{"source":null,"asOf":null,"converted":false}}`,
+	"/v1/portfolio/summary":     `{"baseCurrency":"USD","totalValue":2600,"totalCost":2200,"unrealizedPnl":200,"realizedPnl":0,"cashBalance":200,"allocation":[{"symbol":"NOVO-B.CO","value":1400,"currency":"DKK","valueInBase":1400,"baseCurrency":"USD"},{"symbol":"AAPL","value":1000,"currency":"USD","valueInBase":1000,"baseCurrency":"USD"},{"symbol":"CASH","value":200,"currency":"USD","valueInBase":200,"baseCurrency":"USD"}],"dayChange":6,"dayChangePercent":0.23,"unrealizedPnlPercent":9.09,"asOf":"2026-12-03","fx":{"source":null,"asOf":null,"converted":false}}`,
 	"/v1/portfolio/performance": `{"baseCurrency":"USD","points":[{"date":"2026-11-30","value":2549,"costBasis":2200,"source":"live"},{"date":"2026-12-01","value":2566,"costBasis":2200,"source":"live"},{"date":"2026-12-02","value":2583,"costBasis":2200,"source":"live"}],"range":"1M","asOf":"2026-12-02","changes":{"day":{"percent":0.006625097427903352,"absolute":17,"fromDate":"2026-12-01","toDate":"2026-12-02","basis":"previousTradingDay"},"ytd":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"ytd"},"sinceInception":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"inception"}}}`,
-	"/v1/statistics/overview":   `{"generatedAt":"2026-12-03T01:10:33Z","importedStocks":{"totalPositions":2,"totalMarketValue":2400,"totalCostBasis":2200,"totalUnrealizedPnl":200,"totalRealizedPnl":0,"stockSummaries":[{"symbol":"NOVO","marketValue":1400,"weightPercent":58.33,"dailyChangePercent":-0.99,"weeklyChangePercent":1.45,"monthlyChangePercent":7.69,"unrealizedPnl":100},{"symbol":"AAPL","marketValue":1000,"weightPercent":41.67,"dailyChangePercent":2.04,"weeklyChangePercent":5.26,"monthlyChangePercent":17.65,"unrealizedPnl":100}],"stockAllocations":[{"symbol":"NOVO","value":1400,"weightPercent":58.33},{"symbol":"AAPL","value":1000,"weightPercent":41.67}],"sectorAllocations":[{"sector":"Unknown","value":2400,"weightPercent":100}],"calendarPerformance":[{"date":"2026-10-29","pnl":0,"pnlPercent":0,"isUpDay":true},{"date":"2026-11-03","pnl":70,"pnlPercent":3.37,"isUpDay":true},{"date":"2026-11-26","pnl":180,"pnlPercent":8.37,"isUpDay":true},{"date":"2026-12-02","pnl":64,"pnlPercent":2.75,"isUpDay":true}]},"watchlist":{"totalSymbols":0,"symbolsWithNotes":0,"sectorAllocations":[],"topWatched":[]},"looklist":{"totalIdeas":0,"activeIdeas":0,"ideasWithTarget":0,"ideasByConviction":[]},"market":{"benchmarkSymbol":"SPY","heatmap":[{"symbol":"AAPL","changePercent":2.04},{"symbol":"NOVO","changePercent":-0.99}]}}`,
-	"/v1/dashboard":             `{"totalValue":2400,"dailyChange":5.99,"dailyChangePercent":0.25,"topPerformers":[{"symbol":"AAPL","change":19.99,"changePercent":2.04},{"symbol":"NOVO","change":-14,"changePercent":-0.99}],"bottomPerformers":[{"symbol":"NOVO","change":-14,"changePercent":-0.99},{"symbol":"AAPL","change":19.99,"changePercent":2.04}],"sectorAllocation":[{"sector":"Unknown","value":2400,"percent":100}]}`,
-	"/v1/dashboard/why-moved":   `{"asOf":"2026-12-03T01:10:33Z","portfolioChangePercent":0.25,"portfolioChangeValue":5.99,"movers":[{"symbol":"AAPL","changePercent":2.04,"contribution":19.99,"weightPercent":41.67},{"symbol":"NOVO","changePercent":-0.99,"contribution":-14,"weightPercent":58.33}],"context":{"indices":[],"topics":[]}}`,
-	"/v1/reports/overview":      `{"generatedAt":"2026-12-03T01:10:33Z","portfolioStatistics":{"totalPositions":2,"totalMarketValue":2400,"totalCostBasis":2200,"totalUnrealizedPnl":200,"totalRealizedPnl":0,"stockSummaries":[{"symbol":"NOVO","marketValue":1400,"weightPercent":58.33,"dailyChangePercent":-0.99,"weeklyChangePercent":1.45,"monthlyChangePercent":7.69,"unrealizedPnl":100},{"symbol":"AAPL","marketValue":1000,"weightPercent":41.67,"dailyChangePercent":2.04,"weeklyChangePercent":5.26,"monthlyChangePercent":17.65,"unrealizedPnl":100}],"stockAllocations":[{"symbol":"NOVO","value":1400,"weightPercent":58.33},{"symbol":"AAPL","value":1000,"weightPercent":41.67}],"sectorAllocations":[{"sector":"Unknown","value":2400,"weightPercent":100}],"calendarPerformance":[{"date":"2026-10-29","pnl":0,"pnlPercent":0,"isUpDay":true},{"date":"2026-11-03","pnl":70,"pnlPercent":3.37,"isUpDay":true},{"date":"2026-11-26","pnl":180,"pnlPercent":8.37,"isUpDay":true},{"date":"2026-12-02","pnl":64,"pnlPercent":2.75,"isUpDay":true}]},"monthlySummaries":[],"yearlySummaries":[],"latestPillarSummaries":[],"cashFlow":[]}`,
+	"/v1/statistics/overview":   `{"generatedAt":"2026-12-03T01:10:33Z","importedStocks":{"totalPositions":2,"totalMarketValue":2400,"totalCostBasis":2200,"totalUnrealizedPnl":200,"totalRealizedPnl":0,"stockSummaries":[{"symbol":"NOVO-B.CO","marketValue":1400,"weightPercent":58.33,"dailyChangePercent":-0.99,"weeklyChangePercent":1.45,"monthlyChangePercent":7.69,"unrealizedPnl":100},{"symbol":"AAPL","marketValue":1000,"weightPercent":41.67,"dailyChangePercent":2.04,"weeklyChangePercent":5.26,"monthlyChangePercent":17.65,"unrealizedPnl":100}],"stockAllocations":[{"symbol":"NOVO-B.CO","value":1400,"weightPercent":58.33},{"symbol":"AAPL","value":1000,"weightPercent":41.67}],"sectorAllocations":[{"sector":"Unknown","value":2400,"weightPercent":100}],"calendarPerformance":[{"date":"2026-10-29","pnl":0,"pnlPercent":0,"isUpDay":true},{"date":"2026-11-03","pnl":70,"pnlPercent":3.37,"isUpDay":true},{"date":"2026-11-26","pnl":180,"pnlPercent":8.37,"isUpDay":true},{"date":"2026-12-02","pnl":64,"pnlPercent":2.75,"isUpDay":true}]},"watchlist":{"totalSymbols":0,"symbolsWithNotes":0,"sectorAllocations":[],"topWatched":[]},"looklist":{"totalIdeas":0,"activeIdeas":0,"ideasWithTarget":0,"ideasByConviction":[]},"market":{"benchmarkSymbol":"SPY","heatmap":[{"symbol":"AAPL","changePercent":2.04},{"symbol":"NOVO-B.CO","changePercent":-0.99}]}}`,
+	"/v1/dashboard":             `{"totalValue":2400,"dailyChange":5.99,"dailyChangePercent":0.25,"topPerformers":[{"symbol":"AAPL","change":19.99,"changePercent":2.04},{"symbol":"NOVO-B.CO","change":-14,"changePercent":-0.99}],"bottomPerformers":[{"symbol":"NOVO-B.CO","change":-14,"changePercent":-0.99},{"symbol":"AAPL","change":19.99,"changePercent":2.04}],"sectorAllocation":[{"sector":"Unknown","value":2400,"percent":100}]}`,
+	"/v1/dashboard/why-moved":   `{"asOf":"2026-12-03T01:10:33Z","portfolioChangePercent":0.25,"portfolioChangeValue":5.99,"movers":[{"symbol":"AAPL","changePercent":2.04,"contribution":19.99,"weightPercent":41.67},{"symbol":"NOVO-B.CO","changePercent":-0.99,"contribution":-14,"weightPercent":58.33}],"context":{"indices":[],"topics":[]}}`,
+	"/v1/reports/overview":      `{"generatedAt":"2026-12-03T01:10:33Z","portfolioStatistics":{"totalPositions":2,"totalMarketValue":2400,"totalCostBasis":2200,"totalUnrealizedPnl":200,"totalRealizedPnl":0,"stockSummaries":[{"symbol":"NOVO-B.CO","marketValue":1400,"weightPercent":58.33,"dailyChangePercent":-0.99,"weeklyChangePercent":1.45,"monthlyChangePercent":7.69,"unrealizedPnl":100},{"symbol":"AAPL","marketValue":1000,"weightPercent":41.67,"dailyChangePercent":2.04,"weeklyChangePercent":5.26,"monthlyChangePercent":17.65,"unrealizedPnl":100}],"stockAllocations":[{"symbol":"NOVO-B.CO","value":1400,"weightPercent":58.33},{"symbol":"AAPL","value":1000,"weightPercent":41.67}],"sectorAllocations":[{"sector":"Unknown","value":2400,"weightPercent":100}],"calendarPerformance":[{"date":"2026-10-29","pnl":0,"pnlPercent":0,"isUpDay":true},{"date":"2026-11-03","pnl":70,"pnlPercent":3.37,"isUpDay":true},{"date":"2026-11-26","pnl":180,"pnlPercent":8.37,"isUpDay":true},{"date":"2026-12-02","pnl":64,"pnlPercent":2.75,"isUpDay":true}]},"monthlySummaries":[],"yearlySummaries":[],"latestPillarSummaries":[],"cashFlow":[]}`,
 }
 
 // MARK: - fixture (portable: valid SQL at the branch base 1fdcc7a)
@@ -524,8 +524,8 @@ type parityQuote struct {
 }
 
 var parityQuotes = map[string]parityQuote{
-	"AAPL": {currency: "USD", price: 100, change: 2, pct: 2.0408163265306123, prevClo: 98},
-	"NOVO": {currency: "DKK", price: 700, change: -7, pct: -0.9900990099009901, prevClo: 707},
+	"AAPL":      {currency: "USD", price: 100, change: 2, pct: 2.0408163265306123, prevClo: 98},
+	"NOVO-B.CO": {currency: "DKK", price: 700, change: -7, pct: -0.9900990099009901, prevClo: 707},
 }
 
 // parityEnv points the shared market data service at a stub Finnhub (the
@@ -593,7 +593,7 @@ func parityExec(t *testing.T, a *testutil.App, sql string, args ...any) {
 // paritySeed is Task 3's two-list user, relative to today (UTC) at seed
 // time: list A (base USD, default) holds AAPL 10 x 100 USD with 200 USD cash
 // and an overdrawn second account the per-account floor ignores; list B
-// (base USD) holds NOVO 2 x 700 DKK. ECB rates EUR->USD 1.25 and EUR->DKK 7.0
+// (base USD) holds NOVO-B.CO 2 x 700 DKK. ECB rates EUR->USD 1.25 and EUR->DKK 7.0
 // for the last eight days. Price history for the calendar and the weekly and
 // monthly percents, and three days of (unconverted) snapshots per list.
 func paritySeed(t *testing.T, a *testutil.App) {
@@ -615,7 +615,7 @@ func paritySeed(t *testing.T, a *testutil.App) {
 		shares, price float64
 	}{
 		{"00000000-0000-4000-8000-0000000000c1", parityListA, "AAPL", 10, 90},
-		{"00000000-0000-4000-8000-0000000000c2", parityListB, "NOVO", 2, 650},
+		{"00000000-0000-4000-8000-0000000000c2", parityListB, "NOVO-B.CO", 2, 650},
 	} {
 		parityExec(t, a, `INSERT INTO stocks (id, user_id, symbol, shares, buy_price, buy_date, created_at, portfolio_list_id)
 			VALUES ($1, $2, $3, $4, $5, '2023-11-14', now(), $6)`, s.id, parityUser, s.symbol, s.shares, s.price, s.list)
@@ -632,7 +632,7 @@ func paritySeed(t *testing.T, a *testutil.App) {
 		parityExec(t, a, `INSERT INTO cash_balances (id, account_id, currency, balance, as_of, created_at) VALUES ($1, $2, 'USD', $3, $4, now())`,
 			c.row, c.acct, c.amount, day(0))
 	}
-	for _, sym := range []string{"AAPL", "NOVO"} {
+	for _, sym := range []string{"AAPL", "NOVO-B.CO"} {
 		q := parityQuotes[sym]
 		parityExec(t, a, `INSERT INTO quote_cache (id, provider, symbol, currency, price, as_of, created_at, change, percent_change, previous_close)
 			VALUES (gen_random_uuid(), 'finnhub', $1, $2, $3, now(), now(), $4, $5, $6)`, sym, q.currency, q.price, q.change, q.pct, q.prevClo)
@@ -644,7 +644,7 @@ func paritySeed(t *testing.T, a *testutil.App) {
 		for _, c := range [2]struct {
 			symbol string
 			close  float64
-		}{{"AAPL", h.aapl}, {"NOVO", h.novo}} {
+		}{{"AAPL", h.aapl}, {"NOVO-B.CO", h.novo}} {
 			parityExec(t, a, `INSERT INTO price_history (id, symbol, date, open, high, low, close, created_at)
 				VALUES (gen_random_uuid(), $1, $2, $3, $3, $3, $3, now())`, c.symbol, day(h.back), c.close)
 		}

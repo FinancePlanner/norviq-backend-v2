@@ -1680,6 +1680,46 @@ func TestFirstSaveInTheCurrencyShown(t *testing.T) {
 	}
 }
 
+// Until something is saved the currency can depend on the request, so the one
+// the client was shown and sends back is the plan's. A PUT in another language
+// than the GET would be refused every time.
+func TestFirstSaveInAnotherLanguage(t *testing.T) {
+	a := newPlanAPI(t, "") // without rates nothing could be converted
+	shown := a.planIn("en-US").Currency
+	settings := map[string]any{"currency": shown, "monthlyIncome": 3000}
+
+	before := a.fingerprints()
+	r := a.inLanguage("pt-PT", http.MethodPost, previewPath, map[string]any{"settings": settings})
+	expectStatus(t, r, http.StatusOK, "")
+	var p goalplanning.Plan
+	r.JSON(t, &p)
+	wantNumber(t, "previewed income", p.RealNumber.MonthlyIncome, 3000)
+	if p.Currency != "USD" || p.Approximate || p.IsSetUp {
+		t.Errorf("preview %+v", p)
+	}
+	// A preview without a currency is still the plan as the request sees it.
+	r = a.inLanguage("pt-PT", http.MethodPost, previewPath, map[string]any{"settings": map[string]any{"monthlyIncome": 3000}})
+	expectStatus(t, r, http.StatusOK, `"currency":"EUR"`)
+	for _, currency := range []string{"TWD", "usd", "dollars", ""} {
+		refused := map[string]any{"currency": currency, "monthlyIncome": 3000}
+		expectStatus(t, a.inLanguage("pt-PT", http.MethodPut, settingsPath, refused), http.StatusUnprocessableEntity, "This currency is not supported")
+		expectStatus(t, a.inLanguage("pt-PT", http.MethodPost, previewPath, map[string]any{"settings": refused}), http.StatusUnprocessableEntity, "This currency is not supported")
+	}
+	a.expectNothingWritten(before)
+
+	expectStatus(t, a.inLanguage("pt-PT", http.MethodPut, settingsPath, settings), http.StatusOK, `"currency":"USD"`)
+	p = a.planIn("pt-PT")
+	wantNumber(t, "income", p.RealNumber.MonthlyIncome, 3000)
+	if p.Currency != "USD" || !p.IsSetUp {
+		t.Errorf("saved in %s, set up %v", p.Currency, p.IsSetUp)
+	}
+	// From now on another currency is a conflict, supported or not.
+	for _, currency := range []string{"EUR", "TWD"} {
+		settings["currency"] = currency
+		expectStatus(t, a.inLanguage("pt-PT", http.MethodPut, settingsPath, settings), http.StatusConflict, "The plan is now in USD.")
+	}
+}
+
 // Figures are never read in another currency than the one they were shown in.
 func TestSettingsInAnotherCurrency(t *testing.T) {
 	a := newPlanAPI(t, "1.25")

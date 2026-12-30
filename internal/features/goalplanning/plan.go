@@ -64,15 +64,17 @@ func (b *planBasis) openMonth() calendarMonth {
 // loadPlanBasis reads the settings, or the defaults for a user without any.
 // Their amounts are still in the currency they were saved in: apply converts
 // them. The plan's currency is the display currency the user chose, else the
-// one of the settings. Only a user with neither gets a currency that can
-// depend on the request, so that every client shows the same plan.
+// one of the settings, so that every client shows the same plan. A user with
+// neither has a default that can depend on the request. Their client may send
+// back the currency it was shown in a request with another default, so shown,
+// when it is there, comes before the default.
 //
 // Without a rate between the two, the plan stays in the currency of the
 // settings and the chosen one is missing. Saved figures would be unknown
 // otherwise, and a client that sends back what it was shown would erase them.
 //
 // Everything is read through db, also the rates of the plan's converter.
-func (s *service) loadPlanBasis(ctx context.Context, db goalplanningdb.DBTX, userID uuid.UUID, acceptLanguage string) (planBasis, error) {
+func (s *service) loadPlanBasis(ctx context.Context, db goalplanningdb.DBTX, userID uuid.UUID, acceptLanguage string, shown *string) (planBasis, error) {
 	b := planBasis{userID: userID, now: s.now()}
 	currency, source, err := portfolio.ResolveDisplayCurrency(ctx, db, userID, acceptLanguage)
 	if err != nil {
@@ -81,6 +83,12 @@ func (s *service) loadPlanBasis(ctx context.Context, db goalplanningdb.DBTX, use
 	b.settings, err = goalplanningdb.New(db).GetMoneyPlanSettings(ctx, userID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
+		if shown != nil && source != portfolio.DisplayCurrencySourceUser {
+			if !fx.Supported(*shown) {
+				return planBasis{}, httpx.Unprocessable("This currency is not supported")
+			}
+			currency = *shown
+		}
 		b.settings = goalplanningdb.MoneyPlanSetting{
 			UserID: userID, Currency: currency, FundingOrder: string(nearestFirst), FirstMonth: (monthOf(b.now) + 1).start(),
 		}
@@ -216,13 +224,13 @@ func convertStored(ctx context.Context, c *converter, amount *float64, currency 
 
 // moneyPlan is the user's plan with ch, which is not stored. It writes nothing.
 func (s *service) moneyPlan(ctx context.Context, userID uuid.UUID, acceptLanguage string, ch planChanges) (Plan, error) {
-	b, err := s.loadPlanBasis(ctx, s.db, userID, acceptLanguage)
-	if err != nil {
-		return Plan{}, err
-	}
 	in := ch.settings
 	if in == nil {
 		in = &planSettingsInput{}
+	}
+	b, err := s.loadPlanBasis(ctx, s.db, userID, acceptLanguage, in.Currency)
+	if err != nil {
+		return Plan{}, err
 	}
 	if err := b.apply(ctx, in, true); err != nil {
 		return Plan{}, err
@@ -240,7 +248,7 @@ func (s *service) savePlanSettings(ctx context.Context, userID uuid.UUID, accept
 		if err := q.LockMoneyPlanSettings(ctx, userID); err != nil {
 			return err
 		}
-		b, err := s.loadPlanBasis(ctx, tx, userID, acceptLanguage)
+		b, err := s.loadPlanBasis(ctx, tx, userID, acceptLanguage, in.Currency)
 		if err != nil {
 			return err
 		}

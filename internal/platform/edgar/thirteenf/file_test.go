@@ -96,10 +96,12 @@ func TestRowsSkipsOptionsAndBonds(t *testing.T) {
 		"a-1\t1\tALPHABET INC\tCL C\t02079k107\t\t28673271\t84150\tSH\t\n"+
 		"a-1\t2\tNVIDIA CORPORATION\tCOM\t67066G104\t\t46191\t7100\tSH\tPut\n"+
 		"a-1\t3\tINTEL CORP\tCOM\t458140100\t\t15866\t800\tSH\tCall\n"+
-		"a-1\t4\tBEYOND MEAT INC\tDEBT\t08862EAD1\t\t71028\t146187\tPRN\t\n")
+		"a-1\t4\tBEYOND MEAT INC\tDEBT\t08862EAD1\t\t71028\t146187\tPRN\t\n"+
+		"a-1\t5\tAMAZON COM INC\tCOM\t023135106\t\t3\t4\t SH \t \n"+
+		"a-1\t6\tAMAZON COM INC\tCOM\t023135106\t\t5\t6\tSH\t Put \n")
 
 	got := collect(t, f, all)
-	want := []Row{{Accession: "a-1", CUSIP: "02079K107", Issuer: "ALPHABET INC", Value: 28673271, Shares: 84150}}
+	want := []Row{{CUSIP: "02079K107", Value: 28673271, Shares: 84150}, {CUSIP: "023135106", Value: 3, Shares: 4}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rows = %+v, want %+v", got, want)
 	}
@@ -114,8 +116,8 @@ func TestRowsKeepsAskedFilingsOnly(t *testing.T) {
 
 	got := collect(t, f, func(a string) bool { return a == "a-1" })
 	want := []Row{
-		{Accession: "a-1", CUSIP: "111111111", Issuer: `"QUOTED CO`, Value: 1, Shares: 2},
-		{Accession: "a-1", CUSIP: "333333333", Issuer: "LAST", Value: 5, Shares: 6},
+		{CUSIP: "111111111", Value: 1, Shares: 2},
+		{CUSIP: "333333333", Value: 5, Shares: 6},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rows = %+v, want %+v", got, want)

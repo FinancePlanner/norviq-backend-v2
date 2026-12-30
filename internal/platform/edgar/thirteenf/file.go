@@ -42,11 +42,9 @@ type Filing struct {
 
 // Row is one holding of shares.
 type Row struct {
-	Accession string
-	CUSIP     string
-	Issuer    string
-	Value     int64
-	Shares    int64
+	CUSIP  string
+	Value  int64
+	Shares int64
 }
 
 // File is an open data set.
@@ -124,9 +122,9 @@ func (f *File) Filings() ([]Filing, error) {
 func (f *File) Rows(keep func(accession string) bool, fn func(Row) error) error {
 	var accession string
 	var kept bool
-	columns := []string{"ACCESSION_NUMBER", "NAMEOFISSUER", "CUSIP", "VALUE", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"}
+	columns := []string{"ACCESSION_NUMBER", "CUSIP", "VALUE", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"}
 	return f.read(infoTable, columns, func(line int, v [][]byte) error {
-		if string(v[5]) != "SH" || len(v[6]) != 0 {
+		if string(bytes.TrimSpace(v[4])) != "SH" || len(bytes.TrimSpace(v[5])) != 0 {
 			return nil
 		}
 		if string(v[0]) != accession {
@@ -138,20 +136,18 @@ func (f *File) Rows(keep func(accession string) bool, fn func(Row) error) error 
 		}
 		// strconv's errors quote their input, which on a shifted line may be
 		// a CUSIP, so they are not passed on.
-		value, err := strconv.ParseInt(string(v[3]), 10, 64)
+		value, err := strconv.ParseInt(string(v[2]), 10, 64)
 		if err != nil {
 			return badLine(infoTable, line, "bad VALUE")
 		}
-		shares, err := strconv.ParseInt(string(v[4]), 10, 64)
+		shares, err := strconv.ParseInt(string(v[3]), 10, 64)
 		if err != nil {
 			return badLine(infoTable, line, "bad SSHPRNAMT")
 		}
 		return fn(Row{
-			Accession: accession,
-			CUSIP:     strings.ToUpper(trimmed(v[2])),
-			Issuer:    trimmed(v[1]),
-			Value:     value,
-			Shares:    shares,
+			CUSIP:  strings.ToUpper(trimmed(v[1])),
+			Value:  value,
+			Shares: shares,
 		})
 	})
 }

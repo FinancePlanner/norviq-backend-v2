@@ -121,27 +121,47 @@ func (s *service) debtBalanceAfterMonths(ctx context.Context, q *goalplanningdb.
 }
 
 // debtAtMonthStart is what is owed at the start of the open month, in the
-// goal's currency: the balance the user last gave, with a payment for every
-// month since. A balance from the second half of a month has that month's
-// payment behind it. money was logged before the open month.
+// goal's currency: the balance the user last gave, taken back or forward to
+// that moment. A balance from the second half of a month has that month's
+// payment behind it. money is all that was logged to the goal, and none of the
+// open month's comes off.
+//
+// The stored balance has what was recorded before it was given, whether the
+// user corrected it or new terms moved it (closeDebtMonths). A balance of 0 is a
+// debt that is paid.
 func debtAtMonthStart(goal *goalplanningdb.FinancialGoal, open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) float64 {
 	if goal.DebtBalance == nil || goal.DebtBalanceAt == nil {
 		return goal.TargetAmount
 	}
 	balance, firstPayment := *goal.DebtBalance, monthOf(*goal.DebtBalanceAt)
+	if balance <= 0 {
+		return 0
+	}
 	if goal.DebtBalanceAt.UTC().Day() > lastDebtPaymentDay {
 		firstPayment++
 	}
 	extra := map[int]float64{}
 	for _, m := range money {
-		if payment := int(monthOf(m.OccurredAt)-firstPayment) + 1; payment >= 1 {
+		inBalance := m.RecordedAt.Before(*goal.DebtBalanceAt)
+		payment := int(monthOf(m.OccurredAt)-firstPayment) + 1
+		switch {
+		case monthOf(m.OccurredAt) >= open:
+			if inBalance {
+				balance += m.Amount
+			}
+		case inBalance:
+		case payment >= 1:
 			extra[payment] += m.Amount
-		} else {
+		default:
 			balance -= m.Amount
 		}
 	}
 	rate, minimum := debtTerms(goal)
-	return debtBalanceAfter(balance, rate, minimum, max(0, int(open-firstPayment)), extra)
+	for ; firstPayment > open; firstPayment-- {
+		// The inverse of a month in debtBalanceAfter.
+		balance = (balance + minimum) / (1 + rate/12)
+	}
+	return debtBalanceAfter(balance, rate, minimum, int(open-firstPayment), extra)
 }
 
 // closeDebtMonths stores the balance at the start of the running month, so

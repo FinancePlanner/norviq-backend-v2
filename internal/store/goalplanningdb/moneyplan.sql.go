@@ -218,10 +218,12 @@ func (q *Queries) ListPlanBudgets(ctx context.Context, userID uuid.UUID) ([]List
 }
 
 const listPlanContributions = `-- name: ListPlanContributions :many
-SELECT c.goal_id, c.amount, c.occurred_at FROM financial_goal_contributions c
+SELECT c.goal_id, c.amount, c.occurred_at,
+       COALESCE(c.created_at, c.occurred_at)::timestamptz AS recorded_at
+FROM financial_goal_contributions c
 JOIN financial_goals g ON g.id = c.goal_id AND g.user_id = c.user_id
 WHERE c.user_id = $1 AND c.goal_id = ANY($2::uuid[])
-  AND COALESCE(c.created_at, c.occurred_at) >= COALESCE(g.debt_balance_at, g.counting_from, '-infinity'::timestamptz)
+  AND COALESCE(c.created_at, c.occurred_at) >= COALESCE(g.counting_from, '-infinity'::timestamptz)
 ORDER BY c.occurred_at, c.id
 `
 
@@ -234,11 +236,13 @@ type ListPlanContributionsRow struct {
 	GoalID     uuid.UUID
 	Amount     float64
 	OccurredAt time.Time
+	RecordedAt time.Time
 }
 
 // The money logged to some of the user's goals, oldest first. It leaves out
-// what was recorded before a savings goal started counting, or before a debt's
-// balance was last given: the goal itself has that already.
+// what was recorded before a goal started counting: the goal itself has that
+// already. What was recorded before a debt's balance was last given is here,
+// because the plan needs it for the open month.
 func (q *Queries) ListPlanContributions(ctx context.Context, arg ListPlanContributionsParams) ([]ListPlanContributionsRow, error) {
 	rows, err := q.db.Query(ctx, listPlanContributions, arg.UserID, arg.GoalIds)
 	if err != nil {
@@ -248,7 +252,12 @@ func (q *Queries) ListPlanContributions(ctx context.Context, arg ListPlanContrib
 	items := []ListPlanContributionsRow{}
 	for rows.Next() {
 		var i ListPlanContributionsRow
-		if err := rows.Scan(&i.GoalID, &i.Amount, &i.OccurredAt); err != nil {
+		if err := rows.Scan(
+			&i.GoalID,
+			&i.Amount,
+			&i.OccurredAt,
+			&i.RecordedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -756,6 +756,148 @@ func TestPlanDebtAtMonthStart(t *testing.T) {
 	}
 }
 
+// cardAtMonthStart is what the plan says about the only goal, a debt.
+func (a *planAPI) cardAtMonthStart(open string) goalplanning.PlanGoal {
+	a.t.Helper()
+	p := a.plan()
+	if p.OpenMonth != open {
+		a.t.Fatalf("open month %s, want %s", p.OpenMonth, open)
+	}
+	return goalsNamed(a.t, p, "Card")[0]
+}
+
+// New terms store a new balance with the money logged until then in it.
+func TestPlanDebtKeepsItsMoneyWithNewTerms(t *testing.T) {
+	a := entered(t, "", 500)
+	a.atDay("2027-01-05")
+	id := a.goal(by("2028-02-29", debtBody("Card", 2400, 60, 160)))
+	a.atDay("2027-02-03")
+	a.logged(id, "2027-02-03", 160)
+	a.atDay("2027-02-09")
+	expect := func(when string, need float64) {
+		t.Helper()
+		g := a.cardAtMonthStart("2027-02")
+		wantNumber(t, when+": balance", &g.Debt.Balance, 2376)
+		wantNumber(t, when+": paid off", &g.SavedAtMonthStart, 24)
+		wantNumber(t, when+": logged", &g.LoggedThisMonth, 160)
+		wantNumber(t, when+": payment", &g.Debt.Payment, need)
+	}
+	payment := 2376 * 0.015 / (1 - math.Pow(1.015, -13))
+	expect("before", payment)
+	a.put(a.token, id, by("2028-02-29", debtBody("Card", 2400, 61, 160)))
+	expect("after", payment)
+	// Once the month is over, its money stays where the new terms put it: off
+	// the balance before the interest of February.
+	a.atDay("2027-03-08")
+	g := a.cardAtMonthStart("2027-03")
+	wantNumber(t, "in March", &g.Debt.Balance, (2376-160)*1.015-61)
+	wantNumber(t, "logged in March", &g.LoggedThisMonth, 0)
+}
+
+// A cent more of minimum changes no month, whatever the day of the balance and
+// of the edit, also while the previous month is still open.
+func TestPlanDebtEditedOnAnyDay(t *testing.T) {
+	for _, given := range []string{"2027-01-05", "2027-01-20", "2027-01-30"} {
+		for _, edit := range []struct {
+			day, open string
+			logged    []string
+		}{
+			{"2027-03-03", "2027-02", []string{"2027-02-10", "2027-02-26"}},
+			{"2027-03-03", "2027-02", []string{"2027-02-26", "2027-03-02"}},
+			{"2027-03-03", "2027-03", []string{"2027-03-02"}},
+			{"2027-03-09", "2027-03", []string{"2027-03-02", "2027-03-08"}},
+			{"2027-03-25", "2027-03", []string{"2027-03-02", "2027-03-24"}},
+		} {
+			t.Run(fmt.Sprintf("given %s, %s open on %s, logged %s", given, edit.open, edit.day, edit.logged), func(t *testing.T) {
+				a := newPlanAPI(t, "")
+				a.atDay("2027-01-05")
+				a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+				a.atDay(given)
+				body := by("2028-12-31", debtBody("Card", 2400, 60, 160))
+				id := a.goal(body)
+				for _, day := range edit.logged {
+					a.atDay(day)
+					a.logged(id, day, 80)
+				}
+				a.atDay(edit.day)
+				if edit.open == "2027-03" {
+					a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500, "firstPaymentMonth": "2027-03"})
+				}
+				before := a.cardAtMonthStart(edit.open)
+				wantNumber(t, "logged before", &before.LoggedThisMonth, 80*float64(len(edit.logged)))
+				balance := 2400.0
+				if strings.HasSuffix(given, "05") {
+					balance = balance*1.015 - 60
+				}
+				if edit.open == "2027-03" {
+					balance = balance*1.015 - 60
+				}
+				wantNumber(t, "balance before", &before.Debt.Balance, balance)
+
+				body["debtMinimumPayment"] = 60.01
+				a.put(a.token, id, body)
+				after := a.cardAtMonthStart(edit.open)
+				wantNumber(t, "logged after", &after.LoggedThisMonth, before.LoggedThisMonth)
+				if d := after.SavedAtMonthStart - before.SavedAtMonthStart; math.Abs(d) > 0.03 {
+					t.Errorf("saved moved by %v, from %v to %v", d, before.SavedAtMonthStart, after.SavedAtMonthStart)
+				}
+				if d := after.Debt.Balance - before.Debt.Balance; math.Abs(d) > 0.03 {
+					t.Errorf("balance moved by %v, from %v to %v", d, before.Debt.Balance, after.Debt.Balance)
+				}
+			})
+		}
+	}
+}
+
+func TestPlanDebtWithACorrectedBalance(t *testing.T) {
+	for _, tc := range []struct {
+		name, day    string
+		given, start float64
+		complete     bool
+	}{
+		// The minimum of the month is still to come on the 9th, and paid on the 20th.
+		{"until the 15th", "2027-02-09", 2000, 2160, false},
+		{"after the 15th", "2027-02-20", 2000, (2160 + 60) / 1.015, false},
+		{"paid", "2027-02-09", 0, 0, true},
+		{"paid, after the 15th", "2027-02-20", 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := entered(t, "", 500)
+			a.atDay("2027-01-05")
+			body := by("2028-02-29", debtBody("Card", 2400, 60, 160))
+			id := a.goal(body)
+			a.atDay("2027-02-03")
+			a.logged(id, "2027-02-03", 160)
+			a.atDay(tc.day)
+			body["debtBalance"] = tc.given
+			a.put(a.token, id, body)
+			g := a.cardAtMonthStart("2027-02")
+			wantNumber(t, "balance", &g.Debt.Balance, tc.start)
+			wantNumber(t, "logged", &g.LoggedThisMonth, 160)
+			wantNumber(t, "paid off", &g.SavedAtMonthStart, 2400-tc.start)
+			if g.Complete != tc.complete {
+				t.Errorf("complete %v, want %v", g.Complete, tc.complete)
+			}
+		})
+	}
+}
+
+// Money from before a goal started counting is in no balance. The API sets no
+// such moment on a debt, because no goal can become one.
+func TestPlanDebtLeavesOutMoneyFromBeforeItCounts(t *testing.T) {
+	a := entered(t, "", 500)
+	a.atDay("2027-01-05")
+	id := a.goal(by("2028-02-29", debtBody("Card", 2400, 60, 160)))
+	a.atDay("2027-02-03")
+	a.logged(id, "2027-02-03", 160)
+	a.exec(`UPDATE financial_goals SET counting_from = '2027-02-05', debt_balance_at = '2027-02-05' WHERE id = $1`, id)
+	a.atDay("2027-02-09")
+	a.logged(id, "2027-02-09", 40)
+	g := a.cardAtMonthStart("2027-02")
+	wantNumber(t, "balance", &g.Debt.Balance, 2400)
+	wantNumber(t, "logged", &g.LoggedThisMonth, 40)
+}
+
 // inLanguage sends a request with an Accept-Language header.
 func (a *planAPI) inLanguage(language, method, path string, body any) *testutil.Response {
 	a.t.Helper()

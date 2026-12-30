@@ -95,10 +95,13 @@ ORDER BY pillar;
 
 -- name: ListPlanContributions :many
 -- The money logged to some of the user's goals, oldest first. It leaves out
--- what was recorded before a savings goal started counting, or before a debt's
--- balance was last given: the goal itself has that already.
-SELECT c.goal_id, c.amount, c.occurred_at FROM financial_goal_contributions c
+-- what was recorded before a goal started counting: the goal itself has that
+-- already. What was recorded before a debt's balance was last given is here,
+-- because the plan needs it for the open month.
+SELECT c.goal_id, c.amount, c.occurred_at,
+       COALESCE(c.created_at, c.occurred_at)::timestamptz AS recorded_at
+FROM financial_goal_contributions c
 JOIN financial_goals g ON g.id = c.goal_id AND g.user_id = c.user_id
 WHERE c.user_id = sqlc.arg(user_id) AND c.goal_id = ANY(sqlc.arg(goal_ids)::uuid[])
-  AND COALESCE(c.created_at, c.occurred_at) >= COALESCE(g.debt_balance_at, g.counting_from, '-infinity'::timestamptz)
+  AND COALESCE(c.created_at, c.occurred_at) >= COALESCE(g.counting_from, '-infinity'::timestamptz)
 ORDER BY c.occurred_at, c.id;

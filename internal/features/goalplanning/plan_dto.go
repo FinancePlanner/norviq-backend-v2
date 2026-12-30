@@ -110,7 +110,9 @@ type PlanGoal struct {
 }
 
 // PlanDebt is what clearing a debt by its date costs, next to paying only the
-// minimum. NewMoney is the part of Payment above the minimum.
+// minimum. NewMoney is the part of Payment above the minimum. Balance is what is
+// owed at the start of the open month, so Balance less the goal's
+// LoggedThisMonth is roughly what is owed now.
 type PlanDebt struct {
 	Balance              float64  `json:"balance"`
 	MinimumPayment       float64  `json:"minimumPayment"`

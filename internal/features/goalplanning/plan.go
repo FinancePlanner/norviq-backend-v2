@@ -471,7 +471,6 @@ func (s *service) fillPlannedGoal(ctx context.Context, g *plannedGoal, open cale
 		before--
 		g.logged += money[before].Amount * g.rate
 	}
-	money = money[:before]
 
 	switch goalKind(g.row.Kind) {
 	case kindDebt:
@@ -482,7 +481,7 @@ func (s *service) fillPlannedGoal(ctx context.Context, g *plannedGoal, open cale
 		return nil
 	case kindSavings:
 		g.saved = g.row.StartingCapital
-		for _, m := range money {
+		for _, m := range money[:before] {
 			g.saved += m.Amount
 		}
 	default:

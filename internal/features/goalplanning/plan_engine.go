@@ -34,14 +34,30 @@ const (
 	planDebt                    // a debt whose minimum payment is already paid from elsewhere
 )
 
-// maximumPlanMonths bounds every walk through a plan's future.
+// maximumPlanMonths is how far ahead a goal's completion is looked for, and the
+// latest date earliestMonths tries. runPlan also walks to the last date of the
+// goals, so callers keep their months within it.
 const maximumPlanMonths = 1200
 
 // maximumPrice bounds the search for the highest price a plan covers.
 const maximumPrice = 1e12
 
-// planNoise is the float noise that comparisons and rounding allow for.
-const planNoise = 1e-9
+// maximumPriceSteps is how far a float64 counts without gaps.
+const maximumPriceSteps = 1 << 53
+
+// planNoise is the float noise that comparisons and rounding allow for, and
+// planRelativeNoise is the same as a share of large amounts.
+const (
+	planNoise         = 1e-9
+	planRelativeNoise = 1e-12
+)
+
+// maximumPlanAmount and maximumPlanRate limit what the calculation reads from a
+// goal. They are far beyond any real goal and keep every result finite.
+const (
+	maximumPlanAmount = 1e100
+	maximumPlanRate   = 10
+)
 
 // planGoal is one active goal at the start of the open month, in the plan's
 // currency.
@@ -59,6 +75,18 @@ type planGoal struct {
 // planTolerance is how far below amount a goal still counts as complete.
 func planTolerance(amount float64) float64 { return math.Max(0.005, amount*planNoise) }
 
+// bounded is the goal with its amounts and rates within what the calculation
+// can handle.
+func (g planGoal) bounded() planGoal {
+	for _, amount := range []*float64{&g.value, &g.target, &g.balance, &g.minimum} {
+		*amount = math.Max(-maximumPlanAmount, math.Min(maximumPlanAmount, *amount))
+	}
+	for _, rate := range []*float64{&g.annualReturn, &g.inflation, &g.debtRate} {
+		*rate = math.Max(-1, math.Min(maximumPlanRate, *rate))
+	}
+	return g
+}
+
 // complete reports whether the goal needs no more money at all.
 func (g planGoal) complete() bool {
 	if g.kind == planDebt {
@@ -70,6 +98,7 @@ func (g planGoal) complete() bool {
 // monthlyNeed is the level payment that completes the goal by its date. For a
 // debt it comes on top of the minimum payment.
 func (g planGoal) monthlyNeed() float64 {
+	g = g.bounded()
 	if g.complete() {
 		return 0
 	}
@@ -110,22 +139,27 @@ func (d planDemand) dueBy(month int) float64 {
 	}
 }
 
+// open reports whether the goal shares the money that fixed payments leave.
+func (d planDemand) open() bool { return !d.fixed && d.monthly > 0 }
+
 // planRest is a plan without one of its goals. It keeps the sums that do not
 // depend on that goal, so many versions of it can be tried.
 type planRest struct {
 	order   fundingOrder
 	demands []planDemand
 	due     []float64 // money due by the date of each demand
-	monthly float64   // sum of the monthly needs
+	fixed   float64   // sum of the fixed payments
+	shared  float64   // sum of the monthly needs of the open plain goals
+	first   int       // nearest date of an open plain goal
 }
 
 func restOfPlan(goals []planGoal, without int, order fundingOrder) planRest {
-	rest := planRest{order: order, demands: make([]planDemand, 0, len(goals))}
+	rest := planRest{order: order, demands: make([]planDemand, 0, len(goals)), first: math.MaxInt}
 	for i, g := range goals {
 		if i != without {
 			d := g.demand()
 			rest.demands = append(rest.demands, d)
-			rest.monthly += d.monthly
+			rest.fixed, rest.shared, rest.first = rest.sumsWith(d)
 		}
 	}
 	rest.due = make([]float64, len(rest.demands))
@@ -133,6 +167,18 @@ func restOfPlan(goals []planGoal, without int, order fundingOrder) planRest {
 		rest.due[i] = rest.dueBy(d.months)
 	}
 	return rest
+}
+
+// sumsWith is fixed, shared and first with goal added to them.
+func (r planRest) sumsWith(goal planDemand) (fixed, shared float64, first int) {
+	switch {
+	case goal.fixed:
+		return r.fixed + goal.monthly, r.shared, r.first
+	case goal.open():
+		return r.fixed, r.shared + goal.monthly, min(r.first, goal.months)
+	default:
+		return r.fixed, r.shared, r.first
+	}
 }
 
 func (r planRest) dueBy(month int) float64 {
@@ -143,13 +189,12 @@ func (r planRest) dueBy(month int) float64 {
 	return sum
 }
 
-// needWith is the monthly money the plan needs when goal is added to it. Side
-// by side that is the sum of the monthly needs. Nearest first it is the highest
-// average, over every goal's date, of the money due by then.
+// needWith is the monthly money the plan needs when goal is added to it.
 func (r planRest) needWith(goal planDemand) float64 {
 	if r.order == sideBySide {
-		return r.monthly + goal.monthly
+		return r.needSideBySide(goal)
 	}
+	// The highest average, over every goal's date, of the money due by then.
 	need := (r.dueBy(goal.months) + goal.dueBy(goal.months)) / float64(goal.months)
 	for i, d := range r.demands {
 		need = math.Max(need, (r.due[i]+goal.dueBy(d.months))/float64(d.months))
@@ -157,12 +202,31 @@ func (r planRest) needWith(goal planDemand) float64 {
 	return need
 }
 
-// planNeed is a monthly amount that completes every goal by its date. Nearest
-// first it is the smallest one. Side by side it is a safe amount, not always
-// the smallest: when a fixed payment ends before the first date of a plain
-// goal, its money goes to the plain goals from then on, and they can finish on
-// time with less. In both orders an almost complete goal whose target rises
-// faster than its value can also do with less, because it finishes early.
+// needSideBySide covers the fixed payments from month 1, and the plain goals
+// with what those leave. Plain goals share in proportion to their monthly
+// needs, so they complete in the order of their dates and the first date is the
+// hardest to meet. Until then the fixed payments cost their average, which is
+// less than their sum when one ends earlier.
+func (r planRest) needSideBySide(goal planDemand) float64 {
+	fixed, shared, first := r.sumsWith(goal)
+	if shared == 0 {
+		return fixed
+	}
+	due := 0.0
+	if goal.fixed {
+		due = goal.dueBy(first)
+	}
+	for _, d := range r.demands {
+		if d.fixed {
+			due += d.dueBy(first)
+		}
+	}
+	return math.Max(fixed, shared+due/float64(first))
+}
+
+// planNeed is the smallest monthly amount that completes every goal by its date.
+// The exception is a growing goal whose target rises faster than its value. It
+// can reach the target before its date, and then does with less.
 func planNeed(goals []planGoal, order fundingOrder) float64 {
 	if len(goals) == 0 {
 		return 0
@@ -170,32 +234,35 @@ func planNeed(goals []planGoal, order fundingOrder) float64 {
 	return restOfPlan(goals, 0, order).needWith(goals[0].demand())
 }
 
+// needNoise is the float noise to expect in need.
+func needNoise(need float64) float64 { return math.Max(planNoise, need*planRelativeNoise) }
+
 // planCovers reports whether available is enough for need.
-func planCovers(available, need float64) bool { return available+planNoise >= need }
+func planCovers(available, need float64) bool { return available+needNoise(need) >= need }
 
 // planCoverage is the share of need that available covers, in whole percent.
 func planCoverage(available, need float64) int {
-	if need <= 0 {
+	if need <= 0 || planCovers(available, need) {
 		return 100
 	}
 	percent := math.Floor(available/need*100 + planNoise)
-	return int(math.Max(0, math.Min(100, percent)))
+	return int(math.Max(0, math.Min(99, percent)))
 }
 
 // extraToCover is the monthly money missing to cover need, in whole units.
 func extraToCover(available, need float64) float64 {
-	if need <= 0 {
+	if need <= 0 || planCovers(available, need) {
 		return 0
 	}
-	return math.Max(0, math.Ceil(need-available-planNoise))
+	return math.Ceil(need - available - needNoise(need))
 }
 
 // highestPrice is the highest target of goal i, a multiple of step, with which
-// available covers the plan. It is nil when no price is low enough, and for a
-// debt.
+// available covers the plan. It is nil when no price is low enough, for a debt,
+// and without a positive step.
 func highestPrice(goals []planGoal, i int, available float64, order fundingOrder, step float64) *float64 {
 	goal := goals[i]
-	if goal.kind == planDebt {
+	if goal.kind == planDebt || step <= 0 {
 		return nil
 	}
 	rest := restOfPlan(goals, i, order)
@@ -208,7 +275,7 @@ func highestPrice(goals []planGoal, i int, available float64, order fundingOrder
 	}
 	// The need rises with the price: covered stays below the limit, and
 	// tooHigh above it.
-	last := math.Floor(maximumPrice / step)
+	last := math.Min(maximumPriceSteps, math.Floor(maximumPrice/step))
 	covered := math.Min(last, math.Max(0, math.Floor(goal.value/step)))
 	tooHigh := covered + 1
 	for tooHigh <= last && covers(tooHigh*step) {
@@ -257,9 +324,10 @@ type planOutcome struct {
 
 // planWalk moves a plan through time, one month at a time.
 type planWalk struct {
-	order  fundingOrder
-	goals  []walkedGoal
-	byDate []int // positions in goals, nearest date first
+	order   fundingOrder
+	goals   []walkedGoal
+	byDate  []int     // positions in goals, nearest date first
+	weights []float64 // for each place in byDate, the payments of the open plain goals from there on
 }
 
 // walkedGoal is a goal on its way. The payment stays the one of month 1, also
@@ -278,8 +346,9 @@ type walkedGoal struct {
 }
 
 func newPlanWalk(goals []planGoal, order fundingOrder) *planWalk {
-	w := &planWalk{order: order, goals: make([]walkedGoal, len(goals)), byDate: make([]int, len(goals))}
+	w := &planWalk{order: order, goals: make([]walkedGoal, len(goals)), byDate: make([]int, len(goals)), weights: make([]float64, len(goals))}
 	for i, g := range goals {
+		g = g.bounded()
 		walked := walkedGoal{
 			payment: g.monthlyNeed(), fixed: g.kind != planPlain, complete: g.complete(),
 			amount: g.value, target: g.target, growth: 1, targetGrowth: 1, tolerance: planTolerance(g.target),
@@ -299,9 +368,12 @@ func newPlanWalk(goals []planGoal, order fundingOrder) *planWalk {
 	return w
 }
 
+// maximumWalkedAmount stops a debt that nobody pays from growing without end.
+const maximumWalkedAmount = 1e300
+
 // grow adds a month of return, or of interest less the minimum payment.
 func (g *walkedGoal) grow() {
-	g.amount *= g.growth
+	g.amount = math.Min(maximumWalkedAmount, g.amount*g.growth)
 	g.target *= g.targetGrowth
 	if g.debt {
 		g.amount = math.Max(0, g.amount-g.minimum)
@@ -333,13 +405,8 @@ func (g *walkedGoal) pay(amount float64) {
 // payments come first. It returns what each goal got and what is left.
 func (w *planWalk) step(available float64) (paid []float64, left float64) {
 	paid, left = make([]float64, len(w.goals)), math.Max(0, available)
-	weights := 0.0
 	for i := range w.goals {
-		g := &w.goals[i]
-		g.grow()
-		if !g.fixed && !g.complete {
-			weights += g.payment
-		}
+		w.goals[i].grow()
 	}
 	give := func(i int, most float64) {
 		paid[i] = math.Min(left, math.Min(most, w.goals[i].missing()))
@@ -351,7 +418,14 @@ func (w *planWalk) step(available float64) (paid []float64, left float64) {
 			give(i, w.goals[i].payment)
 		}
 	}
-	for _, i := range w.byDate {
+	weight := 0.0
+	for place, i := range slices.Backward(w.byDate) {
+		if g := w.goals[i]; !g.fixed && !g.complete {
+			weight += g.payment
+		}
+		w.weights[place] = weight
+	}
+	for place, i := range w.byDate {
 		g := &w.goals[i]
 		if g.fixed || g.complete {
 			continue
@@ -360,8 +434,7 @@ func (w *planWalk) step(available float64) (paid []float64, left float64) {
 		if w.order == sideBySide {
 			// Proportional payments leave the goal with the nearest date
 			// closest to completion, so one pass hands on all it leaves.
-			most = left * g.payment / weights
-			weights -= g.payment
+			most = left * (g.payment / w.weights[place])
 		}
 		give(i, most)
 	}

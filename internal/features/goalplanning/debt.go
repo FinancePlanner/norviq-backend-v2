@@ -23,7 +23,8 @@ func debtPayment(balance, annualRate float64, months int) float64 {
 	if rate <= 0 {
 		return balance / float64(months)
 	}
-	return balance * rate / (1 - math.Pow(1+rate, -float64(months)))
+	// Expm1 and Log1p keep a rate near zero exact, where 1+rate rounds to 1.
+	return balance * rate / -math.Expm1(-float64(months)*math.Log1p(rate))
 }
 
 // debtMonths is how many payments clear balance, or nil when the payment does

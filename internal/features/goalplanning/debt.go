@@ -50,7 +50,9 @@ func debtMonths(balance, annualRate, payment float64) *int {
 	return nil
 }
 
-// debtInterest is the interest charged on balance during months of payment.
+// debtInterest is the interest charged on balance during months of payment. The
+// float error of the balance grows with the interest, so it is for a payment
+// that is clearly above it and clears the debt.
 func debtInterest(balance, annualRate, payment float64, months int) float64 {
 	total := 0.0
 	for month := 1; month <= months && balance > 0; month++ {
@@ -129,6 +131,12 @@ func (s *service) debtBalanceAfterMonths(ctx context.Context, q *goalplanningdb.
 // The stored balance has what was recorded before it was given, whether the
 // user corrected it or new terms moved it (closeDebtMonths). A balance of 0 is a
 // debt that is paid.
+//
+// A balance that has the open month's payment behind it is taken back with the
+// present terms, because the old ones are not stored. After a change of the
+// minimum the result is off by about that change until the next month opens.
+// The monthly need is right all the same: it counts the open month at the new
+// minimum too, and the two differences cancel out.
 func debtAtMonthStart(goal *goalplanningdb.FinancialGoal, open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) float64 {
 	if goal.DebtBalance == nil || goal.DebtBalanceAt == nil {
 		return goal.TargetAmount

@@ -1142,6 +1142,46 @@ func TestPlanDebtEditedOnAnyDay(t *testing.T) {
 	}
 }
 
+// The stored balance keeps the old terms, but the start of the open month is
+// worked back with the new ones when its payment is already in that balance. It
+// is then off by about the change, and what the plan asks for is still right.
+func TestPlanDebtWithAMuchHigherMinimum(t *testing.T) {
+	const months = 13 // February 2027 to February 2028
+	a := entered(t, "", 500)
+	a.atDay("2027-01-20")
+	body := by("2028-02-29", debtBody("Card", 2400, 60, 160))
+	id := a.goal(body)
+	a.atDay("2027-02-10")
+	a.logged(id, "2027-02-10", 160)
+	a.atDay("2027-02-25")
+	before := a.cardAtMonthStart("2027-02")
+	wantNumber(t, "balance before", &before.Debt.Balance, 2400)
+	wantNumber(t, "need before", &before.MonthlyNeed, 2400*0.015/(1-math.Pow(1.015, -months))-60)
+
+	body["debtMinimumPayment"] = 200
+	a.put(a.token, id, body)
+	after := a.cardAtMonthStart("2027-02")
+	wantNumber(t, "logged", &after.LoggedThisMonth, 160)
+	wantNumber(t, "balance after", &after.Debt.Balance, 2400+140/1.015)
+
+	// February was still charged on the minimum of 60. With the need on top of
+	// each month's minimum, the debt is paid by its date.
+	left := 2400.0
+	for month := range months {
+		minimum := 200.0
+		if month == 0 {
+			minimum = 60
+		}
+		left = left*1.015 - minimum - after.MonthlyNeed
+	}
+	wantNumber(t, "left at its date", &left, 0)
+
+	// March starts as it would have without the change.
+	a.atDay("2027-03-08")
+	march := a.cardAtMonthStart("2027-03")
+	wantNumber(t, "balance in March", &march.Debt.Balance, 2400*1.015-60-160)
+}
+
 func TestPlanDebtWithACorrectedBalance(t *testing.T) {
 	for _, tc := range []struct {
 		name, day    string

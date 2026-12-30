@@ -1,6 +1,8 @@
 package goalplanning
 
 import (
+	"math"
+
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/store/goalplanningdb"
 )
@@ -298,11 +300,23 @@ func (g *plannedGoal) dto() PlanGoal {
 	return out
 }
 
+// debtPlanInterest is the interest of a debt until it is cleared with newMoney,
+// its monthly need, on top of the minimum. New money makes the payment the level
+// one that clears the debt with its last month, so the interest is what is paid
+// beyond the balance. Walking the months would add a float error that grows with
+// the interest.
+func (g planGoal) debtPlanInterest(newMoney float64) float64 {
+	if newMoney > 0 {
+		return math.Max(0, (g.minimum+newMoney)*float64(max(1, g.months))-g.balance)
+	}
+	return debtInterest(g.balance, g.debtRate, g.minimum, g.months)
+}
+
 func (g planGoal) debtDTO() *PlanDebt {
 	newMoney := g.monthlyNeed()
 	out := &PlanDebt{
 		Balance: g.balance, MinimumPayment: g.minimum, Payment: g.minimum + newMoney, NewMoney: newMoney,
-		Interest:        debtInterest(g.balance, g.debtRate, g.minimum+newMoney, g.months),
+		Interest:        g.debtPlanInterest(newMoney),
 		MonthsOnMinimum: debtMonths(g.balance, g.debtRate, g.minimum),
 	}
 	out.NeverClearsOnMinimum = out.MonthsOnMinimum == nil

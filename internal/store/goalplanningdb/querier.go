@@ -86,7 +86,7 @@ type Querier interface {
 	UpdateFinancialGoalStatus(ctx context.Context, arg UpdateFinancialGoalStatusParams) error
 	UpdateOwnedYearlyCost(ctx context.Context, arg UpdateOwnedYearlyCostParams) (int64, error)
 	UpdateSuggestionStatus(ctx context.Context, arg UpdateSuggestionStatusParams) error
-	// created_at is the first write's.
+	// The upsert keeps the original created_at.
 	UpsertMoneyPlanSettings(ctx context.Context, arg UpsertMoneyPlanSettingsParams) error
 }
 

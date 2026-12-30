@@ -42,7 +42,7 @@ func TestMonthText(t *testing.T) {
 	if got := month(t, "2027-01") - month(t, "2026-12"); got != 1 {
 		t.Errorf("January 2027 - December 2026 = %d, want 1", got)
 	}
-	for _, s := range []string{"", "2027", "2027-1", "2027-00", "2027-13", "27-01", "2027-01-05", "2027-01 ", "2027/01"} {
+	for _, s := range []string{"", "2027", "2027-1", "2027-00", "2027-13", "0000-05", "27-01", "2027-01-05", "2027-01 ", "2027/01"} {
 		if m, ok := parseMonth(s); ok {
 			t.Errorf("parseMonth(%q) = %s, want not ok", s, m)
 		}
@@ -81,6 +81,7 @@ func TestOpenMonth(t *testing.T) {
 		{"closed early", "2027-01", "2027-01", at(2027, 1, 25, 12, 0), "2027-02"},
 		{"long unclosed", "2027-01", "", at(2027, 5, 20, 12, 0), "2027-05"},
 		{"closed long ago", "2027-01", "2027-01", at(2027, 5, 20, 12, 0), "2027-05"},
+		{"closed before the first month", "2027-03", "2027-01", at(2027, 2, 3, 12, 0), "2027-03"},
 		{"closed ahead of the window", "2027-01", "2027-02", at(2027, 3, 3, 12, 0), "2027-03"},
 		{"December in the window", "2027-01", "", at(2028, 1, 7, 23, 59), "2027-12"},
 		{"January after the window", "2027-01", "", at(2028, 1, 8, 0, 0), "2028-01"},

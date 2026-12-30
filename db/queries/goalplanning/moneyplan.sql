@@ -3,7 +3,7 @@ SELECT * FROM money_plan_settings
 WHERE user_id = $1;
 
 -- name: UpsertMoneyPlanSettings :exec
--- created_at is the first write's.
+-- The upsert keeps the original created_at.
 INSERT INTO money_plan_settings (
     user_id, currency, income_monthly, income_confirmed_at, spending_monthly, guess_monthly,
     extra_monthly, funding_order, first_month, created_at, updated_at
@@ -24,7 +24,7 @@ ON CONFLICT (user_id) DO UPDATE SET
 -- name: ListYearlyCosts :many
 SELECT * FROM yearly_costs
 WHERE user_id = $1
-ORDER BY month, name;
+ORDER BY month, name, id;
 
 -- name: CountYearlyCosts :one
 SELECT count(*) FROM yearly_costs

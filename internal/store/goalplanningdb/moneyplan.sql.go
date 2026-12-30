@@ -99,7 +99,7 @@ func (q *Queries) InsertYearlyCost(ctx context.Context, arg InsertYearlyCostPara
 const listYearlyCosts = `-- name: ListYearlyCosts :many
 SELECT id, user_id, name, amount, currency, month, created_at, updated_at FROM yearly_costs
 WHERE user_id = $1
-ORDER BY month, name
+ORDER BY month, name, id
 `
 
 func (q *Queries) ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error) {
@@ -195,7 +195,7 @@ type UpsertMoneyPlanSettingsParams struct {
 	UpdatedAt         time.Time
 }
 
-// created_at is the first write's.
+// The upsert keeps the original created_at.
 func (q *Queries) UpsertMoneyPlanSettings(ctx context.Context, arg UpsertMoneyPlanSettingsParams) error {
 	_, err := q.db.Exec(ctx, upsertMoneyPlanSettings,
 		arg.UserID,

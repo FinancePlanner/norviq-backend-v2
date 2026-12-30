@@ -20,10 +20,10 @@ func monthOf(t time.Time) calendarMonth {
 	return calendarMonth(t.Year()*12 + int(t.Month()) - 1)
 }
 
-// parseMonth reads a month written as "2027-01".
+// parseMonth reads a month written as "2027-01". There is no year 0.
 func parseMonth(s string) (calendarMonth, bool) {
 	t, err := time.Parse("2006-01", s)
-	if err != nil {
+	if err != nil || t.Year() == 0 {
 		return 0, false
 	}
 	return monthOf(t), true

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"norviq-api/internal/auth"
 	"norviq-api/internal/config"
@@ -352,5 +354,13 @@ func pathSymbol(c *echo.Context) (string, error) {
 	if len(s) > maxSymbolLength {
 		return "", httpx.BadRequest("Symbol is too long.")
 	}
+	if !printable(s) {
+		return "", httpx.BadRequest("Symbol is invalid.")
+	}
 	return s, nil
+}
+
+// printable rejects what Postgres cannot take as text (a NUL, broken UTF-8).
+func printable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }

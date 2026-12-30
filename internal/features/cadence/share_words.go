@@ -65,11 +65,12 @@ func (w shareWords) ladder() []export.CadenceStep {
 }
 
 // why says what the zone means and where the stock ranks. A zone a guard held
-// says so instead, without the reason when that is the user's own bull case.
+// says so instead. It never names the guard: one of them is the user's own bull
+// case, and words for the other would give that one away.
 func (w shareWords) why(z *ZoneDTO) string {
 	var parts []string
 	if z.CappedZone != z.Zone {
-		parts = append(parts, w.guard(z.GuardReason))
+		parts = append(parts, w.pick("Held at Steady by a safety check.", "Mantido em Estável por uma verificação de segurança."))
 	} else if z.Percentile != nil {
 		parts = append(parts, w.explanation(z)+".")
 	}
@@ -77,14 +78,6 @@ func (w shareWords) why(z *ZoneDTO) string {
 		parts = append(parts, c+".")
 	}
 	return strings.Join(parts, " ")
-}
-
-func (w shareWords) guard(reason *string) string {
-	if reason != nil && *reason == GuardFundamentalsWeakening {
-		return w.pick("Held at Steady: revenue and free cash flow are both falling.",
-			"Mantido em Estável: as receitas e o fluxo de caixa livre estão ambos a descer.")
-	}
-	return w.pick("Held at Steady by a safety check.", "Mantido em Estável por uma verificação de segurança.")
 }
 
 func (w shareWords) explanation(z *ZoneDTO) string {

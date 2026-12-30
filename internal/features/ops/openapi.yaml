@@ -11502,7 +11502,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CadenceShareSet'
         '400':
-          description: No symbols, more than 10, or a symbol that is too long
+          description: No symbols, more than 10, or an invalid symbol
         '401':
           description: Unauthorized
         '403':
@@ -11572,7 +11572,7 @@ paths:
         '304':
           description: The image has not changed
         '400':
-          description: No symbols, more than 10, a symbol that is too long, or an invalid shape
+          description: No symbols, more than 10, an invalid symbol, or an invalid shape
         '401':
           description: Unauthorized
         '403':

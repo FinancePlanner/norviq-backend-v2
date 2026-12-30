@@ -6,6 +6,7 @@ import (
 
 	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/platform/marketdata"
+	"norviq-api/internal/store/portfoliodb"
 )
 
 func words(z ZoneDTO, lang string) string { return wordsFor(lang).why(&z) }
@@ -41,7 +42,7 @@ func TestShareWhy(t *testing.T) {
 			"A little low against its own price trend. Lower than 80% of its 2.5 years of history against its price trend.",
 			"Um pouco baixo face à sua própria tendência do preço. Abaixo de 80% dos seus 2,5 anos de histórico face à tendência do preço.",
 		},
-		// The user's own bull case is theirs: the shared text does not name it.
+		// The user's own bull case is theirs: both guards read the same.
 		"held by the bull case": {
 			ZoneDTO{Zone: "x3", CappedZone: "steady", GuardReason: &bull, Basis: "trend", Percentile: fp(0.06), SampleCount: 180},
 			"Held at Steady by a safety check. Lower than 94% of the last 15 years against its price trend.",
@@ -49,8 +50,8 @@ func TestShareWhy(t *testing.T) {
 		},
 		"held by the fundamentals": {
 			ZoneDTO{Zone: "x3", CappedZone: "steady", GuardReason: &fund, Basis: "trend", Percentile: fp(0.06), SampleCount: 180},
-			"Held at Steady: revenue and free cash flow are both falling. Lower than 94% of the last 15 years against its price trend.",
-			"Mantido em Estável: as receitas e o fluxo de caixa livre estão ambos a descer. Abaixo de 94% dos últimos 15 anos face à tendência do preço.",
+			"Held at Steady by a safety check. Lower than 94% of the last 15 years against its price trend.",
+			"Mantido em Estável por uma verificação de segurança. Abaixo de 94% dos últimos 15 anos face à tendência do preço.",
 		},
 		// A guard that fired without changing the zone is not worth a word.
 		"guard without effect": {
@@ -96,10 +97,51 @@ func TestSharePrice(t *testing.T) {
 	}
 }
 
-func holding(symbol, currency string, shares, average, value float64) portfolio.HoldingValuation {
-	return portfolio.HoldingValuation{
-		Symbol: symbol, Currency: currency, Shares: shares, CostBasis: shares * average, AverageBuyPrice: average,
-		MarketValue: value, MarketValueInBase: &value, HasLiveQuote: true,
+func lot(symbol string, currency *string, shares, price float64) portfoliodb.Stock {
+	return portfoliodb.Stock{Symbol: symbol, Currency: currency, Shares: shares, BuyPrice: price}
+}
+
+func TestCloseCurrency(t *testing.T) {
+	for _, tc := range []struct{ symbol, stored, listed, want string }{
+		{"AAPL", "USD", "USD", "USD"},
+		{"AAPL", "USD", "", "USD"},
+		{"TSM", "USD", "TWD", "USD"}, // the profile names the currency of the accounts
+		{"SAP.DE", "EUR", "", "EUR"},
+		{"SAP.DE", "USD", "EUR", ""}, // a default, not a fact
+		{"SAP.DE", "USD", "", ""},
+		{"BRK.B", "USD", "USD", "USD"},
+		{"AAPL", "", "USD", ""},
+	} {
+		if got := closeCurrency(tc.symbol, tc.stored, tc.listed); got != tc.want {
+			t.Errorf("%+v = %q", tc, got)
+		}
+	}
+}
+
+func TestSharePositionLines(t *testing.T) {
+	usd, eur, pence, pounds := ptrTo("USD"), ptrTo("EUR"), ptrTo("GBX"), ptrTo("GBP")
+	known := map[string]string{"AAPL": "USD", "SAP.DE": ""}
+	for name, tc := range map[string]struct {
+		lots   []portfoliodb.Stock
+		symbol string
+		share  float64
+		want   string
+	}{
+		"two lots":                    {[]portfoliodb.Stock{lot("aapl", usd, 5, 100), lot("AAPL", nil, 5, 200)}, "AAPL", 0.125, "Amount invested: $1,500.00 | Portfolio share: 12.5% | Average price: $150.00"},
+		"no share":                    {[]portfoliodb.Stock{lot("AAPL", usd, 10, 150)}, "AAPL", 0, "Amount invested: $1,500.00 | Average price: $150.00"},
+		"two currencies":              {[]portfoliodb.Stock{lot("AAPL", usd, 10, 100), lot("AAPL", eur, 10, 80)}, "AAPL", 0, ""},
+		"currency not known":          {[]portfoliodb.Stock{lot("SAP.DE", nil, 1, 100)}, "SAP.DE", 0, ""},
+		"one lot known, one not":      {[]portfoliodb.Stock{lot("SAP.DE", eur, 1, 100), lot("SAP.DE", nil, 1, 100)}, "SAP.DE", 0, ""},
+		"pence and pounds are pounds": {[]portfoliodb.Stock{lot("VOD.L", pence, 10, 7000), lot("VOD.L", pounds, 10, 70)}, "VOD.L", 0, "Amount invested: £1,400.00 | Average price: £70.00"},
+		"a closed lot does not count": {[]portfoliodb.Stock{lot("AAPL", eur, 0, 80), lot("AAPL", usd, 1, 100)}, "AAPL", 0, "Amount invested: $100.00 | Average price: $100.00"},
+	} {
+		if got := lineTexts(wordsFor("en").position(positionsOf(tc.lots, known)[tc.symbol], tc.share)); got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", name, got, tc.want)
+		}
+	}
+	got := lineTexts(wordsFor("pt-PT").position(positionsOf([]portfoliodb.Stock{lot("AAPL", usd, 10, 150)}, known)["AAPL"], 0.125))
+	if strings.ReplaceAll(got, nbsp, " ") != "Valor investido: 1500,00 US$ | Peso na carteira: 12,5% | Preço médio: 150,00 US$" {
+		t.Errorf("pt-PT: %q", got)
 	}
 }
 
@@ -114,46 +156,39 @@ func lineTexts(lines []ShareLineDTO) string {
 	return strings.Join(out, " | ")
 }
 
-func TestSharePositions(t *testing.T) {
-	w := wordsFor("en")
-	base := func() portfolio.Valuation {
-		return portfolio.Valuation{
-			Holdings:    []portfolio.HoldingValuation{holding("AAPL", "USD", 10, 150, 1250), holding("MSFT", "USD", 1, 300, 6250)},
-			CashBalance: 2500, TotalValue: 10000, BaseCurrency: "USD",
-		}
+// The share is a part of a total: one uncertain holding makes every one wrong.
+func TestPortfolioShares(t *testing.T) {
+	usd, eur := ptrTo("USD"), ptrTo("EUR")
+	type input struct {
+		v    portfolio.Valuation
+		lots []portfoliodb.Stock
 	}
-	const cost, avg = "Amount invested: $1,500.00", "Average price: $150.00"
-	full := cost + " | Portfolio share: 12.5% | " + avg
 	for name, tc := range map[string]struct {
-		change     func(v *portfolio.Valuation)
-		converting bool
-		want       string
+		change func(in *input)
+		want   float64
 	}{
-		"all three":            {func(*portfolio.Valuation) {}, true, full},
-		"not converting":       {func(*portfolio.Valuation) {}, false, full},
-		"a rate is missing":    {func(v *portfolio.Valuation) { v.FxMissing = []string{"SEK"} }, true, cost + " | " + avg},
-		"a stock has no price": {func(v *portfolio.Valuation) { v.Unpriced = []string{"XYZ"} }, true, cost + " | " + avg},
-		"raw sum of two currencies": {func(v *portfolio.Valuation) {
-			v.Holdings[1].Currency = "EUR"
-		}, false, cost + " | " + avg},
-		"raw cash in another currency": {func(v *portfolio.Valuation) { v.BaseCurrency = "EUR" }, false, cost + " | " + avg},
-		"another stock at cost":        {func(v *portfolio.Valuation) { v.Holdings[1].HasLiveQuote = false }, false, cost + " | " + avg},
-		"currency only assumed":        {func(v *portfolio.Valuation) { v.Holdings[0].HasLiveQuote = false }, false, ""},
-		"no currency":                  {func(v *portfolio.Valuation) { v.Holdings[0].Currency = "" }, true, "Portfolio share: 12.5%"},
-		"held in two currencies": {func(v *portfolio.Valuation) {
-			v.Holdings = append(v.Holdings, holding("AAPL", "EUR", 1, 140, 1250))
-		}, true, ""},
-		"empty portfolio value": {func(v *portfolio.Valuation) { v.TotalValue = 0 }, true, cost + " | " + avg},
+		"whole":                {func(*input) {}, 0.125},
+		"a rate is missing":    {func(in *input) { in.v.FxMissing = []string{"SEK"} }, 0},
+		"a stock has no price": {func(in *input) { in.v.Unpriced = []string{"XYZ"} }, 0},
+		"no conversion":        {func(in *input) { in.v.Holdings[1].MarketValueInBase = nil }, 0},
+		"nothing of value":     {func(in *input) { in.v.TotalValue = 0 }, 0},
+		"another stock's lots in two currencies": {func(in *input) {
+			in.lots = append(in.lots, lot("SAP.DE", usd, 1, 1))
+		}, 0},
+		"another stock's currency may be a default": {func(in *input) {
+			in.lots[1].Currency, in.v.Holdings[1].Currency = nil, "USD"
+		}, 0},
 	} {
-		v := base()
-		tc.change(&v)
-		if got := lineTexts(w.positions(v, tc.converting)["AAPL"]); got != tc.want {
-			t.Errorf("%s:\n got %q\nwant %q", name, got, tc.want)
+		in := input{
+			v: portfolio.Valuation{TotalValue: 10000, Holdings: []portfolio.HoldingValuation{
+				{Symbol: "AAPL", Currency: "USD", MarketValueInBase: fp(1250)}, {Symbol: "SAP.DE", Currency: "EUR", MarketValueInBase: fp(6250)},
+			}},
+			lots: []portfoliodb.Stock{lot("AAPL", usd, 10, 150), lot("SAP.DE", eur, 1, 1)},
 		}
-	}
-	if got := lineTexts(wordsFor("pt-PT").positions(base(), true)["AAPL"]); strings.ReplaceAll(got, nbsp, " ") !=
-		"Valor investido: 1500,00 US$ | Peso na carteira: 12,5% | Preço médio: 150,00 US$" {
-		t.Errorf("pt-PT: %q", got)
+		tc.change(&in)
+		if got := sharesOf(in.v, in.lots, positionsOf(in.lots, nil))["AAPL"]; got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }
 

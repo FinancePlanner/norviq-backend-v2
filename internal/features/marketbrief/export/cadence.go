@@ -212,9 +212,9 @@ func drawCadenceStock(s Surface, b *CadenceStockBody, lang string, left, top, ri
 	s.Text(right, valueBase, SansSemiBold, fitSize(s, SansSemiBold, factSize, 24, priceW, b.Price), Dark.Text, b.Price, AlignRight)
 
 	// What the zone means.
-	whySize, whyLead, lines := 30.0, 40.0, 2
+	whySize, whyLead, lines := 30.0, 40.0, 3
 	if wide {
-		lines = 1
+		lines = 2
 	}
 	y := valueBase + 58
 	for i, line := range Wrap(s, SansRegular, whySize, width, b.Why, lines) {

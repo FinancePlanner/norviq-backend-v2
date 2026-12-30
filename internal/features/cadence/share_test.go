@@ -27,6 +27,7 @@ type shareMarket struct {
 	mu       sync.Mutex
 	profiles map[string][2]string // symbol: name, currency
 	quotes   map[string]float64
+	asked    int // quote requests
 	fail     bool
 }
 
@@ -43,6 +44,7 @@ func (m *shareMarket) Profile(_ context.Context, symbol string) (marketdata.Comp
 func (m *shareMarket) QuoteBatch(_ context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.asked++
 	if m.fail {
 		return marketdata.QuoteBatchResponse{}, errors.New("no quotes")
 	}
@@ -58,7 +60,7 @@ func (m *shareMarket) QuoteBatch(_ context.Context, symbols []string) (marketdat
 func shareApp(t *testing.T, m *shareMarket) *testutil.App {
 	t.Helper()
 	t.Setenv("CADENCE_ENABLED", "true")
-	t.Setenv("FX_VALUATION_ENABLED", "false")
+	t.Setenv("FX_VALUATION_ENABLED", "true")
 	return testutil.NewApp(t, []server.Feature{cadence.Feature{Now: func() time.Time { return routesNow }, Profiles: m, Quotes: m}})
 }
 
@@ -78,6 +80,8 @@ func seedShare(t *testing.T, app *testutil.App) {
 		seedRow{symbol: "MSFT", tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 400, zone: "extended", confirmed: true},
 		seedRow{symbol: "NEWCO", tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 9, zone: "insufficient", confirmed: true},
 	)
+	mustExec(t, app, `INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+		VALUES ('AAPL', '2026-11-13', 1, 1, 1, 1, 1, 'USD', 'test'), ('MSFT', '2026-11-13', 1, 1, 1, 1, 1, 'USD', 'test')`)
 }
 
 type shareSet struct {
@@ -160,11 +164,25 @@ func TestShareWithoutProfilesOrQuotes(t *testing.T) {
 	hold(t, app, me, "AAPL")
 	it := getSet(t, app, app.Token(me), "symbols=AAPL").Items[0]
 	got := postText(it.Lines, true)
-	if it.Name != nil || !strings.HasPrefix(got, "$AAPL\n") || !strings.Contains(got, "Price: 212.50, ") {
+	// The stored closes carry their currency, and the cost needs no quote.
+	if it.Name != nil || !strings.HasPrefix(got, "$AAPL\n") || !strings.Contains(got, "Price: $212.50, ") || !strings.Contains(got, "Amount invested: $1.00\n") {
 		t.Errorf("without a profile:\n%s", got)
 	}
-	if strings.Contains(got, "invested") || strings.Contains(got, "share:") {
-		t.Errorf("figures without a quote or a currency:\n%s", got)
+	if strings.Contains(got, "share:") {
+		t.Errorf("a share without a quote:\n%s", got)
+	}
+}
+
+// Nothing the user holds is in the set: no quotes are worth waiting for.
+func TestShareAsksNoQuotesForOtherStocks(t *testing.T) {
+	m := newShareMarket()
+	app := shareApp(t, m)
+	me := app.CreateUser(uuid.NewString() + "@example.com")
+	seedShare(t, app)
+	hold(t, app, me, "MSFT")
+	getSet(t, app, app.Token(me), "symbols=AAPL")
+	if m.asked != 0 {
+		t.Errorf("%d quote requests", m.asked)
 	}
 }
 
@@ -187,6 +205,9 @@ func TestShareLimitsAndScopes(t *testing.T) {
 		"/share/stocks/AAPL?shape=square":        400,
 		"/share/stocks/GONE":                     404,
 		"/share/stocks/NEWCO":                    404,
+		"/share/stocks/%00":                      400,
+		"/share?symbols=AAPL,%00":                400,
+		"/zones/%00":                             400,
 		"/share/stocks/aapl":                     200,
 		"/share/overview?symbols=MSFT,AAPL,GONE": 200,
 	} {
@@ -233,7 +254,7 @@ func TestShareImages(t *testing.T) {
 		"/share/overview?symbols=AAPL,MSFT&shape=portrait&lang=pt-PT": {1080, 1350},
 	} {
 		r := app.Do("GET", "/v1/cadence"+path, app.Token(me), nil)
-		if r.Status != 200 || r.Header.Get("Content-Type") != "image/png" || r.Header.Get("Cache-Control") != "private, max-age=60" {
+		if r.Status != 200 || r.Header.Get("Content-Type") != "image/png" || r.Header.Get("Cache-Control") != "private, no-cache" {
 			t.Fatalf("%s: %d %v", path, r.Status, r.Header)
 		}
 		img, err := png.Decode(bytes.NewReader(r.Body))

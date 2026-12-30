@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,8 +21,11 @@ import (
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/cadencedb"
+	"norviq-api/internal/store/marketdatadb"
+	"norviq-api/internal/store/portfoliodb"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v5"
 	"golang.org/x/sync/errgroup"
 )
@@ -36,6 +40,9 @@ const (
 	// profileTimeout bounds the wait for a company's name and currency. They
 	// come from the database unless it has never seen the stock.
 	profileTimeout = 4 * time.Second
+	// valuationTimeout bounds the wait for quotes, which only the portfolio
+	// share needs: past it the post goes without that line.
+	valuationTimeout = 5 * time.Second
 
 	shareURL = "https://norviq.org"
 )
@@ -95,7 +102,9 @@ type shareReading struct {
 	zone               *ZoneDTO
 	confirmed, forming *cadencedb.CadenceZone
 	bullHigh           *float64
-	name, currency     string
+	name               string
+	// currency is the one the closes are in; empty when that is not certain.
+	currency string
 }
 
 // share serves the texts of a set of posts.
@@ -113,15 +122,17 @@ func (h *handlers) share(c *echo.Context) error {
 		return err
 	}
 	w := wordsFor(marketbrief.ResolveLanguage(httpx.QueryString(c, "lang")))
-	positions := map[string][]ShareLineDTO{}
+	var positions map[string][]ShareLineDTO
 	// A token without the scope gets the set without the user's own figures.
 	if auth.CheckScope(c, auth.ScopePortfolioRead) == nil && len(readings) > 0 {
-		positions = h.positionLines(c, s.UserID, w)
+		if positions, err = h.positionLines(c, s.UserID, readings, w); err != nil {
+			return err
+		}
 	}
 	out := ShareSetDTO{Items: make([]ShareItemDTO, 0, len(readings)), Skipped: skipped}
 	for i := range readings {
 		r := &readings[i]
-		item := ShareItemDTO{Symbol: r.symbol, Zone: r.zone.CappedZone, AsOf: r.zone.AsOf, Lines: w.post(r, positions[portfolio.NormalizeSymbol(r.symbol)])}
+		item := ShareItemDTO{Symbol: r.symbol, Zone: r.zone.CappedZone, AsOf: r.zone.AsOf, Lines: w.post(r, positions[r.symbol])}
 		if r.name != "" {
 			item.Name = &r.name
 		}
@@ -236,9 +247,10 @@ func (h *handlers) sendImage(c *echo.Context, img export.CadenceImage, name stri
 			return err
 		}
 	}
-	// Only a success is cacheable.
+	// Only a success is cacheable, and only after asking: the next user of the
+	// browser may have another reading at the same URL.
 	hdr.Set("ETag", etag)
-	hdr.Set("Cache-Control", "private, max-age=60")
+	hdr.Set("Cache-Control", "private, no-cache")
 	if notModified {
 		return c.NoContent(http.StatusNotModified)
 	}
@@ -281,6 +293,9 @@ func shareSymbols(c *echo.Context) ([]string, error) {
 			}
 			if len(s) > maxSymbolLength {
 				return nil, httpx.BadRequest("Symbol is too long.")
+			}
+			if !printable(s) {
+				return nil, httpx.BadRequest("Symbol is invalid.")
 			}
 			out = append(out, s)
 		}
@@ -339,92 +354,172 @@ func (h *handlers) shareReadings(c *echo.Context, userID uuid.UUID, symbols []st
 func (h *handlers) nameCompanies(ctx context.Context, readings []shareReading) {
 	ctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
+	bars := marketdatadb.New(h.d.DB)
 	var g errgroup.Group
 	g.SetLimit(5)
 	for i := range readings {
 		r := &readings[i]
 		g.Go(func() error {
+			stored, err := bars.LatestKnownBarCurrency(ctx, r.symbol)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				h.d.Logger.WarnContext(ctx, "cadence.share bar currency unavailable", "symbol", r.symbol, "error", err)
+			}
+			var listed string
 			p, err := h.profiles.Profile(ctx, r.symbol)
 			if err != nil {
 				h.d.Logger.WarnContext(ctx, "cadence.share profile unavailable", "symbol", r.symbol, "error", err)
-				return nil
 			}
-			if p.Name != nil {
+			if err == nil && p.Name != nil {
 				r.name = strings.TrimSpace(*p.Name)
 			}
-			if p.Currency != nil {
-				r.currency = strings.TrimSpace(*p.Currency)
+			if err == nil && p.Currency != nil {
+				listed = strings.ToUpper(strings.TrimSpace(*p.Currency))
 			}
+			r.currency = closeCurrency(r.symbol, stored, listed)
 			return nil
 		})
 	}
 	_ = g.Wait() // the goroutines only return nil
 }
 
-// positionLines is what the user holds, per symbol: total cost, share of the
-// portfolio and average price, valued as the portfolio summary values them. A
-// figure that cannot be worked out honestly is left out, and a failure leaves
-// all of them out: they are extras, the post works without.
-func (h *handlers) positionLines(c *echo.Context, userID uuid.UUID, w shareWords) map[string][]ShareLineDTO {
-	ctx := c.Request().Context()
-	v, converting, err := h.valuePortfolio(ctx, userID, c.Request().Header.Get("Accept-Language"))
-	if err != nil {
-		h.d.Logger.WarnContext(ctx, "cadence.share positions unavailable", "error", err)
-		return nil
+// closeCurrency is the currency of a stock's stored closes. They carry it, but
+// also a plain "USD" when the provider named none, so for a ticker with an
+// exchange suffix that one counts only when the company profile says the same.
+// The profile alone is no source: it can name the currency of the accounts.
+func closeCurrency(symbol, stored, listed string) string {
+	if guessedUSD(symbol, stored) && listed != "USD" {
+		return ""
 	}
-	return w.positions(v, converting)
+	return stored
 }
 
-func (h *handlers) valuePortfolio(ctx context.Context, userID uuid.UUID, acceptLanguage string) (portfolio.Valuation, bool, error) {
-	rates := portfolio.RatesFor(h.d.DB)
-	if portfolio.FxValuationEnabled() {
-		cv, err := h.valuation.ValueAcross(ctx, h.d.DB, userID, acceptLanguage, rates, portfolios.Now())
-		return cv.Valuation, true, err
-	}
+// guessedUSD reports a "USD" that may only be a provider default.
+func guessedUSD(symbol, currency string) bool {
+	return currency == "USD" && strings.Contains(symbol, ".")
+}
+
+// position is what the user holds of one stock, summed over its lots.
+type position struct {
+	shares, cost float64
+	currency     string // of cost; empty when unknown
+	mixed        bool   // lots in two currencies: no one cost or price
+}
+
+// positionLines is what the user holds of the readings' stocks, per symbol:
+// total cost, share of the portfolio and average price. A figure that cannot
+// be worked out honestly is left out.
+func (h *handlers) positionLines(c *echo.Context, userID uuid.UUID, readings []shareReading, w shareWords) (map[string][]ShareLineDTO, error) {
+	ctx := c.Request().Context()
 	filter, err := portfolio.FilterResolver{}.Resolve(ctx, h.d.DB, nil, userID, true)
 	if err != nil {
-		return portfolio.Valuation{}, false, err
+		return nil, err
 	}
-	v, err := filter.LoadValuation(ctx, h.d.DB, h.valuation, rates)
-	return v, fx.Converting(rates), err
+	lots, err := filter.Stocks(ctx, h.d.DB)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]string, len(readings))
+	for i := range readings {
+		known[readings[i].symbol] = readings[i].currency
+	}
+	held := positionsOf(lots, known)
+	if !slices.ContainsFunc(readings, func(r shareReading) bool { return held[r.symbol].shares > 0 }) {
+		return nil, nil
+	}
+	shares := h.portfolioShares(ctx, userID, c.Request().Header.Get("Accept-Language"), lots, held)
+	out := make(map[string][]ShareLineDTO, len(readings))
+	for i := range readings {
+		sym := readings[i].symbol
+		if p := held[sym]; p.shares > 0 {
+			out[sym] = w.position(p, shares[sym])
+		}
+	}
+	return out, nil
 }
 
-func (w shareWords) positions(v portfolio.Valuation, converting bool) map[string][]ShareLineDTO {
-	// The total is whole only when every holding is in it at a real price and
-	// in one currency.
-	whole := v.TotalValue > 0 && len(v.FxMissing) == 0 && len(v.Unpriced) == 0
-	for i := range v.Holdings {
-		hd := &v.Holdings[i]
-		if hd.MarketValueInBase == nil || (!converting && (!hd.HasLiveQuote || hd.Currency != v.Holdings[0].Currency)) {
-			whole = false
-		}
-	}
-	// Unconverted cash is in the base currency, the holdings may not be.
-	if !converting && v.CashBalance > 0 && len(v.Holdings) > 0 && v.Holdings[0].Currency != v.BaseCurrency {
-		whole = false
-	}
-	out := make(map[string][]ShareLineDTO, len(v.Holdings))
-	for i := range v.Holdings {
-		hd := &v.Holdings[i]
-		// The same ticker held in two currencies has no one cost or price.
-		if _, twice := out[hd.Symbol]; twice {
-			out[hd.Symbol] = nil
+// positionsOf sums the lots per symbol. known is the listing currency of the
+// stocks being shared, for lots saved without one.
+func positionsOf(lots []portfoliodb.Stock, known map[string]string) map[string]position {
+	out := map[string]position{}
+	for i := range lots {
+		l := &lots[i]
+		sym := portfolio.NormalizeSymbol(l.Symbol)
+		if l.Shares <= 0 {
 			continue
 		}
-		var lines []ShareLineDTO
-		add := func(kind, text string) { lines = append(lines, ShareLineDTO{Kind: kind, Text: text, Private: true}) }
-		// Without a quote or a conversion the currency is only assumed.
-		costKnown := (converting || hd.HasLiveQuote) && isoCurrency.MatchString(hd.Currency) && hd.CostBasis > 0 && hd.Shares > 0
-		if costKnown {
-			add(lineAmount, w.pick("Amount invested: ", "Valor investido: ")+w.price(hd.CostBasis, hd.Currency))
+		code := known[sym]
+		if l.Currency != nil && strings.TrimSpace(*l.Currency) != "" {
+			code = *l.Currency
 		}
-		if whole && *hd.MarketValueInBase > 0 {
-			add(lineShare, w.pick("Portfolio share: ", "Peso na carteira: ")+w.percent(*hd.MarketValueInBase/v.TotalValue))
+		// Pence become pounds, so lots saved either way add up.
+		iso, factor, ok := fx.Normalize(code)
+		if !ok {
+			iso, factor = "", 1
 		}
-		if costKnown {
-			add(lineAveragePrice, w.pick("Average price: ", "Preço médio: ")+w.price(hd.AverageBuyPrice, hd.Currency))
+		p, seen := out[sym]
+		if seen && p.currency != iso {
+			p.mixed = true
 		}
-		out[hd.Symbol] = lines
+		p.currency = iso
+		p.shares += l.Shares
+		p.cost += l.Shares * l.BuyPrice * factor
+		out[sym] = p
+	}
+	return out
+}
+
+func (w shareWords) position(p position, share float64) []ShareLineDTO {
+	var lines []ShareLineDTO
+	add := func(kind, text string) { lines = append(lines, ShareLineDTO{Kind: kind, Text: text, Private: true}) }
+	costKnown := !p.mixed && p.currency != "" && p.cost > 0
+	if costKnown {
+		add(lineAmount, w.pick("Amount invested: ", "Valor investido: ")+w.price(p.cost, p.currency))
+	}
+	if share > 0 {
+		add(lineShare, w.pick("Portfolio share: ", "Peso na carteira: ")+w.percent(share))
+	}
+	if costKnown {
+		add(lineAveragePrice, w.pick("Average price: ", "Preço médio: ")+w.price(p.cost/p.shares, p.currency))
+	}
+	return lines
+}
+
+// portfolioShares is each holding's part of the portfolio, cash included, as
+// the portfolio summary values it. Nil when the total is not certain. It needs
+// currency conversion: without it the total adds up different currencies.
+func (h *handlers) portfolioShares(ctx context.Context, userID uuid.UUID, acceptLanguage string, lots []portfoliodb.Stock, held map[string]position) map[string]float64 {
+	if !portfolio.FxValuationEnabled() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, valuationTimeout)
+	defer cancel()
+	v, err := h.valuation.ValueAcross(ctx, h.d.DB, userID, acceptLanguage, portfolio.RatesFor(h.d.DB), portfolios.Now())
+	if err != nil {
+		h.d.Logger.WarnContext(ctx, "cadence.share valuation unavailable", "error", err)
+		return nil
+	}
+	return sharesOf(v.Valuation, lots, held)
+}
+
+func sharesOf(v portfolio.Valuation, lots []portfoliodb.Stock, held map[string]position) map[string]float64 {
+	if v.TotalValue <= 0 || len(v.FxMissing) > 0 || len(v.Unpriced) > 0 {
+		return nil
+	}
+	unlabelled := map[string]bool{}
+	for i := range lots {
+		if lots[i].Currency == nil {
+			unlabelled[portfolio.NormalizeSymbol(lots[i].Symbol)] = true
+		}
+	}
+	out := map[string]float64{}
+	for i := range v.Holdings {
+		hd := &v.Holdings[i]
+		// The valuation gives a symbol one currency, whatever its lots say,
+		// and takes a provider's default for a fact.
+		if hd.MarketValueInBase == nil || held[hd.Symbol].mixed || (unlabelled[hd.Symbol] && guessedUSD(hd.Symbol, hd.Currency)) {
+			return nil
+		}
+		out[hd.Symbol] += *hd.MarketValueInBase / v.TotalValue
 	}
 	return out
 }

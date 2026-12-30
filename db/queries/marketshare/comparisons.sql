@@ -4,7 +4,7 @@
 -- name: SaveComparison :exec
 -- Never replaces a newer day, nor closing prices with earlier ones. On the same
 -- day prices a few minutes newer are no news, so a repeated request writes
--- nothing.
+-- nothing. Only closing prices that are news end a run of failures.
 INSERT INTO market_comparisons AS m (symbols, figures, priced_on, final, updated_at)
 VALUES ($1, $2, sqlc.arg(priced_on)::date, sqlc.arg(final)::boolean, sqlc.arg(now)::timestamptz)
 ON CONFLICT (symbols) DO UPDATE SET
@@ -12,7 +12,7 @@ ON CONFLICT (symbols) DO UPDATE SET
     priced_on = EXCLUDED.priced_on,
     final = EXCLUDED.final,
     updated_at = EXCLUDED.updated_at,
-    failures = CASE WHEN EXCLUDED.final THEN 0 ELSE m.failures END
+    failures = CASE WHEN EXCLUDED.final AND (m.priced_on < EXCLUDED.priced_on OR NOT m.final) THEN 0 ELSE m.failures END
 WHERE m.priced_on < EXCLUDED.priced_on
    OR (m.priced_on = EXCLUDED.priced_on AND (
         (EXCLUDED.final AND NOT m.final)

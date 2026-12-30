@@ -16,7 +16,7 @@ type Querier interface {
 	// it, the job keeps it current.
 	// Never replaces a newer day, nor closing prices with earlier ones. On the same
 	// day prices a few minutes newer are no news, so a repeated request writes
-	// nothing.
+	// nothing. Only closing prices that are news end a run of failures.
 	SaveComparison(ctx context.Context, arg SaveComparisonParams) error
 	// The comparison to read again next, counted as a failure until its closing
 	// prices are saved; zero rows: none is due. The one tried longest ago comes

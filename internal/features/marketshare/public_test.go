@@ -222,8 +222,8 @@ func TestRefreshAfterTheClose(t *testing.T) {
 		LogoTransport: transport(func(*http.Request) (*http.Response, error) { return answer(200, pngOf(64, 64)), nil }),
 		Now:           func() time.Time { return clock },
 	}}, func(d *server.Deps) { deps = d })
-	makeComparison(t, app, app.Token(app.CreateUser("public-close@example.com")), "AAA,BBB")
-	if r := get(t, app, publicPath+"AAA,BBB", "", ""); !strings.Contains(string(r.body), "11:00 New York, market open") {
+	makeComparison(t, app, app.Token(app.CreateUser("public-close@example.com")), "BBB,AAA")
+	if r := get(t, app, publicPath+"BBB,AAA", "", ""); !strings.Contains(string(r.body), "11:00 New York, market open") {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 	refresh := refresher(t, deps, f)
@@ -238,7 +238,7 @@ func TestRefreshAfterTheClose(t *testing.T) {
 	if r := storedRow(t, deps, "AAA,BBB"); !r.final || r.day != "2026-12-28" {
 		t.Errorf("after the close: %+v", r)
 	}
-	if r := get(t, app, publicPath+"AAA,BBB", "", ""); !strings.Contains(string(r.body), "Close of 28 December 2026") {
+	if r := get(t, app, publicPath+"BBB,AAA", "", ""); !strings.Contains(string(r.body), "Close of 28 December 2026") {
 		t.Errorf("%s", r.body)
 	}
 	f.asked.Store(0)
@@ -272,6 +272,25 @@ func TestRefreshBacksOff(t *testing.T) {
 	}
 	if r := storedRow(t, deps, "AAA,BBB"); r.day != "2026-12-29" || r.final {
 		t.Errorf("%+v", r)
+	}
+}
+
+// The same for a price that stays on an older day, as a halted stock's does.
+func TestRefreshBacksOffFromAnOldClose(t *testing.T) {
+	f := threeFirms(t)
+	var deps *server.Deps
+	app := comparisonApp(t, f, func(d *server.Deps) { deps = d })
+	makeComparison(t, app, app.Token(app.CreateUser("public-halted@example.com")), "AAA,BBB")
+	if r := get(t, app, publicPath+"AAA,BBB", "", ""); r.status != http.StatusOK {
+		t.Fatal(r.status)
+	}
+	refresh := refresher(t, deps, f)
+	f.asked.Store(0)
+	for m := range 16 * 4 {
+		refresh(ny(t, "2026-12-29 16:30").Add(time.Duration(m) * 15 * time.Minute))
+	}
+	if n := f.asked.Load(); n != 10 {
+		t.Errorf("%d questions, want 10", n)
 	}
 }
 

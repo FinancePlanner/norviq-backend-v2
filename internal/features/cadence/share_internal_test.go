@@ -1,6 +1,7 @@
 package cadence
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -189,6 +190,23 @@ func TestPortfolioShares(t *testing.T) {
 		tc.change(&in)
 		if got := sharesOf(in.v, in.lots, positionsOf(in.lots, nil))["AAPL"]; got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// The sweep also runs while the market is open, so the newest price may not be
+// a close. The image and the post must name it the same way.
+func TestImageDoesNotCallAnOpenDayAClose(t *testing.T) {
+	r := &shareReading{symbol: "ACME", name: "Acme", currency: "USD", zone: &ZoneDTO{
+		Zone: "steady", CappedZone: "steady", Basis: "trend", Close: 342.745, AsOf: "2026-12-30",
+	}}
+	for lang, want := range map[string]string{"en": "Price", "pt-PT": "Preço"} {
+		w := wordsFor(lang)
+		if got := w.stockBody(r, nil, nil).PriceTitle; got != want {
+			t.Errorf("%s image names the price %q, want %q", lang, got, want)
+		}
+		if post := w.post(r, nil); !slices.ContainsFunc(post, func(l ShareLineDTO) bool { return strings.HasPrefix(l.Text, want+": ") }) {
+			t.Errorf("%s post does not name the price %q: %v", lang, want, post)
 		}
 	}
 }

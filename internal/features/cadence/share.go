@@ -567,7 +567,7 @@ func (w shareWords) stockBody(r *shareReading, hist []cadencedb.CadenceZone, lev
 	b := &export.CadenceStockBody{
 		Symbol: r.symbol, Name: r.name, Date: date,
 		ZoneTitle: w.pick("Cadence zone", "Zona Cadence"), Zone: r.zone.CappedZone,
-		PriceTitle: w.pick("Last close", "Último fecho"), Price: w.price(r.zone.Close, r.currency),
+		PriceTitle: w.pick("Price", "Preço"), Price: w.price(r.zone.Close, r.currency),
 		Why: w.why(r.zone), Ladder: w.ladder(),
 		Empty: w.pick("Not enough price history to draw yet.", "Ainda não há histórico de preços suficiente para desenhar."),
 	}

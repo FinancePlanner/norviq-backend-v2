@@ -289,13 +289,14 @@ func wantFinite(t *testing.T, goals []planGoal, available float64, order funding
 	}
 }
 
+// The largest amounts the plan calculates with, at any rate.
 func TestExtremeAmountsStayFinite(t *testing.T) {
 	plain := func(target float64, months int) planGoal {
 		return planGoal{kind: planPlain, target: target, months: months}
 	}
 	for _, order := range fundingOrders {
 		wantFinite(t, []planGoal{plain(1e12, 1), plain(0.006, 1200)}, 1000, order)
-		wantFinite(t, []planGoal{plain(1e19, 1), kitchen}, 514, order)
+		wantFinite(t, []planGoal{plain(maximumAmount, 1), kitchen}, 514, order)
 	}
 	// The tiny goal still gets its share of what is left.
 	outcomes := runPlan([]planGoal{plain(100, 1), plain(0.006, 1200)}, 1000, sideBySide)
@@ -308,17 +309,17 @@ func TestExtremeAmountsStayFinite(t *testing.T) {
 		for i := range goals {
 			goals[i] = planGoal{
 				kind:         planKind(r.IntN(3)),
-				value:        pick(0, 0.001, 100, 1e19, math.MaxFloat64),
-				target:       pick(0.006, 5000, 1e12, 1e19, math.MaxFloat64),
+				value:        pick(0, 0.001, 100, maximumAmount),
+				target:       pick(0.006, 5000, maximumAmount),
 				annualReturn: pick(-2, -1, -0.5, 0, 1e-17, 0.07, 0.5, 1e300),
-				inflation:    pick(-1, 0, 1e-17, 0.03, 0.5, 1e300),
-				balance:      pick(0, 0.006, 2400, 1e19, math.MaxFloat64),
+				inflation:    pick(-1, 0, 1e-17, 0.03, 0.5, 1, 1e300),
+				balance:      pick(0, 0.006, 2400, maximumAmount),
 				debtRate:     pick(-1, 0, 1e-17, 1e-15, 0.18, 1, 1e300),
-				minimum:      pick(0, 60, 1e19, math.MaxFloat64),
+				minimum:      pick(0, 60, maximumAmount),
 				months:       int(pick(1, 12, 1200)),
 			}
 		}
-		available := pick(-math.MaxFloat64, 0, 514, 1e19, math.MaxFloat64)
+		available := pick(-maximumAmount, 0, 514, maximumAmount)
 		for _, order := range fundingOrders {
 			wantFinite(t, goals, available, order)
 		}

@@ -52,12 +52,10 @@ const (
 	planRelativeNoise = 1e-12
 )
 
-// maximumPlanAmount and maximumPlanRate limit what the calculation reads from a
-// goal. They are far beyond any real goal and keep every result finite.
-const (
-	maximumPlanAmount = 1e100
-	maximumPlanRate   = 10
-)
+// maximumPlanRate limits the yearly rates the calculation reads from a goal. It
+// is far beyond any real goal and keeps every result finite. Amounts need no
+// limit here, because callers pass calculable ones only.
+const maximumPlanRate = 10
 
 // planGoal is one active goal at the start of the open month, in the plan's
 // currency.
@@ -75,12 +73,8 @@ type planGoal struct {
 // planTolerance is how far below amount a goal still counts as complete.
 func planTolerance(amount float64) float64 { return math.Max(0.005, amount*planNoise) }
 
-// bounded is the goal with its amounts and rates within what the calculation
-// can handle.
+// bounded is the goal with its rates within what the calculation can handle.
 func (g planGoal) bounded() planGoal {
-	for _, amount := range []*float64{&g.value, &g.target, &g.balance, &g.minimum} {
-		*amount = math.Max(-maximumPlanAmount, math.Min(maximumPlanAmount, *amount))
-	}
 	for _, rate := range []*float64{&g.annualReturn, &g.inflation, &g.debtRate} {
 		*rate = math.Max(-1, math.Min(maximumPlanRate, *rate))
 	}
@@ -300,6 +294,9 @@ func highestPrice(goals []planGoal, i int, available float64, order fundingOrder
 // earliestMonths is the nearest date of goal i, as a number of payments, with
 // which available covers the plan. It is nil when no date is late enough. A
 // later date can cost a debt more in total, so every month is tried in turn.
+// The exception is the one of planNeed: a growing goal whose target rises faster
+// than its value can be on time with less than its need. The month is then too
+// late, or nil although a date would do.
 func earliestMonths(goals []planGoal, i int, available float64, order fundingOrder) *int {
 	goal := goals[i]
 	rest := restOfPlan(goals, i, order)
@@ -368,7 +365,8 @@ func newPlanWalk(goals []planGoal, order fundingOrder) *planWalk {
 	return w
 }
 
-// maximumWalkedAmount stops a debt that nobody pays from growing without end.
+// maximumWalkedAmount stops a debt that nobody pays from growing without end. At
+// maximumPlanRate even a small one is infinite before maximumPlanMonths.
 const maximumWalkedAmount = 1e300
 
 // grow adds a month of return, or of interest less the minimum payment.

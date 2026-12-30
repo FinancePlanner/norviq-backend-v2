@@ -402,3 +402,265 @@ func TestOnboardingAnswersExport(t *testing.T) {
 		t.Fatalf("json %s", r.Body)
 	}
 }
+
+// download creates an export and returns the file's content.
+func (e *env) download(t *testing.T, kind, format string) string {
+	t.Helper()
+	// The date and portfolio filters do not apply to these types.
+	id := e.create(t, map[string]any{"type": kind, "format": format, "filters": map[string]any{
+		"dateFrom": "2030-01-01", "dateTo": "2030-01-02", "portfolioListId": uuid.NewString(),
+	}})
+	r := e.app.Do(http.MethodGet, "/v1/api/v3/export/file/"+strings.ToUpper(e.user.String())+"/"+id+"."+format, e.tok, nil)
+	if r.Status != http.StatusOK {
+		t.Fatalf("%s %s: %d %s", kind, format, r.Status, r.Body)
+	}
+	return string(r.Body)
+}
+
+// jsonArray spells an export's JSON file from each object's members.
+func jsonArray(objects ...[]string) string {
+	out := make([]string, len(objects))
+	for i, members := range objects {
+		out[i] = "  {\n    " + strings.Join(members, ",\n    ") + "\n  }"
+	}
+	return "[\n" + strings.Join(out, ",\n") + "\n]"
+}
+
+const (
+	savingsGoalID = "aaaaaaaa-0000-4000-8000-000000000001"
+	debtGoalID    = "aaaaaaaa-0000-4000-8000-000000000002"
+	otherGoalID   = "bbbbbbbb-0000-4000-8000-000000000001"
+)
+
+// seedMoney stores goals, contributions and a money plan for the user and for
+// another user, whose rows must not appear in the user's exports.
+func (e *env) seedMoney(t *testing.T) {
+	t.Helper()
+	other := e.app.CreateUser("other-saver@example.com")
+
+	// The debt is inserted first and is the newer goal: the export is ordered
+	// by creation, not by insertion or id.
+	e.exec(t, `INSERT INTO financial_goals (id, user_id, name, kind, status, goal_type, risk_profile, target_amount, base_currency, target_date,
+		starting_capital, monthly_contribution, expected_annual_return, inflation_assumption, annual_contribution_growth,
+		debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, created_at, updated_at)
+		VALUES ($1, $2, $3, 'debt', 'paused', 'custom', 'moderate', 3000, 'USD', '2027-06-01T00:00:00Z', 0, 0, 0, 0, 0,
+		0.199, 90, 2500.25, '2026-10-05T08:00:00Z', '2026-10-02T10:00:00Z', '2026-10-05T08:00:00Z')`,
+		debtGoalID, e.user, "Card, \"old\"\nline two")
+	e.exec(t, `INSERT INTO financial_goals (id, user_id, name, kind, goal_type, risk_profile, target_amount, base_currency, target_date,
+		starting_capital, monthly_contribution, expected_annual_return, inflation_assumption, annual_contribution_growth, created_at, updated_at)
+		VALUES ($1, $2, '=1+1', 'savings', 'emergency_fund', 'conservative', 5000.5, 'EUR', '2027-12-31T00:00:00Z',
+		250, 100, 0.02, 0, 0, '2026-10-01T09:00:00Z', '2026-10-01T09:00:00Z')`,
+		savingsGoalID, e.user)
+	e.exec(t, `INSERT INTO financial_goals (id, user_id, name, kind, target_amount, base_currency, target_date,
+		monthly_contribution, annual_contribution_growth, inflation_assumption)
+		VALUES ($1, $2, 'Not yours', 'savings', 1, 'EUR', '2027-01-01T00:00:00Z', 1, 0, 0)`, otherGoalID, other)
+
+	contribution := func(id string, goal string, user uuid.UUID, amount float64, occurred string, note any) {
+		t.Helper()
+		e.exec(t, `INSERT INTO financial_goal_contributions (id, goal_id, user_id, amount, occurred_at, note, created_at)
+			VALUES ($1, $2, $3, $4, $5::timestamptz, $6, '2026-11-01T00:00:00Z')`, id, goal, user, amount, occurred, note)
+	}
+	contribution("cccccccc-0000-4000-8000-000000000003", debtGoalID, e.user, -1, "2026-10-20T00:00:00Z", "-1")
+	contribution("cccccccc-0000-4000-8000-000000000002", savingsGoalID, e.user, 40.5, "2026-10-10T00:00:00Z", "+1")
+	contribution("cccccccc-0000-4000-8000-000000000001", savingsGoalID, e.user, 25, "2026-10-10T00:00:00Z", nil)
+	contribution("cccccccc-0000-4000-8000-000000000004", otherGoalID, other, 7, "2026-10-01T00:00:00Z", "other's")
+	// Rows whose user does not match the goal's: neither side may see them.
+	contribution("cccccccc-0000-4000-8000-000000000005", savingsGoalID, other, 8, "2026-10-01T00:00:00Z", "stray")
+	contribution("cccccccc-0000-4000-8000-000000000006", otherGoalID, e.user, 9, "2026-10-01T00:00:00Z", "stray")
+
+	e.exec(t, `INSERT INTO money_plan_settings (user_id, currency, income_monthly, income_confirmed_at, guess_monthly, extra_monthly, funding_order, first_month, created_at, updated_at)
+		VALUES ($1, 'EUR', 2400, '2026-10-02T12:00:00Z', 300.5, 50, 'side_by_side', '2026-11-01', '2026-10-02T12:00:00Z', '2026-10-03T12:00:00Z')`, e.user)
+	e.exec(t, `INSERT INTO money_plan_settings (user_id, currency, first_month) VALUES ($1, 'GBP', '2026-11-01')`, other)
+
+	cost := func(id string, user uuid.UUID, name string, month int) {
+		t.Helper()
+		e.exec(t, `INSERT INTO yearly_costs (id, user_id, name, amount, currency, month, created_at, updated_at)
+			VALUES ($1, $2, $3, 120, 'EUR', $4, '2026-10-04T00:00:00Z', '2026-10-04T00:00:00Z')`, id, user, name, month)
+	}
+	cost("dddddddd-0000-4000-8000-000000000001", e.user, "\tTax", 9)
+	cost("dddddddd-0000-4000-8000-000000000005", e.user, "=fee", 3)
+	cost("dddddddd-0000-4000-8000-000000000003", e.user, "@x", 3)
+	cost("dddddddd-0000-4000-8000-000000000002", e.user, "@x", 3)
+	cost("dddddddd-0000-4000-8000-000000000004", other, "Not yours", 1)
+
+	month := func(user uuid.UUID, month string, amount float64) {
+		t.Helper()
+		e.exec(t, `INSERT INTO money_plan_months (user_id, month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at)
+			VALUES ($1, $2::date, true, false, true, $3, 'EUR', 0, '2026-12-01T07:00:00Z')`, user, month, amount)
+	}
+	month(e.user, "2026-11-01", 200)
+	month(e.user, "2026-10-01", 150.75)
+	month(other, "2026-09-01", 999)
+}
+
+func TestFinancialGoalsExport(t *testing.T) {
+	e := newEnv(t)
+	e.seedMoney(t)
+
+	want := "\ufeffid,name,kind,status,targetAmount,baseCurrency,targetDate,startingCapital,monthlyContribution,expectedAnnualReturn," +
+		"inflationAssumption,annualContributionGrowth,debtAnnualRate,debtMinimumPayment,debtBalance,debtBalanceAt,goalType,riskProfile,createdAt,updatedAt\n" +
+		`"AAAAAAAA-0000-4000-8000-000000000001","'=1+1","savings","active","5000.5","EUR","2027-12-31T00:00:00Z","250.0","100.0","0.02",` +
+		`"0.0","0.0","","","","","emergency_fund","conservative","2026-10-01T09:00:00Z","2026-10-01T09:00:00Z"` + "\n" +
+		`"AAAAAAAA-0000-4000-8000-000000000002","Card, ""old""` + "\n" + `line two","debt","paused","3000.0","USD","2027-06-01T00:00:00Z","0.0","0.0","0.0",` +
+		`"0.0","0.0","0.199","90.0","2500.25","2026-10-05T08:00:00Z","custom","moderate","2026-10-02T10:00:00Z","2026-10-05T08:00:00Z"` + "\n"
+	if got := e.download(t, "financialGoals", "csv"); got != want {
+		t.Errorf("csv %q", got)
+	}
+
+	want = jsonArray([]string{
+		`"annualContributionGrowth" : 0`,
+		`"baseCurrency" : "EUR"`,
+		`"createdAt" : "2026-10-01T09:00:00Z"`,
+		`"expectedAnnualReturn" : 0.02`,
+		`"goalType" : "emergency_fund"`,
+		`"id" : "AAAAAAAA-0000-4000-8000-000000000001"`,
+		`"inflationAssumption" : 0`,
+		`"kind" : "savings"`,
+		`"monthlyContribution" : 100`,
+		`"name" : "=1+1"`,
+		`"riskProfile" : "conservative"`,
+		`"startingCapital" : 250`,
+		`"status" : "active"`,
+		`"targetAmount" : 5000.5`,
+		`"targetDate" : "2027-12-31T00:00:00Z"`,
+		`"updatedAt" : "2026-10-01T09:00:00Z"`,
+	}, []string{
+		`"annualContributionGrowth" : 0`,
+		`"baseCurrency" : "USD"`,
+		`"createdAt" : "2026-10-02T10:00:00Z"`,
+		`"debtAnnualRate" : 0.199`,
+		`"debtBalance" : 2500.25`,
+		`"debtBalanceAt" : "2026-10-05T08:00:00Z"`,
+		`"debtMinimumPayment" : 90`,
+		`"expectedAnnualReturn" : 0`,
+		`"goalType" : "custom"`,
+		`"id" : "AAAAAAAA-0000-4000-8000-000000000002"`,
+		`"inflationAssumption" : 0`,
+		`"kind" : "debt"`,
+		`"monthlyContribution" : 0`,
+		`"name" : "Card, \"old\"\nline two"`,
+		`"riskProfile" : "moderate"`,
+		`"startingCapital" : 0`,
+		`"status" : "paused"`,
+		`"targetAmount" : 3000`,
+		`"targetDate" : "2027-06-01T00:00:00Z"`,
+		`"updatedAt" : "2026-10-05T08:00:00Z"`,
+	})
+	if got := e.download(t, "financialGoals", "json"); got != want {
+		t.Errorf("json %s", got)
+	}
+}
+
+func TestGoalContributionsExport(t *testing.T) {
+	e := newEnv(t)
+	e.seedMoney(t)
+
+	want := "\ufeffid,goalId,goalName,amount,currency,occurredAt,note,createdAt\n" +
+		`"CCCCCCCC-0000-4000-8000-000000000001","AAAAAAAA-0000-4000-8000-000000000001","'=1+1","25.0","EUR","2026-10-10T00:00:00Z","","2026-11-01T00:00:00Z"` + "\n" +
+		`"CCCCCCCC-0000-4000-8000-000000000002","AAAAAAAA-0000-4000-8000-000000000001","'=1+1","40.5","EUR","2026-10-10T00:00:00Z","'+1","2026-11-01T00:00:00Z"` + "\n" +
+		`"CCCCCCCC-0000-4000-8000-000000000003","AAAAAAAA-0000-4000-8000-000000000002","Card, ""old""` + "\n" + `line two","-1.0","USD","2026-10-20T00:00:00Z","'-1","2026-11-01T00:00:00Z"` + "\n"
+	if got := e.download(t, "goalContributions", "csv"); got != want {
+		t.Errorf("csv %q", got)
+	}
+
+	object := func(id, goal, name, amount, currency, occurred string, note ...string) []string {
+		out := []string{
+			`"amount" : ` + amount,
+			`"createdAt" : "2026-11-01T00:00:00Z"`,
+			`"currency" : "` + currency + `"`,
+			`"goalId" : "AAAAAAAA-0000-4000-8000-00000000000` + goal + `"`,
+			`"goalName" : "` + name + `"`,
+			`"id" : "CCCCCCCC-0000-4000-8000-00000000000` + id + `"`,
+		}
+		for _, n := range note {
+			out = append(out, `"note" : "`+n+`"`)
+		}
+		return append(out, `"occurredAt" : "`+occurred+`"`)
+	}
+	want = jsonArray(
+		object("1", "1", "=1+1", "25", "EUR", "2026-10-10T00:00:00Z"),
+		object("2", "1", "=1+1", "40.5", "EUR", "2026-10-10T00:00:00Z", "+1"),
+		object("3", "2", `Card, \"old\"\nline two`, "-1", "USD", "2026-10-20T00:00:00Z", "-1"),
+	)
+	if got := e.download(t, "goalContributions", "json"); got != want {
+		t.Errorf("json %s", got)
+	}
+}
+
+func TestMoneyPlanExport(t *testing.T) {
+	e := newEnv(t)
+	e.seedMoney(t)
+
+	cost := func(id, name, month string) string {
+		return `"yearly_cost","EUR","","","","","","","","DDDDDDDD-0000-4000-8000-00000000000` + id + `","` + name + `","120.0","` + month +
+			`","","","","","","2026-10-04T00:00:00Z","2026-10-04T00:00:00Z"` + "\n"
+	}
+	want := "\ufeffrecord,currency,monthlyIncome,incomeConfirmedAt,monthlySpending,guess,extraPerMonth,fundingOrder,firstPaymentMonth," +
+		"id,name,amount,month,transfersDone,spendingNormal,yearlyCostsKnown,unallocated,closedAt,createdAt,updatedAt\n" +
+		`"settings","EUR","2400.0","2026-10-02T12:00:00Z","","300.5","50.0","side_by_side","2026-11",` +
+		`"","","","","","","","","","2026-10-02T12:00:00Z","2026-10-03T12:00:00Z"` + "\n" +
+		cost("5", "'=fee", "3") + cost("2", "'@x", "3") + cost("3", "'@x", "3") + cost("1", "'\tTax", "9") +
+		`"closed_month","EUR","","","","","","","","","","150.75","2026-10","true","false","true","0.0","2026-12-01T07:00:00Z","",""` + "\n" +
+		`"closed_month","EUR","","","","","","","","","","200.0","2026-11","true","false","true","0.0","2026-12-01T07:00:00Z","",""` + "\n"
+	if got := e.download(t, "moneyPlan", "csv"); got != want {
+		t.Errorf("csv %q", got)
+	}
+
+	costJSON := func(id, name, month string) []string {
+		return []string{
+			`"amount" : 120`,
+			`"createdAt" : "2026-10-04T00:00:00Z"`,
+			`"currency" : "EUR"`,
+			`"id" : "DDDDDDDD-0000-4000-8000-00000000000` + id + `"`,
+			`"month" : ` + month,
+			`"name" : "` + name + `"`,
+			`"record" : "yearly_cost"`,
+			`"updatedAt" : "2026-10-04T00:00:00Z"`,
+		}
+	}
+	closedJSON := func(amount, month string) []string {
+		return []string{
+			`"amount" : ` + amount,
+			`"closedAt" : "2026-12-01T07:00:00Z"`,
+			`"currency" : "EUR"`,
+			`"month" : "` + month + `"`,
+			`"record" : "closed_month"`,
+			`"spendingNormal" : false`,
+			`"transfersDone" : true`,
+			`"unallocated" : 0`,
+			`"yearlyCostsKnown" : true`,
+		}
+	}
+	want = jsonArray(
+		[]string{
+			`"createdAt" : "2026-10-02T12:00:00Z"`,
+			`"currency" : "EUR"`,
+			`"extraPerMonth" : 50`,
+			`"firstPaymentMonth" : "2026-11"`,
+			`"fundingOrder" : "side_by_side"`,
+			`"guess" : 300.5`,
+			`"incomeConfirmedAt" : "2026-10-02T12:00:00Z"`,
+			`"monthlyIncome" : 2400`,
+			`"record" : "settings"`,
+			`"updatedAt" : "2026-10-03T12:00:00Z"`,
+		},
+		costJSON("5", "=fee", "3"), costJSON("2", "@x", "3"), costJSON("3", "@x", "3"), costJSON("1", `\tTax`, "9"),
+		closedJSON("150.75", "2026-10"), closedJSON("200", "2026-11"),
+	)
+	if got := e.download(t, "moneyPlan", "json"); got != want {
+		t.Errorf("json %s", got)
+	}
+}
+
+// An account without goals or a plan gets what the other types give.
+func TestMoneyExportsOfAnEmptyAccount(t *testing.T) {
+	e := newEnv(t)
+	for _, kind := range []string{"financialGoals", "goalContributions", "moneyPlan"} {
+		if got := e.download(t, kind, "csv"); got != "\ufeff" {
+			t.Errorf("%s csv %q", kind, got)
+		}
+		if got := e.download(t, kind, "json"); got != "[\n\n]" {
+			t.Errorf("%s json %q", kind, got)
+		}
+	}
+}

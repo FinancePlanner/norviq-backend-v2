@@ -13,6 +13,52 @@ import (
 	"github.com/google/uuid"
 )
 
+const closedPlanMonthsForExport = `-- name: ClosedPlanMonthsForExport :many
+SELECT month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at
+FROM money_plan_months WHERE user_id = $1
+ORDER BY month
+`
+
+type ClosedPlanMonthsForExportRow struct {
+	Month            time.Time
+	TransfersDone    bool
+	SpendingNormal   bool
+	YearlyCostsKnown bool
+	Amount           float64
+	Currency         string
+	Unallocated      float64
+	ClosedAt         time.Time
+}
+
+func (q *Queries) ClosedPlanMonthsForExport(ctx context.Context, userID uuid.UUID) ([]ClosedPlanMonthsForExportRow, error) {
+	rows, err := q.db.Query(ctx, closedPlanMonthsForExport, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClosedPlanMonthsForExportRow{}
+	for rows.Next() {
+		var i ClosedPlanMonthsForExportRow
+		if err := rows.Scan(
+			&i.Month,
+			&i.TransfersDone,
+			&i.SpendingNormal,
+			&i.YearlyCostsKnown,
+			&i.Amount,
+			&i.Currency,
+			&i.Unallocated,
+			&i.ClosedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteExport = `-- name: DeleteExport :exec
 DELETE FROM data_exports WHERE id = $1
 `
@@ -146,6 +192,127 @@ func (q *Queries) ExportForUser(ctx context.Context, arg ExportForUserParams) ([
 	return items, nil
 }
 
+const financialGoalsForExport = `-- name: FinancialGoalsForExport :many
+SELECT id, name, kind, status, goal_type, risk_profile, target_amount, base_currency, target_date,
+       starting_capital, monthly_contribution, expected_annual_return, inflation_assumption,
+       annual_contribution_growth, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at,
+       created_at, updated_at
+FROM financial_goals WHERE user_id = $1
+ORDER BY created_at NULLS FIRST, id
+`
+
+type FinancialGoalsForExportRow struct {
+	ID                       uuid.UUID
+	Name                     string
+	Kind                     string
+	Status                   string
+	GoalType                 string
+	RiskProfile              string
+	TargetAmount             float64
+	BaseCurrency             string
+	TargetDate               time.Time
+	StartingCapital          float64
+	MonthlyContribution      float64
+	ExpectedAnnualReturn     float64
+	InflationAssumption      float64
+	AnnualContributionGrowth float64
+	DebtAnnualRate           *float64
+	DebtMinimumPayment       *float64
+	DebtBalance              *float64
+	DebtBalanceAt            *time.Time
+	CreatedAt                *time.Time
+	UpdatedAt                *time.Time
+}
+
+func (q *Queries) FinancialGoalsForExport(ctx context.Context, userID uuid.UUID) ([]FinancialGoalsForExportRow, error) {
+	rows, err := q.db.Query(ctx, financialGoalsForExport, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FinancialGoalsForExportRow{}
+	for rows.Next() {
+		var i FinancialGoalsForExportRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kind,
+			&i.Status,
+			&i.GoalType,
+			&i.RiskProfile,
+			&i.TargetAmount,
+			&i.BaseCurrency,
+			&i.TargetDate,
+			&i.StartingCapital,
+			&i.MonthlyContribution,
+			&i.ExpectedAnnualReturn,
+			&i.InflationAssumption,
+			&i.AnnualContributionGrowth,
+			&i.DebtAnnualRate,
+			&i.DebtMinimumPayment,
+			&i.DebtBalance,
+			&i.DebtBalanceAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const goalContributionsForExport = `-- name: GoalContributionsForExport :many
+SELECT c.id, c.goal_id, g.name AS goal_name, c.amount, g.base_currency, c.occurred_at, c.note, c.created_at
+FROM financial_goal_contributions c
+JOIN financial_goals g ON g.id = c.goal_id AND g.user_id = $1
+WHERE c.user_id = $1
+ORDER BY c.occurred_at, c.created_at NULLS FIRST, c.id
+`
+
+type GoalContributionsForExportRow struct {
+	ID           uuid.UUID
+	GoalID       uuid.UUID
+	GoalName     string
+	Amount       float64
+	BaseCurrency string
+	OccurredAt   time.Time
+	Note         *string
+	CreatedAt    *time.Time
+}
+
+func (q *Queries) GoalContributionsForExport(ctx context.Context, userID uuid.UUID) ([]GoalContributionsForExportRow, error) {
+	rows, err := q.db.Query(ctx, goalContributionsForExport, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoalContributionsForExportRow{}
+	for rows.Next() {
+		var i GoalContributionsForExportRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.GoalID,
+			&i.GoalName,
+			&i.Amount,
+			&i.BaseCurrency,
+			&i.OccurredAt,
+			&i.Note,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertExport = `-- name: InsertExport :exec
 
 INSERT INTO data_exports (id, user_id, type, format, filters, status, file_path, file_size_bytes, expires_at, created_at, updated_at)
@@ -259,6 +426,56 @@ func (q *Queries) MarkExportReady(ctx context.Context, arg MarkExportReadyParams
 		arg.ID,
 	)
 	return err
+}
+
+const moneyPlanSettingsForExport = `-- name: MoneyPlanSettingsForExport :many
+SELECT currency, income_monthly, income_confirmed_at, spending_monthly, guess_monthly, extra_monthly,
+       funding_order, first_month, created_at, updated_at
+FROM money_plan_settings WHERE user_id = $1
+`
+
+type MoneyPlanSettingsForExportRow struct {
+	Currency          string
+	IncomeMonthly     *float64
+	IncomeConfirmedAt *time.Time
+	SpendingMonthly   *float64
+	GuessMonthly      *float64
+	ExtraMonthly      float64
+	FundingOrder      string
+	FirstMonth        time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+func (q *Queries) MoneyPlanSettingsForExport(ctx context.Context, userID uuid.UUID) ([]MoneyPlanSettingsForExportRow, error) {
+	rows, err := q.db.Query(ctx, moneyPlanSettingsForExport, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MoneyPlanSettingsForExportRow{}
+	for rows.Next() {
+		var i MoneyPlanSettingsForExportRow
+		if err := rows.Scan(
+			&i.Currency,
+			&i.IncomeMonthly,
+			&i.IncomeConfirmedAt,
+			&i.SpendingMonthly,
+			&i.GuessMonthly,
+			&i.ExtraMonthly,
+			&i.FundingOrder,
+			&i.FirstMonth,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const onboardingAnswersForExport = `-- name: OnboardingAnswersForExport :many
@@ -495,6 +712,50 @@ func (q *Queries) WatchlistItemsForExport(ctx context.Context, userID uuid.UUID)
 			&i.LastReviewedAt,
 			&i.NextReviewAt,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const yearlyCostsForExport = `-- name: YearlyCostsForExport :many
+SELECT id, name, amount, currency, month, created_at, updated_at
+FROM yearly_costs WHERE user_id = $1
+ORDER BY month, name, id
+`
+
+type YearlyCostsForExportRow struct {
+	ID        uuid.UUID
+	Name      string
+	Amount    float64
+	Currency  string
+	Month     int16
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (q *Queries) YearlyCostsForExport(ctx context.Context, userID uuid.UUID) ([]YearlyCostsForExportRow, error) {
+	rows, err := q.db.Query(ctx, yearlyCostsForExport, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []YearlyCostsForExportRow{}
+	for rows.Next() {
+		var i YearlyCostsForExportRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Amount,
+			&i.Currency,
+			&i.Month,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

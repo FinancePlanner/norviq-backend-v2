@@ -16775,7 +16775,12 @@ components:
 
     ExportType:
       type: string
-      enum: [portfolio, transactions, watchlist, insights, onboardingAnswers, all]
+      enum: [portfolio, transactions, watchlist, insights, onboardingAnswers, financialGoals, goalContributions, moneyPlan, all]
+      description: >-
+        financialGoals has one row per goal of any status, with the figures and choices entered for it.
+        goalContributions has the money logged to goals, oldest first, each amount in its goal's currency.
+        moneyPlan has the plan's settings, yearly costs and closed months, told apart by the record field.
+        The date and portfolio filters do not apply to these three.
 
     ExportFormat:
       type: string

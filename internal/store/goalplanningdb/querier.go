@@ -29,6 +29,13 @@ type Querier interface {
 	GetMoneyPlanSettings(ctx context.Context, userID uuid.UUID) (MoneyPlanSetting, error)
 	GetOwnedFinancialGoal(ctx context.Context, arg GetOwnedFinancialGoalParams) (FinancialGoal, error)
 	GetOwnedSuggestion(ctx context.Context, arg GetOwnedSuggestionParams) (FinancialGoalSuggestion, error)
+	// The newest budget before before_day that somebody planned. The first expense
+	// of a month creates its budget with the last salary (0 if there is none) and
+	// only the items of the category Subscriptions, so next to nothing would seem
+	// to be planned. A budget therefore needs a salary, and a planned item outside
+	// that category and outside Future You. The pillar is compared the way
+	// expenses.ParsePillar reads it: letters and digits only, in any case.
+	GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetParams) (GetTypicalBudgetRow, error)
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
 	InsertAllocation(ctx context.Context, arg InsertAllocationParams) error
 	InsertCategoryLink(ctx context.Context, arg InsertCategoryLinkParams) error

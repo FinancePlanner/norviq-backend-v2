@@ -66,6 +66,47 @@ func (q *Queries) GetMoneyPlanSettings(ctx context.Context, userID uuid.UUID) (M
 	return i, err
 }
 
+const getTypicalBudget = `-- name: GetTypicalBudget :one
+SELECT b.id, b.net_salary, b.currency_code FROM budget_snapshots b
+WHERE b.user_id = $1
+  AND b.month_start < $2::date
+  AND b.net_salary > 0
+  AND EXISTS (
+      SELECT 1 FROM budget_plan_items i
+      LEFT JOIN expense_categories c ON c.id = i.category_id
+      WHERE i.snapshot_id = b.id AND i.user_id = b.user_id
+        AND i.planned_amount > 0
+        AND lower(regexp_replace(i.pillar, '[^A-Za-z0-9]', '', 'g')) <> 'futureyou'
+        AND lower(COALESCE(c.name, '')) <> 'subscriptions'
+  )
+ORDER BY b.month_start DESC
+LIMIT 1
+`
+
+type GetTypicalBudgetParams struct {
+	UserID    uuid.UUID
+	BeforeDay time.Time
+}
+
+type GetTypicalBudgetRow struct {
+	ID           uuid.UUID
+	NetSalary    float64
+	CurrencyCode string
+}
+
+// The newest budget before before_day that somebody planned. The first expense
+// of a month creates its budget with the last salary (0 if there is none) and
+// only the items of the category Subscriptions, so next to nothing would seem
+// to be planned. A budget therefore needs a salary, and a planned item outside
+// that category and outside Future You. The pillar is compared the way
+// expenses.ParsePillar reads it: letters and digits only, in any case.
+func (q *Queries) GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetParams) (GetTypicalBudgetRow, error) {
+	row := q.db.QueryRow(ctx, getTypicalBudget, arg.UserID, arg.BeforeDay)
+	var i GetTypicalBudgetRow
+	err := row.Scan(&i.ID, &i.NetSalary, &i.CurrencyCode)
+	return i, err
+}
+
 const insertYearlyCost = `-- name: InsertYearlyCost :exec
 INSERT INTO yearly_costs (id, user_id, name, amount, currency, month, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -144,13 +185,12 @@ func (q *Queries) ListMonthlySpending(ctx context.Context, arg ListMonthlySpendi
 }
 
 const listPlanBudgets = `-- name: ListPlanBudgets :many
-SELECT id, month_start, net_salary, currency_code FROM budget_snapshots
+SELECT month_start, net_salary, currency_code FROM budget_snapshots
 WHERE user_id = $1
 ORDER BY month_start
 `
 
 type ListPlanBudgetsRow struct {
-	ID           uuid.UUID
 	MonthStart   time.Time
 	NetSalary    float64
 	CurrencyCode string
@@ -166,12 +206,7 @@ func (q *Queries) ListPlanBudgets(ctx context.Context, userID uuid.UUID) ([]List
 	items := []ListPlanBudgetsRow{}
 	for rows.Next() {
 		var i ListPlanBudgetsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.MonthStart,
-			&i.NetSalary,
-			&i.CurrencyCode,
-		); err != nil {
+		if err := rows.Scan(&i.MonthStart, &i.NetSalary, &i.CurrencyCode); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

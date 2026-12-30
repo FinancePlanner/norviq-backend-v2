@@ -13,6 +13,7 @@ import (
 	"norviq-api/internal/store/goalplanningdb"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // The real number: what a user has left in a month, from the budgets and
@@ -269,18 +270,6 @@ func nearestBudget(budgets []goalplanningdb.ListPlanBudgetsRow, m calendarMonth)
 	return nearest
 }
 
-// latestBudget is the budget of month m, else the last one before it, or nil.
-// budgets are oldest first.
-func latestBudget(budgets []goalplanningdb.ListPlanBudgetsRow, m calendarMonth) *goalplanningdb.ListPlanBudgetsRow {
-	var latest *goalplanningdb.ListPlanBudgetsRow
-	for i := range budgets {
-		if monthOf(budgets[i].MonthStart) <= m {
-			latest = &budgets[i]
-		}
-	}
-	return latest
-}
-
 // loadRecords reads the finished months that have expenses, oldest first.
 // Expenses do not store their currency: it is their month's budget's, else the
 // nearest budget's, else the plan's. Months in a currency without a rate are in
@@ -329,8 +318,10 @@ func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Ti
 			withoutRate = append(withoutRate, r.month)
 		}
 	}
-	budgets = slices.DeleteFunc(budgets, func(b goalplanningdb.ListPlanBudgetsRow) bool { return b.NetSalary <= 0 })
-	if budget := latestBudget(budgets, thisMonth); budget != nil {
+	for _, budget := range slices.Backward(budgets) {
+		if budget.NetSalary <= 0 || monthOf(budget.MonthStart) > thisMonth {
+			continue
+		}
 		salary, ok, err := c.into(ctx, budget.NetSalary, budget.CurrencyCode)
 		if err != nil {
 			return nil, nil, nil, err
@@ -338,24 +329,26 @@ func (s *service) loadRecords(ctx context.Context, userID uuid.UUID, now time.Ti
 		if ok {
 			latestSalary = &salary
 		}
+		break
 	}
 	return records, withoutRate, latestSalary, nil
 }
 
-// loadTypicalMonth is the current budget, else the latest past one, next to the
-// real number. It is nil without a real number, without a budget, when that
-// budget has no salary, or when its currency has no rate.
+// loadTypicalMonth is the newest budget with a salary and a plan, up to the
+// current month, next to the real number. It is nil without a real number,
+// without such a budget, or when that budget's currency has no rate.
 func (s *service) loadTypicalMonth(ctx context.Context, userID uuid.UUID, now time.Time, c *converter, real *float64, yearly []yearlyCost) (*typicalMonth, error) {
 	if real == nil {
 		return nil, nil
 	}
-	budgets, err := s.q.ListPlanBudgets(ctx, userID)
+	budget, err := s.q.GetTypicalBudget(ctx, goalplanningdb.GetTypicalBudgetParams{
+		UserID: userID, BeforeDay: (monthOf(now) + 1).start(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	budget := latestBudget(budgets, monthOf(now))
-	if budget == nil || budget.NetSalary <= 0 {
-		return nil, nil
 	}
 	var m typicalMonth
 	var ok bool

@@ -58,9 +58,31 @@ ORDER BY 1, 2;
 
 -- name: ListPlanBudgets :many
 -- Every budget of the user, oldest first.
-SELECT id, month_start, net_salary, currency_code FROM budget_snapshots
+SELECT month_start, net_salary, currency_code FROM budget_snapshots
 WHERE user_id = $1
 ORDER BY month_start;
+
+-- name: GetTypicalBudget :one
+-- The newest budget before before_day that somebody planned. The first expense
+-- of a month creates its budget with the last salary (0 if there is none) and
+-- only the items of the category Subscriptions, so next to nothing would seem
+-- to be planned. A budget therefore needs a salary, and a planned item outside
+-- that category and outside Future You. The pillar is compared the way
+-- expenses.ParsePillar reads it: letters and digits only, in any case.
+SELECT b.id, b.net_salary, b.currency_code FROM budget_snapshots b
+WHERE b.user_id = sqlc.arg(user_id)
+  AND b.month_start < sqlc.arg(before_day)::date
+  AND b.net_salary > 0
+  AND EXISTS (
+      SELECT 1 FROM budget_plan_items i
+      LEFT JOIN expense_categories c ON c.id = i.category_id
+      WHERE i.snapshot_id = b.id AND i.user_id = b.user_id
+        AND i.planned_amount > 0
+        AND lower(regexp_replace(i.pillar, '[^A-Za-z0-9]', '', 'g')) <> 'futureyou'
+        AND lower(COALESCE(c.name, '')) <> 'subscriptions'
+  )
+ORDER BY b.month_start DESC
+LIMIT 1;
 
 -- name: ListPlannedByPillar :many
 -- What a budget plans to spend, own share only, by stored pillar.

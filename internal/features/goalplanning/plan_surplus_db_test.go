@@ -376,3 +376,87 @@ func TestTypicalMonthSarah(t *testing.T) {
 		t.Errorf("typical month = %+v, want %+v", got, want)
 	}
 }
+
+// plannedIn plans a personal amount in a category of the user.
+func (e *planEnv) plannedIn(snapshot uuid.UUID, category, pillar string, value float64) {
+	e.t.Helper()
+	id := uuid.New()
+	e.exec(`INSERT INTO expense_categories (id, user_id, name, is_default) VALUES ($1, $2, $3, false)`, id, e.user, category)
+	e.exec(`INSERT INTO budget_plan_items (id, snapshot_id, user_id, title, planned_amount, pillar, category_id)
+		VALUES ($1, $2, $3, 'Item', $4, $5, $6)`, uuid.New(), snapshot, e.user, value, pillar, id)
+}
+
+// expectTypical compares the typical month next to a real number of 1000.
+func (e *planEnv) expectTypical(want *typicalMonth) {
+	e.t.Helper()
+	got := e.typical(euros(), amount(1000))
+	if got == nil || want == nil {
+		if got != nil || want != nil {
+			e.t.Errorf("typical month = %+v, want %+v", got, want)
+		}
+		return
+	}
+	if *got != *want {
+		e.t.Errorf("typical month = %+v, want %+v", *got, *want)
+	}
+}
+
+// A month created by its first expense copies the salary and the subscriptions
+// of the latest budget, not its plan.
+func TestTypicalMonthSkipsMonthsWithoutAPlan(t *testing.T) {
+	// The subscription is part of December's plan.
+	december := &typicalMonth{takeHome: 3000, fundamentals: 1500, fun: 250, left: 1250, gap: 250, notFound: 250}
+	planDecember := func(e *planEnv) {
+		snapshot := e.budget("2026-12", "EUR", 3000)
+		e.plannedIn(snapshot, "Rent", "fundamentals", 1500)
+		e.planned(snapshot, "fun", 200, personal)
+		e.plannedIn(snapshot, "SUBSCRIPTIONS", "fun", 50)
+	}
+
+	t.Run("salary never entered", func(t *testing.T) {
+		e := newPlanEnv(t)
+		planDecember(e)
+		e.planned(e.budget("2027-01", "EUR", 0), "fun", 100, personal)
+		e.expectTypical(december)
+	})
+	t.Run("created by the first expense", func(t *testing.T) {
+		e := newPlanEnv(t)
+		planDecember(e)
+		svc, err := expenses.SharedService(e.Deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.EnsureSnapshotExists(context.Background(), e.Deps.DB, e.user, month(t, "2027-01").start(), ""); err != nil {
+			t.Fatal(err)
+		}
+		var salary, planned float64
+		if err := e.Deps.DB.QueryRow(context.Background(), `SELECT b.net_salary, sum(i.planned_amount)
+			FROM budget_snapshots b JOIN budget_plan_items i ON i.snapshot_id = b.id
+			WHERE b.user_id = $1 AND b.month_start = '2027-01-01' GROUP BY b.id`, e.user).Scan(&salary, &planned); err != nil {
+			t.Fatal(err)
+		}
+		if salary != 3000 || planned != 50 {
+			t.Fatalf("January was created with salary %v and %v planned, want 3000 and 50", salary, planned)
+		}
+		e.expectTypical(december)
+	})
+	t.Run("nothing planned but Future You", func(t *testing.T) {
+		e := newPlanEnv(t)
+		planDecember(e)
+		january := e.budget("2027-01", "EUR", 3000)
+		for _, pillar := range []string{"futureYou", "future_you", " Future You ", "FUTURE-YOU"} {
+			e.planned(january, pillar, 100, personal)
+		}
+		e.planned(january, "fun", 0, personal)
+		e.expectTypical(december)
+	})
+	t.Run("only such months", func(t *testing.T) {
+		e := newPlanEnv(t)
+		e.planned(e.budget("2026-10", "EUR", 0), "fun", 100, personal)
+		e.budget("2026-11", "EUR", 3000)
+		e.plannedIn(e.budget("2026-12", "EUR", 3000), "Subscriptions", "fun", 50)
+		e.plannedIn(e.budget("2027-01", "EUR", 3000), "subscriptions", "fun", 50)
+		e.planned(e.budget("2027-02", "EUR", 3000), "fun", 100, personal) // still to come
+		e.expectTypical(nil)
+	})
+}

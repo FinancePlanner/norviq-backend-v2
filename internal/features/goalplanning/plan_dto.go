@@ -304,15 +304,18 @@ func (g *plannedGoal) dto() PlanGoal {
 }
 
 // debtPlanInterest is the interest of a debt until it is cleared with newMoney,
-// its monthly need, on top of the minimum. New money makes the payment the level
-// one that clears the debt with its last month, so the interest is what is paid
-// beyond the balance. Walking the months would add a float error that grows with
-// the interest.
+// its monthly need, on top of the minimum. Whatever is paid beyond the balance
+// is interest. New money makes the payment the level one that clears the debt
+// with its last month, so all months are paid in full. Without it the minimum
+// may clear the debt earlier, but never later. Walking the months then finds
+// out when, with a float error that grows with the interest: a minimum close to
+// the level payment would seem to clear nothing.
 func (g planGoal) debtPlanInterest(newMoney float64) float64 {
+	highest := math.Max(0, (g.minimum+newMoney)*float64(max(1, g.months))-g.balance)
 	if newMoney > 0 {
-		return math.Max(0, (g.minimum+newMoney)*float64(max(1, g.months))-g.balance)
+		return highest
 	}
-	return debtInterest(g.balance, g.debtRate, g.minimum, g.months)
+	return math.Min(highest, debtInterest(g.balance, g.debtRate, g.minimum, g.months))
 }
 
 func (g planGoal) debtDTO() *PlanDebt {

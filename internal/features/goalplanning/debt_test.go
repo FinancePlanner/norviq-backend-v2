@@ -81,6 +81,16 @@ func TestDebtInterestIsExact(t *testing.T) {
 	nearly(t, "payment", d.Payment, 200, 0.000_001)
 	nearly(t, "interest", d.Interest, 93_600, 0.01)
 
+	// The minimum is that payment already, also after a conversion.
+	for _, rate := range []float64{1, 0.8, 1.15214} {
+		for _, months := range []int{360, 480, 1200} {
+			d := planGoal{kind: planDebt, balance: 2400 * rate, debtRate: 1, minimum: 200 * rate, months: months}.debtDTO()
+			what := fmt.Sprintf("a minimum of 200 * %v over %d months", rate, months)
+			nearly(t, what+": new money", d.NewMoney, 0, 0.000_001)
+			nearly(t, what+": interest", d.Interest, (200*float64(months)-2400)*rate, 0.01)
+		}
+	}
+
 	for _, rate := range []float64{0, 0.05, 0.18, 0.3, 1} {
 		for _, months := range []int{1, 13, 120, 480, 1200} {
 			g := planGoal{kind: planDebt, balance: 2400, debtRate: rate, months: months}

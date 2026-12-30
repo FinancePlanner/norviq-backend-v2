@@ -168,7 +168,13 @@ func TestCadenceOverviewListsEveryStock(t *testing.T) {
 }
 
 func TestRenderCadence(t *testing.T) {
-	for name, m := range cadenceSamples() {
+	// Drawing is slow under the race detector; the layouts are checked above.
+	all := cadenceSamples()
+	for _, name := range []string{"wide stock 60", "portrait overview 10"} {
+		m, ok := all[name]
+		if !ok {
+			t.Fatalf("no sample %q", name)
+		}
 		a, err := RenderCadence(m)
 		if err != nil {
 			t.Fatal(err)

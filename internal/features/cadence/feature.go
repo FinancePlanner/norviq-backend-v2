@@ -11,6 +11,8 @@ import (
 	"norviq-api/internal/config"
 	"norviq-api/internal/features/budgeting"
 	"norviq-api/internal/features/market"
+	"norviq-api/internal/features/marketbrief"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/marketdata"
@@ -53,7 +55,9 @@ type PlanMarket interface {
 }
 
 // Feature mounts the cadence read routes. They only read cadence_zones; the
-// zones job is the only writer and nothing here calls a market data provider.
+// zones job is the only writer. The list and the detail call no market data
+// provider; the plan asks for quotes, and the share set for company profiles
+// and quotes.
 type Feature struct {
 	// Premium builds the billing gate that decides which timeframes of the
 	// detail response are locked. Without one every user counts as free.
@@ -64,6 +68,10 @@ type Feature struct {
 	// (budgeting.NewEngine, market.SharedService).
 	Surplus func(d *server.Deps) (SurplusSource, error)
 	Market  func(d *server.Deps) (PlanMarket, error)
+	// Profiles and Quotes serve the share set: company names, and what the
+	// user's holdings are worth; nil uses market.SharedService.
+	Profiles ProfileSource
+	Quotes   portfolio.QuoteSource
 }
 
 // Name implements server.Feature.
@@ -77,6 +85,10 @@ type handlers struct {
 	surplus SurplusSource
 	market  PlanMarket
 	rules   RuleSet
+
+	profiles  ProfileSource
+	valuation portfolio.ValuationService
+	images    *marketbrief.RenderCache
 }
 
 // Register implements server.Feature. It mounts nothing unless
@@ -105,6 +117,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if h.market, err = f.marketSource(d); err != nil {
 		return err
 	}
+	if err := f.shareSources(d, h); err != nil {
+		return err
+	}
 	allowed, invalid := parseAllowlist(s.UserAllowlist)
 	if invalid > 0 {
 		d.Logger.Warn("cadence allowlist has invalid entries", "count", invalid)
@@ -118,7 +133,30 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.GET("/status", h.status)
 	g.GET("/zones", h.list)
 	g.GET("/zones/:symbol", h.detail, auth.RequireScope(auth.ScopeMarketRead))
+	g.GET("/share", h.share, auth.RequireScope(auth.ScopeMarketRead))
+	g.GET("/share/stocks/:symbol", h.shareStock, auth.RequireScope(auth.ScopeMarketRead))
+	g.GET("/share/overview", h.shareOverview, auth.RequireScope(auth.ScopeMarketRead))
 	g.GET("/plan", h.plan, auth.RequireScope(auth.ScopePlanningRead), auth.RequireScope(auth.ScopeBudgetRead), auth.RequireScope(auth.ScopePortfolioRead))
+	return nil
+}
+
+func (f Feature) shareSources(d *server.Deps, h *handlers) error {
+	profiles, quotes := f.Profiles, f.Quotes
+	if profiles == nil || quotes == nil {
+		svc, err := market.SharedService(d)
+		if err != nil {
+			return err
+		}
+		if profiles == nil {
+			profiles = svc
+		}
+		if quotes == nil {
+			quotes = svc
+		}
+	}
+	h.profiles = profiles
+	h.valuation = portfolio.ValuationService{Quotes: quotes, Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger}
+	h.images = marketbrief.NewRenderCache(shareCacheSize, d.Logger)
 	return nil
 }
 

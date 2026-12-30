@@ -257,15 +257,16 @@ func TestCreateValidation(t *testing.T) {
 	expectStatus(t, e.Do(http.MethodPost, "/v1/financial-goals", token, links), http.StatusBadRequest, "Expense category links must be unique")
 }
 
-func TestFreeUsersGetOneActiveGoal(t *testing.T) {
+func TestFreeUsersGetTwoActiveGoals(t *testing.T) {
 	e := newEnv(t, nil)
 	user, token := e.user("limit")
 	first := e.create(token, goalBody("One", e.portfolio(user, "A"), 0, 0))
-	r := e.Do(http.MethodPost, "/v1/financial-goals", token, goalBody("Two", e.portfolio(user, "B"), 0, 0))
+	second := e.create(token, goalBody("Two", e.portfolio(user, "B"), 0, 0))
+	r := e.Do(http.MethodPost, "/v1/financial-goals", token, goalBody("Three", e.portfolio(user, "D"), 0, 0))
 	expectStatus(t, r, http.StatusForbidden, `"code":"upgrade_required"`)
 	var body map[string]any
 	r.JSON(t, &body)
-	if body["feature"] != "goal_planning" || body["limit"] != 1.0 || body["current"] != 1.0 || body["plan"] != "free" {
+	if body["feature"] != "goal_planning" || body["limit"] != 2.0 || body["current"] != 2.0 || body["plan"] != "free" {
 		t.Fatalf("body %v", body)
 	}
 	// A paused goal does not count against the limit.
@@ -273,8 +274,14 @@ func TestFreeUsersGetOneActiveGoal(t *testing.T) {
 	paused["status"] = "paused"
 	pausedGoal := e.create(token, paused)
 
-	// Activating both through bulk breaks the limit too.
-	r = e.Do(http.MethodPatch, "/v1/financial-goals/bulk", token, map[string]any{"goalIds": []string{first.ID}, "status": "paused"})
+	// Activating all three through bulk breaks the limit too.
+	r = e.Do(http.MethodPatch, "/v1/financial-goals/bulk", token, map[string]any{
+		"goalIds": []string{first.ID, second.ID, pausedGoal.ID}, "status": "active",
+	})
+	expectStatus(t, r, http.StatusForbidden, `"code":"upgrade_required"`)
+	r = e.Do(http.MethodPatch, "/v1/financial-goals/bulk", token, map[string]any{"goalIds": []string{first.ID, second.ID}, "status": "active"})
+	expectStatus(t, r, http.StatusOK, `"status":"active"`)
+	r = e.Do(http.MethodPatch, "/v1/financial-goals/bulk", token, map[string]any{"goalIds": []string{first.ID, second.ID}, "status": "paused"})
 	expectStatus(t, r, http.StatusOK, `"status":"paused"`)
 	r = e.Do(http.MethodPatch, "/v1/financial-goals/bulk", token, map[string]any{"goalIds": []string{"nope"}, "status": "paused"})
 	expectStatus(t, r, http.StatusBadRequest, "Invalid goal ids")
@@ -294,7 +301,7 @@ func TestFreeUsersGetOneActiveGoal(t *testing.T) {
 
 	var overview goalplanning.Overview
 	r = e.Do(http.MethodGet, "/v1/financial-goals/overview", token, nil)
-	expectStatus(t, r, http.StatusOK, `"activeGoalLimit":1`)
+	expectStatus(t, r, http.StatusOK, `"activeGoalLimit":2`)
 	r.JSON(t, &overview)
 	if overview.IsPro || overview.ActiveGoalCount != 0 {
 		t.Fatalf("overview %+v", overview)

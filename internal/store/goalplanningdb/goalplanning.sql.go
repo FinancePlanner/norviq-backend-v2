@@ -143,7 +143,7 @@ func (q *Queries) FallbackPortfolioID(ctx context.Context, userID uuid.UUID) (uu
 }
 
 const getOwnedFinancialGoal = `-- name: GetOwnedFinancialGoal :one
-SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status FROM financial_goals
+SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE user_id = $1 AND id = $2
 LIMIT 1
 `
@@ -174,6 +174,12 @@ func (q *Queries) GetOwnedFinancialGoal(ctx context.Context, arg GetOwnedFinanci
 		&i.RiskProfile,
 		&i.ExpectedAnnualReturn,
 		&i.Status,
+		&i.Kind,
+		&i.DebtAnnualRate,
+		&i.DebtMinimumPayment,
+		&i.DebtBalance,
+		&i.DebtBalanceAt,
+		&i.CountingFrom,
 	)
 	return i, err
 }
@@ -319,16 +325,18 @@ const insertFinancialGoal = `-- name: InsertFinancialGoal :exec
 INSERT INTO financial_goals (
     id, user_id, portfolio_list_id, name, goal_type, target_amount, target_date, base_currency,
     starting_capital, monthly_contribution, annual_contribution_growth, inflation_assumption,
-    risk_profile, expected_annual_return, status, created_at, updated_at
+    risk_profile, expected_annual_return, status, created_at, updated_at,
+    kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+    $18, $19, $20, $21, $22, $23
 )
 `
 
 type InsertFinancialGoalParams struct {
 	ID                       uuid.UUID
 	UserID                   uuid.UUID
-	PortfolioListID          uuid.UUID
+	PortfolioListID          *uuid.UUID
 	Name                     string
 	GoalType                 string
 	TargetAmount             float64
@@ -343,6 +351,12 @@ type InsertFinancialGoalParams struct {
 	Status                   string
 	CreatedAt                *time.Time
 	UpdatedAt                *time.Time
+	Kind                     string
+	DebtAnnualRate           *float64
+	DebtMinimumPayment       *float64
+	DebtBalance              *float64
+	DebtBalanceAt            *time.Time
+	CountingFrom             *time.Time
 }
 
 func (q *Queries) InsertFinancialGoal(ctx context.Context, arg InsertFinancialGoalParams) error {
@@ -364,6 +378,12 @@ func (q *Queries) InsertFinancialGoal(ctx context.Context, arg InsertFinancialGo
 		arg.Status,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.Kind,
+		arg.DebtAnnualRate,
+		arg.DebtMinimumPayment,
+		arg.DebtBalance,
+		arg.DebtBalanceAt,
+		arg.CountingFrom,
 	)
 	return err
 }
@@ -502,7 +522,7 @@ func (q *Queries) ListActiveFinancialGoalIDs(ctx context.Context, userID uuid.UU
 }
 
 const listActiveFinancialGoalsByTargetDate = `-- name: ListActiveFinancialGoalsByTargetDate :many
-SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status FROM financial_goals
+SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE user_id = $1 AND status = 'active'
 ORDER BY target_date
 `
@@ -535,6 +555,12 @@ func (q *Queries) ListActiveFinancialGoalsByTargetDate(ctx context.Context, user
 			&i.RiskProfile,
 			&i.ExpectedAnnualReturn,
 			&i.Status,
+			&i.Kind,
+			&i.DebtAnnualRate,
+			&i.DebtMinimumPayment,
+			&i.DebtBalance,
+			&i.DebtBalanceAt,
+			&i.CountingFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -547,7 +573,7 @@ func (q *Queries) ListActiveFinancialGoalsByTargetDate(ctx context.Context, user
 }
 
 const listAllActiveFinancialGoals = `-- name: ListAllActiveFinancialGoals :many
-SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status FROM financial_goals
+SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE status = 'active'
 `
 
@@ -579,6 +605,12 @@ func (q *Queries) ListAllActiveFinancialGoals(ctx context.Context) ([]FinancialG
 			&i.RiskProfile,
 			&i.ExpectedAnnualReturn,
 			&i.Status,
+			&i.Kind,
+			&i.DebtAnnualRate,
+			&i.DebtMinimumPayment,
+			&i.DebtBalance,
+			&i.DebtBalanceAt,
+			&i.CountingFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -926,7 +958,7 @@ func (q *Queries) ListExpenseAmountsSince(ctx context.Context, arg ListExpenseAm
 
 const listFinancialGoalsByUser = `-- name: ListFinancialGoalsByUser :many
 
-SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status FROM financial_goals
+SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE user_id = $1
 ORDER BY created_at DESC
 `
@@ -962,6 +994,12 @@ func (q *Queries) ListFinancialGoalsByUser(ctx context.Context, userID uuid.UUID
 			&i.RiskProfile,
 			&i.ExpectedAnnualReturn,
 			&i.Status,
+			&i.Kind,
+			&i.DebtAnnualRate,
+			&i.DebtMinimumPayment,
+			&i.DebtBalance,
+			&i.DebtBalanceAt,
+			&i.CountingFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -1042,7 +1080,7 @@ func (q *Queries) ListHoldingsForPortfolio(ctx context.Context, arg ListHoldings
 }
 
 const listOwnedFinancialGoalsByIDs = `-- name: ListOwnedFinancialGoalsByIDs :many
-SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status FROM financial_goals
+SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE user_id = $1 AND id = ANY($2::uuid[])
 `
 
@@ -1079,6 +1117,12 @@ func (q *Queries) ListOwnedFinancialGoalsByIDs(ctx context.Context, arg ListOwne
 			&i.RiskProfile,
 			&i.ExpectedAnnualReturn,
 			&i.Status,
+			&i.Kind,
+			&i.DebtAnnualRate,
+			&i.DebtMinimumPayment,
+			&i.DebtBalance,
+			&i.DebtBalanceAt,
+			&i.CountingFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -1118,6 +1162,47 @@ func (q *Queries) ListProposedSuggestions(ctx context.Context, goalID uuid.UUID)
 			&i.Status,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecordedContributions = `-- name: ListRecordedContributions :many
+SELECT amount, occurred_at FROM financial_goal_contributions
+WHERE goal_id = $1 AND user_id = $2
+  AND ($3::timestamptz IS NULL
+       OR COALESCE(created_at, occurred_at) >= $3::timestamptz)
+`
+
+type ListRecordedContributionsParams struct {
+	GoalID       uuid.UUID
+	UserID       uuid.UUID
+	RecordedFrom *time.Time
+}
+
+type ListRecordedContributionsRow struct {
+	Amount     float64
+	OccurredAt time.Time
+}
+
+// The money logged to a goal, optionally only what was recorded from a moment
+// on: a contribution's date is a day, but a goal changes kind (and a debt's
+// balance is corrected) in the middle of one.
+func (q *Queries) ListRecordedContributions(ctx context.Context, arg ListRecordedContributionsParams) ([]ListRecordedContributionsRow, error) {
+	rows, err := q.db.Query(ctx, listRecordedContributions, arg.GoalID, arg.UserID, arg.RecordedFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecordedContributionsRow{}
+	for rows.Next() {
+		var i ListRecordedContributionsRow
+		if err := rows.Scan(&i.Amount, &i.OccurredAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1244,13 +1329,15 @@ UPDATE financial_goals SET
     portfolio_list_id = $2, name = $3, goal_type = $4, target_amount = $5, target_date = $6,
     base_currency = $7, starting_capital = $8, monthly_contribution = $9,
     annual_contribution_growth = $10, inflation_assumption = $11, risk_profile = $12,
-    expected_annual_return = $13, status = $14, updated_at = $15
+    expected_annual_return = $13, status = $14, updated_at = $15,
+    kind = $16, debt_annual_rate = $17, debt_minimum_payment = $18, debt_balance = $19,
+    debt_balance_at = $20, counting_from = $21
 WHERE id = $1
 `
 
 type UpdateFinancialGoalParams struct {
 	ID                       uuid.UUID
-	PortfolioListID          uuid.UUID
+	PortfolioListID          *uuid.UUID
 	Name                     string
 	GoalType                 string
 	TargetAmount             float64
@@ -1264,6 +1351,12 @@ type UpdateFinancialGoalParams struct {
 	ExpectedAnnualReturn     float64
 	Status                   string
 	UpdatedAt                *time.Time
+	Kind                     string
+	DebtAnnualRate           *float64
+	DebtMinimumPayment       *float64
+	DebtBalance              *float64
+	DebtBalanceAt            *time.Time
+	CountingFrom             *time.Time
 }
 
 // Fluent save of an updated model: every assigned field plus updated_at.
@@ -1284,6 +1377,12 @@ func (q *Queries) UpdateFinancialGoal(ctx context.Context, arg UpdateFinancialGo
 		arg.ExpectedAnnualReturn,
 		arg.Status,
 		arg.UpdatedAt,
+		arg.Kind,
+		arg.DebtAnnualRate,
+		arg.DebtMinimumPayment,
+		arg.DebtBalance,
+		arg.DebtBalanceAt,
+		arg.CountingFrom,
 	)
 	return err
 }

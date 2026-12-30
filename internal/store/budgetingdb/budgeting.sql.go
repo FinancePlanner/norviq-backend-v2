@@ -344,7 +344,7 @@ type OwnedGoalParams struct {
 
 type OwnedGoalRow struct {
 	ID                  uuid.UUID
-	PortfolioListID     uuid.UUID
+	PortfolioListID     *uuid.UUID
 	BaseCurrency        string
 	MonthlyContribution float64
 }

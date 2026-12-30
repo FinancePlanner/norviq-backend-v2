@@ -455,12 +455,12 @@ func (e *Engine) validatedDestination(ctx context.Context, q *budgetingdb.Querie
 		}
 		goalRow = &g
 	}
-	if goalRow != nil && requestedPortfolio != nil && goalRow.PortfolioListID != *requestedPortfolio {
+	if goalRow != nil && goalRow.PortfolioListID != nil && requestedPortfolio != nil && *goalRow.PortfolioListID != *requestedPortfolio {
 		return nil, nil, httpx.BadRequest("The financial goal does not belong to the selected portfolio.")
 	}
 	resolved := requestedPortfolio
 	if resolved == nil && goalRow != nil {
-		resolved = &goalRow.PortfolioListID
+		resolved = goalRow.PortfolioListID
 	}
 	if resolved != nil {
 		ok, err := q.OwnedPortfolioExists(ctx, budgetingdb.OwnedPortfolioExistsParams{ID: *resolved, UserID: userID})

@@ -63,10 +63,14 @@ func (s *service) goalDTO(ctx context.Context, q *goalplanningdb.Queries, m *goa
 	if err != nil {
 		return FinancialGoal{}, err
 	}
+	portfolioID, err := s.reportedPortfolio(ctx, q, m)
+	if err != nil {
+		return FinancialGoal{}, err
+	}
 	out := FinancialGoal{
 		ID:                       apijson.FormatUUID(m.ID),
 		Name:                     m.Name,
-		PortfolioListID:          apijson.FormatUUID(m.PortfolioListID),
+		PortfolioListID:          apijson.FormatUUID(portfolioID),
 		GoalType:                 orDefault(m.GoalType, goalTypes, "custom"),
 		TargetAmount:             m.TargetAmount,
 		TargetDate:               dateString(m.TargetDate),
@@ -227,9 +231,9 @@ func (s *service) allocationModels(ctx context.Context, goal *goalplanningdb.Fin
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && goal.PortfolioListID != nil {
 		return []goalplanningdb.FinancialGoalPortfolioAllocation{{
-			GoalID: goal.ID, UserID: goal.UserID, PortfolioListID: goal.PortfolioListID, AllocationPercentage: 100,
+			GoalID: goal.ID, UserID: goal.UserID, PortfolioListID: *goal.PortfolioListID, AllocationPercentage: 100,
 		}}, nil
 	}
 	return rows, nil

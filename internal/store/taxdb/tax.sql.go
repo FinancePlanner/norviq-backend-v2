@@ -219,7 +219,7 @@ func (q *Queries) ActiveAllocationModel(ctx context.Context, arg ActiveAllocatio
 }
 
 const activeGoalsByIDs = `-- name: ActiveGoalsByIDs :many
-SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status FROM financial_goals WHERE id = ANY($1::uuid[]) AND user_id = $2 AND status = 'active'
+SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals WHERE id = ANY($1::uuid[]) AND user_id = $2 AND status = 'active'
 `
 
 type ActiveGoalsByIDsParams struct {
@@ -254,6 +254,12 @@ func (q *Queries) ActiveGoalsByIDs(ctx context.Context, arg ActiveGoalsByIDsPara
 			&i.RiskProfile,
 			&i.ExpectedAnnualReturn,
 			&i.Status,
+			&i.Kind,
+			&i.DebtAnnualRate,
+			&i.DebtMinimumPayment,
+			&i.DebtBalance,
+			&i.DebtBalanceAt,
+			&i.CountingFrom,
 		); err != nil {
 			return nil, err
 		}

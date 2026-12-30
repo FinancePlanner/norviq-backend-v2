@@ -186,7 +186,7 @@ func (h *handler) overviewFor(ctx context.Context, userID uuid.UUID) (Overview, 
 		out.TotalTargetAmount += items[i].Goal.TargetAmount
 	}
 	if !snap.IsPro() {
-		out.ActiveGoalLimit = intPtr(1)
+		out.ActiveGoalLimit = intPtr(freeActiveGoals)
 	}
 	return out, nil
 }
@@ -225,8 +225,8 @@ func (h *handler) enforceActiveLimit(ctx context.Context, userID uuid.UUID, acti
 	if err != nil {
 		return err
 	}
-	if count >= 1 {
-		return entitlements.UpgradeLimit(entitlements.FeatureGoalPlanning, snap.Level, 1, int(count))
+	if count >= freeActiveGoals {
+		return entitlements.UpgradeLimit(entitlements.FeatureGoalPlanning, snap.Level, freeActiveGoals, int(count))
 	}
 	return nil
 }
@@ -275,7 +275,7 @@ func (h *handler) create(c *echo.Context) error {
 	}
 	now := h.svc.now()
 	goal := goalplanningdb.FinancialGoal{
-		ID: uuid.New(), UserID: s.UserID, PortfolioListID: primary, Name: strings.TrimSpace(in.Name),
+		ID: uuid.New(), UserID: s.UserID, PortfolioListID: &primary, Kind: string(kindInvest), Name: strings.TrimSpace(in.Name),
 		GoalType: string(in.GoalType), TargetAmount: in.TargetAmount, TargetDate: targetDate,
 		BaseCurrency: strings.ToUpper(in.BaseCurrency), StartingCapital: in.StartingCapital,
 		MonthlyContribution: in.MonthlyContribution, AnnualContributionGrowth: in.AnnualContributionGrowth,
@@ -290,6 +290,8 @@ func (h *handler) create(c *echo.Context) error {
 			MonthlyContribution: goal.MonthlyContribution, AnnualContributionGrowth: goal.AnnualContributionGrowth,
 			InflationAssumption: goal.InflationAssumption, RiskProfile: goal.RiskProfile,
 			ExpectedAnnualReturn: goal.ExpectedAnnualReturn, Status: goal.Status, CreatedAt: &now, UpdatedAt: &now,
+			Kind: goal.Kind, DebtAnnualRate: goal.DebtAnnualRate, DebtMinimumPayment: goal.DebtMinimumPayment,
+			DebtBalance: goal.DebtBalance, DebtBalanceAt: goal.DebtBalanceAt, CountingFrom: goal.CountingFrom,
 		}); err != nil {
 			return err
 		}
@@ -354,7 +356,7 @@ func (h *handler) update(c *echo.Context) error {
 		return err
 	}
 	now := h.svc.now()
-	goal.PortfolioListID = primary
+	goal.PortfolioListID = &primary
 	goal.Name = strings.TrimSpace(in.Name)
 	goal.GoalType = string(in.GoalType)
 	goal.TargetAmount = in.TargetAmount
@@ -376,6 +378,8 @@ func (h *handler) update(c *echo.Context) error {
 			AnnualContributionGrowth: goal.AnnualContributionGrowth, InflationAssumption: goal.InflationAssumption,
 			RiskProfile: goal.RiskProfile, ExpectedAnnualReturn: goal.ExpectedAnnualReturn, Status: goal.Status,
 			UpdatedAt: &now,
+			Kind:      goal.Kind, DebtAnnualRate: goal.DebtAnnualRate, DebtMinimumPayment: goal.DebtMinimumPayment,
+			DebtBalance: goal.DebtBalance, DebtBalanceAt: goal.DebtBalanceAt, CountingFrom: goal.CountingFrom,
 		}); err != nil {
 			return err
 		}
@@ -682,8 +686,8 @@ func (h *handler) bulkUpdate(c *echo.Context) error {
 			return err
 		}
 		total := int(currentlyActive) + len(goals)
-		if !snap.IsPro() && total > 1 {
-			return entitlements.UpgradeLimit(entitlements.FeatureGoalPlanning, snap.Level, 1, total)
+		if !snap.IsPro() && total > freeActiveGoals {
+			return entitlements.UpgradeLimit(entitlements.FeatureGoalPlanning, snap.Level, freeActiveGoals, total)
 		}
 		if err := h.svc.validateBulkActivation(ctx, goals, s.UserID); err != nil {
 			return err

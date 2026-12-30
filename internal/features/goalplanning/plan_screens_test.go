@@ -378,9 +378,7 @@ func (a *planAPI) expectAgreement() {
 				a.t.Errorf("%s: %v at its date, and the line has %v", g.Name, p.ProjectedValueAtTarget, point.ProjectedValue)
 			}
 		}
-		if g.TargetMonth >= today[:7] { // see TestDateThatIsOverInAnOpenMonth
-			expectNoContradiction(a.t, g.Name, p)
-		}
+		expectNoContradiction(a.t, g.Name, p)
 		if p.DriftAmount != p.ProjectedValueAtTarget-p.TargetAmount {
 			a.t.Errorf("%s: drift %v of %v", g.Name, p.DriftAmount, p.ProjectedValueAtTarget)
 		}
@@ -405,6 +403,8 @@ func expectNoContradiction(t *testing.T, name string, p goalplanning.Progress) {
 		ok = p.DriftMonths != nil && months == 0 && p.DriftAmount >= 0
 	case "ahead":
 		ok = months < 0 && p.DriftAmount >= 0
+	case "complete":
+		ok = p.DriftAmount >= 0
 	case "insufficient_data":
 		ok = p.DriftMonths == nil && p.DriftAmount < 0
 	}
@@ -492,6 +492,10 @@ func TestScreensAgreeWithThePlanOnAnyDay(t *testing.T) {
 	a.goal(by("2028-06-30", savingsBody("Japan", 5000, 0)))
 	a.goal(by("2027-02-28", savingsBody("Bike", 400, 0)))
 	a.goal(by("2027-04-30", savingsBody("Tent", 80, 0)))
+	// In the first days of a month these dates are in the one that is just over.
+	a.goal(by("2026-12-31", savingsBody("Gifts", 10, 0)))
+	a.goal(by("2027-01-31", savingsBody("Skis", 20, 0)))
+	a.goal(by("2027-01-31", savingsBody("Trip", 220, 0)))
 	dollars := by("2027-06-30", savingsBody("New York", 3000, 200))
 	dollars["baseCurrency"] = "USD"
 	a.goal(dollars)
@@ -831,8 +835,8 @@ func TestCompletionIsNeverBeforeToday(t *testing.T) {
 	a.expectAgreement()
 }
 
-// Here the figures do not fit together. The goal is complete by its date in the
-// plan, but that date is over, so the amount is today's.
+// The date is over, but its month is still open in the plan, or the plan has the
+// goal as complete. So it has what it needs at its date.
 func TestDateThatIsOverInAnOpenMonth(t *testing.T) {
 	a := newPlanAPI(t, "")
 	id := a.goal(by("2027-01-31", savingsBody("Soon", 5000, 4600)))
@@ -840,8 +844,8 @@ func TestDateThatIsOverInAnOpenMonth(t *testing.T) {
 	a.atDay("2027-02-03")
 	p := a.progress(a.token, id)
 	wantState(t, "the goal", p, "on_track", "2027-02-03", "0")
-	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 4600)
-	wantNumber(t, "the goal misses", &p.DriftAmount, -400)
+	wantNumber(t, "the goal at its date", &p.ProjectedValueAtTarget, 5000)
+	wantNumber(t, "the goal misses", &p.DriftAmount, 0)
 	a.expectAgreement()
 
 	// December's payment clears this debt, but it counts from the 10th on.
@@ -852,7 +856,7 @@ func TestDateThatIsOverInAnOpenMonth(t *testing.T) {
 	b.atDay("2027-01-03")
 	p = b.progress(b.token, card)
 	wantState(t, "the debt", p, "complete", "2027-01-03", "0")
-	wantNumber(t, "the debt misses", &p.DriftAmount, -40)
+	wantNumber(t, "the debt misses", &p.DriftAmount, 0)
 }
 
 // With the nearest date first, Japan is ahead and the kitchen behind. Paying

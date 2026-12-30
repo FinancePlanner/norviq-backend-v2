@@ -12487,8 +12487,9 @@ components:
           type: number
           format: double
           description: >
-            On the money plan, the value at the end of the month of the goal's date, or today's value when that
-            month is over.
+            On the money plan, the value at the end of the month of the goal's date, also in the first days of
+            the next month while that one is still the open month. Today's value when the date is in a month
+            before the open one. For a goal that is complete in the plan, at least `targetAmount`.
         projectedCompletionDate:
           type: string
           format: date
@@ -12501,7 +12502,7 @@ components:
           format: double
           description: >
             `projectedValueAtTarget` less `targetAmount`. On the money plan it is 0 or more for a goal that is
-            complete in time, unless the month of its date is over.
+            complete, or will be in time, and below 0 for the others.
         driftMonths:
           type: integer
           nullable: true

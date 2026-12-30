@@ -151,8 +151,8 @@ func (f *goalForecast) state(targetDate time.Time) string {
 	}
 }
 
-// valueAfter is what the goal has at the end of month, which is not before this
-// one. current is its value today.
+// valueAfter is what the goal has at the end of month, which is not before the
+// open one or not before this one. current is its value today.
 func (f *goalForecast) valueAfter(month calendarMonth, target, current float64) float64 {
 	payments := int(month-f.open) + 1
 	if f.finish != nil && payments >= *f.finish {
@@ -193,10 +193,15 @@ func (f *goalForecast) project(p *Progress, goal *goalplanningdb.FinancialGoal, 
 			p.Trajectory[i].ProjectedValue = f.valueAfter(month, goal.TargetAmount, p.CurrentValue)
 		}
 	}
-	// The value at the date is that at the end of its month, unless that is over.
-	p.ProjectedValueAtTarget = p.CurrentValue
-	if target >= thisMonth {
+	// The value at the date is that at the end of its month. A date before the
+	// open month is over, so it has today's value, unless the goal is complete.
+	switch {
+	case p.DriftState == driftComplete:
+		p.ProjectedValueAtTarget = goal.TargetAmount
+	case target >= f.open:
 		p.ProjectedValueAtTarget = f.valueAfter(target, goal.TargetAmount, p.CurrentValue)
+	default:
+		p.ProjectedValueAtTarget = p.CurrentValue
 	}
 	p.DriftAmount = p.ProjectedValueAtTarget - goal.TargetAmount
 

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"norviq-api/internal/config"
@@ -292,8 +291,8 @@ func (s *sweeper) fetchYahoo(ctx context.Context, symbol string, from time.Time)
 		return nil, errNoBars
 	}
 	// Yahoo quotes London in pence: without a currency a close of 250 could be
-	// 2.50 pounds. Only a symbol without an exchange suffix is surely in USD.
-	if series.Currency == nil && strings.Contains(yahoochart.ChartSymbol(symbol), ".") {
+	// 2.50 pounds. Only a US listing is surely in USD.
+	if series.Currency == nil && !marketdata.IsUSListing(symbol) {
 		return nil, errors.New("yahoo sent no currency for a foreign listing")
 	}
 	return series, nil
@@ -312,9 +311,11 @@ func (s *sweeper) storeYahoo(ctx context.Context, symbol string, series *yahooch
 	for i, b := range series.Bars {
 		bars[i] = marketdata.PriceBarResponse{Date: b.Date, Open: b.Close, High: b.Close, Low: b.Close, Close: b.Close}
 	}
-	currency, known := "USD", false
+	// Yahoo's own currency wins. fetchYahoo lets a series without one through
+	// only for a US listing, so that USD is certain too.
+	currency := "USD"
 	if series.Currency != nil {
-		currency, known = *series.Currency, true
+		currency = *series.Currency
 	}
 	return pgx.BeginFunc(ctx, s.d.DB, func(tx pgx.Tx) error {
 		q := marketdatadb.New(tx)
@@ -330,7 +331,7 @@ func (s *sweeper) storeYahoo(ctx context.Context, symbol string, series *yahooch
 				return err
 			}
 		}
-		if err := marketdata.UpsertMarketPriceBars(ctx, q, symbol, currency, providerYahoo, known, bars); err != nil {
+		if err := marketdata.UpsertMarketPriceBars(ctx, q, symbol, currency, providerYahoo, true, bars); err != nil {
 			return err
 		}
 		if rebuild {

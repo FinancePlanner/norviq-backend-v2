@@ -178,6 +178,22 @@ func TestShareWithoutProfilesOrQuotes(t *testing.T) {
 	}
 }
 
+// A share class is a US listing: the currency its company reports in does not
+// take the dollar sign away.
+func TestShareClassOfForeignReporterIsDollars(t *testing.T) {
+	m := newShareMarket()
+	m.profiles["HEI.A"] = [2]string{"Class A Co.", "EUR"}
+	app := shareApp(t, m)
+	tok := app.Token(app.CreateUser(uuid.NewString() + "@example.com"))
+	seed(t, app, seedRow{symbol: "HEI.A", tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 70, zone: "x3", confirmed: true})
+	mustExec(t, app, `INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+		VALUES ('HEI.A', '2026-10-30', 70, 70, 70, 70, 70, 'USD', 'finnhub')`)
+	items := getSet(t, app, tok, "symbols=HEI.A").Items
+	if got := postText(items[0].Lines, true); !strings.Contains(got, "Price: $70.00, ") {
+		t.Errorf("share class:\n%s", got)
+	}
+}
+
 // Finnhub's pence closes are stored under "GBP", Yahoo's are pounds.
 func TestSharePenceIsNotPounds(t *testing.T) {
 	app := shareApp(t, newShareMarket())

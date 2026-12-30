@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -111,5 +112,56 @@ func TestServiceUSListingIgnoresDefaultCurrency(t *testing.T) {
 		if err != nil || h.Currency != want {
 			t.Fatalf("%s archived currency %q %v, want %s", symbol, h.Currency, err, want)
 		}
+	}
+}
+
+// The FMP stand-in for an empty quote is known to be in USD, so it replaces a
+// stored label that was recorded as known.
+func TestFMPFallbackQuoteReplacesStoredForeignLabel(t *testing.T) {
+	fx := newFixture(t, true, true)
+	fx.svc.Tier = TierPremium
+	fx.svc.Config.QuoteTTL = -3600 // the stored quote is stale
+	ctx := context.Background()
+	fx.stub.on("/quote", 200, map[string]any{"c": 0, "pc": 0, "t": 0})
+	fx.stub.on("/stable/quote", 200, []map[string]any{{"symbol": "TSM", "name": "TSM", "price": 340.75, "changePercentage": 1.2, "change": 4, "timestamp": 1730000000}})
+	if _, err := fx.q.UpsertQuoteCache(ctx, marketdatadb.UpsertQuoteCacheParams{ID: uuid.New(), Provider: "finnhub", Symbol: "TSM", Currency: "TWD", CurrencyKnown: true, Price: 300, AsOf: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.svc.Quote(ctx, "TSM"); err != nil {
+		t.Fatal(err)
+	}
+	row, err := fx.q.GetQuoteCache(ctx, marketdatadb.GetQuoteCacheParams{Provider: "finnhub", Symbol: "TSM"})
+	if err != nil || row.Currency != "USD" || row.Price != 340.75 {
+		t.Fatalf("quote row %+v %v, want USD 340.75", row, err)
+	}
+}
+
+// failingHistory is a provider whose history call fails.
+type failingHistory struct{ Provider }
+
+func (failingHistory) History(context.Context, string, *time.Time, *time.Time) (History, error) {
+	return History{}, errors.New("down")
+}
+
+// Both answers History gives from stored bars label a US listing USD, whatever
+// the default currency.
+func TestHistoryFromStorageOfUSListingIsDollars(t *testing.T) {
+	for name, age := range map[string]int{"fresh": 0, "stale after a failed fetch": 400} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t, true, false)
+			fx.svc.Config.DefaultCurrency = "EUR"
+			fx.svc.Provider = failingHistory{fx.svc.Provider}
+			ctx := context.Background()
+			day := StartOfDay(time.Now().UTC().AddDate(0, 0, -age))
+			for symbol, want := range map[string]string{"TSM": "USD", "SAP.DE": "EUR"} {
+				if err := fx.svc.upsertPriceHistory(ctx, symbol, []PriceBar{{Date: day, Open: 1, High: 1, Low: 1, Close: 1}}); err != nil {
+					t.Fatal(err)
+				}
+				h, err := fx.svc.History(ctx, symbol, nil, nil)
+				if err != nil || h.Currency != want || len(h.Bars) != 1 {
+					t.Fatalf("%s history %+v %v, want %s", symbol, h, err, want)
+				}
+			}
+		})
 	}
 }

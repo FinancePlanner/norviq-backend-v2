@@ -496,9 +496,9 @@ func compareGolden(path, golden string, got []byte) []string {
 	return diffs
 }
 
-// parityGoldens are the flag-off bodies GET returns at the branch base
-// (1fdcc7a) for paritySeed, captured once in a temporary worktree at that
-// commit with the same seeded rows.
+// parityGoldens are the flag-off bodies GET returns for paritySeed. They were
+// first captured at the branch base (1fdcc7a) with the same seeded rows and
+// have since been edited by hand.
 var parityGoldens = map[string]string{
 	"/v1/portfolio/summary":     `{"baseCurrency":"USD","totalValue":2600,"totalCost":2200,"unrealizedPnl":200,"realizedPnl":0,"cashBalance":200,"allocation":[{"symbol":"NOVO-B.CO","value":1400,"currency":"DKK","valueInBase":1400,"baseCurrency":"USD"},{"symbol":"AAPL","value":1000,"currency":"USD","valueInBase":1000,"baseCurrency":"USD"},{"symbol":"CASH","value":200,"currency":"USD","valueInBase":200,"baseCurrency":"USD"}],"dayChange":6,"dayChangePercent":0.23,"unrealizedPnlPercent":9.09,"asOf":"2026-12-03","fx":{"source":null,"asOf":null,"converted":false}}`,
 	"/v1/portfolio/performance": `{"baseCurrency":"USD","points":[{"date":"2026-11-30","value":2549,"costBasis":2200,"source":"live"},{"date":"2026-12-01","value":2566,"costBasis":2200,"source":"live"},{"date":"2026-12-02","value":2583,"costBasis":2200,"source":"live"}],"range":"1M","asOf":"2026-12-02","changes":{"day":{"percent":0.006625097427903352,"absolute":17,"fromDate":"2026-12-01","toDate":"2026-12-02","basis":"previousTradingDay"},"ytd":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"ytd"},"sinceInception":{"percent":0.013338564142801098,"absolute":34,"fromDate":"2026-11-30","toDate":"2026-12-02","basis":"inception"}}}`,

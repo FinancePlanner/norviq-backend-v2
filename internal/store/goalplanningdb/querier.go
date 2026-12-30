@@ -16,14 +16,17 @@ type Querier interface {
 	CountActiveFinancialGoals(ctx context.Context, arg CountActiveFinancialGoalsParams) (int64, error)
 	// bulkUpdate: owned, status == active, id !~ ids.
 	CountActiveFinancialGoalsNotIn(ctx context.Context, arg CountActiveFinancialGoalsNotInParams) (int64, error)
+	CountYearlyCosts(ctx context.Context, userID uuid.UUID) (int64, error)
 	DeleteAllocationsByGoal(ctx context.Context, goalID uuid.UUID) error
 	DeleteCategoryLinksByGoal(ctx context.Context, goalID uuid.UUID) error
 	DeleteFinancialGoal(ctx context.Context, id uuid.UUID) error
 	DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedContributionParams) (int64, error)
+	DeleteOwnedYearlyCost(ctx context.Context, arg DeleteOwnedYearlyCostParams) (int64, error)
 	DeleteStaleProposedSuggestions(ctx context.Context, arg DeleteStaleProposedSuggestionsParams) error
 	ExpenseCategoryOwned(ctx context.Context, arg ExpenseCategoryOwnedParams) (bool, error)
 	// PortfolioList.query.filter(userId).sort(\.$isDefault, .descending).first().
 	FallbackPortfolioID(ctx context.Context, userID uuid.UUID) (uuid.UUID, error)
+	GetMoneyPlanSettings(ctx context.Context, userID uuid.UUID) (MoneyPlanSetting, error)
 	GetOwnedFinancialGoal(ctx context.Context, arg GetOwnedFinancialGoalParams) (FinancialGoal, error)
 	GetOwnedSuggestion(ctx context.Context, arg GetOwnedSuggestionParams) (FinancialGoalSuggestion, error)
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
@@ -33,6 +36,7 @@ type Querier interface {
 	InsertFinancialGoal(ctx context.Context, arg InsertFinancialGoalParams) error
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error
 	InsertSuggestion(ctx context.Context, arg InsertSuggestionParams) error
+	InsertYearlyCost(ctx context.Context, arg InsertYearlyCostParams) error
 	LatestSnapshots(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListActiveFinancialGoalIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	// overview: owned, status == active, sort(\.$targetDate).
@@ -73,13 +77,17 @@ type Querier interface {
 	ListRecordedContributions(ctx context.Context, arg ListRecordedContributionsParams) ([]ListRecordedContributionsRow, error)
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
+	ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error)
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)
 	PruneDailySnapshots(ctx context.Context, cutoff time.Time) error
 	SnapshotExistsSince(ctx context.Context, arg SnapshotExistsSinceParams) (bool, error)
 	// Fluent save of an updated model: every assigned field plus updated_at.
 	UpdateFinancialGoal(ctx context.Context, arg UpdateFinancialGoalParams) error
 	UpdateFinancialGoalStatus(ctx context.Context, arg UpdateFinancialGoalStatusParams) error
+	UpdateOwnedYearlyCost(ctx context.Context, arg UpdateOwnedYearlyCostParams) (int64, error)
 	UpdateSuggestionStatus(ctx context.Context, arg UpdateSuggestionStatusParams) error
+	// created_at is the first write's.
+	UpsertMoneyPlanSettings(ctx context.Context, arg UpsertMoneyPlanSettingsParams) error
 }
 
 var _ Querier = (*Queries)(nil)

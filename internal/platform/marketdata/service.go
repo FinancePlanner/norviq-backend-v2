@@ -870,9 +870,9 @@ func (s *Service) BasicFinancials(ctx context.Context, rawSymbol string) (BasicF
 	}
 	if existing != nil {
 		if cached, ok := decodePayload[BasicFinancialsResponse](existing.Payload); ok {
-			s.logger().Warn("market.basic-financials stale fallback", "symbol", symbol, "provider", providerName)
 			// The provider did not fail when it is the caller that left.
 			if ctx.Err() == nil {
+				s.logger().Warn("market.basic-financials stale fallback", "symbol", symbol, "provider", providerName)
 				s.Cache.Set(ctx, key, cached, ttl)
 			}
 			return cached, nil

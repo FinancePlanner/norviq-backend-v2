@@ -101,9 +101,8 @@ func amounts(facts []fact) history {
 // year, or the last full year plus this year so far, less the same part of
 // last year. ok is false when a piece is missing; nothing is estimated. It is
 // also false when that part was restated after the year was filed, as after a
-// spin-off: the year still counts what the part no longer does. Unless the year
-// was filed on the new basis already: the report then restated the year before
-// it the same way, and the parts only follow one by one.
+// spin-off: the year may still count what the part no longer does. Some years
+// were filed on the new basis already, but the amounts alone cannot prove it.
 func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 	var soFar period
 	for _, p := range h.periods {
@@ -128,7 +127,7 @@ func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 		for _, before := range h.periods {
 			if near(before.start, year.start, 5) && near(before.end, end.AddDate(-1, 0, 0), 10) &&
 				before.days() >= soFar.days()-8 && before.days() <= soFar.days()+8 {
-				if h.mixed(before, year) {
+				if h.restatedSince(before, year) {
 					return 0, false
 				}
 				return h.value(year) + h.value(soFar) - h.value(before), true
@@ -138,39 +137,28 @@ func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 	return 0, false
 }
 
-// mixed reports that part, a part of year, was restated after year was filed,
-// and that year does not follow. It does when the same report restated the year
-// before it by about as much: 2% of the year is what may be left over.
-func (h history) mixed(part, year period) bool {
-	filed := h.by[year][len(h.by[year])-1].filed
-	then, now := h.by[part][0].value, h.value(part)
+// restatedSince reports that part was restated after year got its present amount.
+func (h history) restatedSince(part, year period) bool {
+	reports := h.by[year]
+	filed := reports[0].filed
+	for i := 1; i < len(reports); i++ {
+		// A later report that only repeats the year proves nothing about it.
+		if !same(reports[i-1].value, reports[i].value) {
+			filed = reports[i].filed
+		}
+	}
+	then := h.by[part][0].value
 	for _, r := range h.by[part] {
 		if r.filed <= filed {
 			then = r.value
 		}
 	}
-	// Rounding is no restatement.
-	if math.Abs(now-then) <= 0.01*max(math.Abs(now), math.Abs(then)) {
-		return false
-	}
-	reports := h.by[h.yearBefore(year)]
-	for i := 1; i < len(reports); i++ {
-		if from, to := reports[i-1].value, reports[i].value; reports[i].filed == filed && from != 0 && from != to {
-			return math.Abs(now-then*to/from) > 0.02*math.Abs(h.value(year))
-		}
-	}
-	return true
+	return !same(then, h.value(part))
 }
 
-// yearBefore is the full year that ends where year starts; its zero value has
-// no amounts.
-func (h history) yearBefore(year period) period {
-	for _, p := range h.periods {
-		if gap := daysBetween(p.end, year.start); p.isYear() && gap >= 0 && gap <= 5 {
-			return p
-		}
-	}
-	return period{}
+// same allows for rounding.
+func same(a, b float64) bool {
+	return math.Abs(a-b) <= 0.01*max(math.Abs(a), math.Abs(b))
 }
 
 // Amount is what a company states under one tag for the twelve months to

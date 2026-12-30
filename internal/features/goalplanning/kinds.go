@@ -231,23 +231,24 @@ func (s *service) goalValue(ctx context.Context, goal *goalplanningdb.FinancialG
 	return s.currentValue(ctx, allocations, goal.StartingCapital, userID)
 }
 
-// Asking for quotes one symbol at a time is slower than the batch call and can
-// come on top of it, so it is limited, for a whole plan. What has no quote by
-// then counts as unpriced, unless there is a stored close.
+// Quotes come from outside and can take long, so a plan has one time limit for
+// all of them, the batch calls included. What has no quote by then counts as
+// unpriced, unless there is a stored close.
 const (
-	singleQuotesAtOnce  = 10
-	singleQuotesTimeout = 5 * time.Second
+	singleQuotesAtOnce = 10
+	quotesTimeout      = 5 * time.Second
 )
 
 // planQuotes is the batch call of a Quoter, for one plan. A Quoter's own fails
 // as a whole when one symbol fails. Then, and when it has none, each symbol is
 // asked for by itself and those that fail are left out of the answer. The other
-// portfolios of the plan do not ask for any of them again.
+// portfolios of the plan do not ask for any of them again, also not for those
+// there was no time for.
 type planQuotes struct {
 	Quoter
 	logger   *slog.Logger
-	single   map[string]*marketdata.QuoteResponse // by symbol asked for by itself; nil: it failed
-	deadline time.Time                            // for all of single, set by the first
+	single   map[string]*marketdata.QuoteResponse // by symbol the batch call failed for; nil: it has no quote
+	deadline time.Time                            // for all quotes, set by the first call
 }
 
 func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
@@ -263,18 +264,22 @@ func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketda
 	if len(unknown) == 0 {
 		return out, nil
 	}
-	if source, ok := q.Quoter.(portfolio.QuoteSource); ok {
-		batch, err := source.QuoteBatch(ctx, unknown)
+	inTime, cancel := q.limit(ctx)
+	defer cancel()
+	if source, ok := q.Quoter.(portfolio.QuoteSource); ok && inTime.Err() == nil {
+		batch, err := source.QuoteBatch(inTime, unknown)
 		if err == nil {
 			out.Quotes = append(out.Quotes, batch.Quotes...)
 			return out, nil
 		}
-		if ctx.Err() != nil {
-			return batch, err
+		if ctx.Err() == nil && q.logger != nil {
+			q.logger.Warn("goal plan: quote batch failed, asking per symbol if there is time", "symbols", len(unknown), "error", err)
 		}
-		q.logger.Warn("goal plan: quote batch failed, asking per symbol", "symbols", len(unknown), "error", err)
 	}
-	q.askEach(ctx, unknown)
+	if err := ctx.Err(); err != nil {
+		return marketdata.QuoteBatchResponse{}, err
+	}
+	q.askEach(inTime, unknown)
 	for _, symbol := range unknown {
 		if quote := q.single[symbol]; quote != nil {
 			out.Quotes = append(out.Quotes, *quote)
@@ -283,29 +288,29 @@ func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketda
 	return out, nil
 }
 
+// limit is ctx until the time for the quotes of the plan is up.
+func (q *planQuotes) limit(ctx context.Context) (context.Context, context.CancelFunc) {
+	if !q.deadline.IsZero() {
+		return context.WithDeadline(ctx, q.deadline)
+	}
+	ctx, cancel := context.WithTimeout(ctx, quotesTimeout)
+	q.deadline, _ = ctx.Deadline()
+	return ctx, cancel
+}
+
 // askEach puts the quotes of symbols in single, as far as there is time.
 func (q *planQuotes) askEach(ctx context.Context, symbols []string) {
 	if q.single == nil {
 		q.single = map[string]*marketdata.QuoteResponse{}
 	}
-	var cancel context.CancelFunc
-	if q.deadline.IsZero() {
-		ctx, cancel = context.WithTimeout(ctx, singleQuotesTimeout)
-		q.deadline, _ = ctx.Deadline()
-	} else {
-		ctx, cancel = context.WithDeadline(ctx, q.deadline)
-	}
-	defer cancel()
 	quotes := make([]*marketdata.QuoteResponse, len(symbols))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, singleQuotesAtOnce)
-	asked := 0
 	for i, symbol := range symbols {
 		slots <- struct{}{}
 		if ctx.Err() != nil {
 			break
 		}
-		asked++
 		wg.Go(func() {
 			defer func() { <-slots }()
 			if quote, err := q.Quote(ctx, symbol); err == nil {
@@ -315,9 +320,67 @@ func (q *planQuotes) askEach(ctx context.Context, symbols []string) {
 		})
 	}
 	wg.Wait()
-	for i, symbol := range symbols[:asked] {
+	for i, symbol := range symbols {
 		q.single[symbol] = quotes[i]
 	}
+}
+
+// planHoldings values the portfolios of one plan. Several goals can share one, so
+// what it finds is kept.
+type planHoldings struct {
+	db        goalplanningdb.DBTX
+	userID    uuid.UUID
+	valuation portfolio.ValuationService
+	lists     map[uuid.UUID]*heldList
+}
+
+// heldList is a portfolio with what is held in it.
+type heldList struct {
+	stocks []portfoliodb.Stock  // none when nothing is held
+	base   string               // its own currency, "" when that is not usable
+	value  *portfolio.Valuation // in base; nil until a goal needs it
+}
+
+func (h *planHoldings) list(ctx context.Context, id uuid.UUID) (*heldList, error) {
+	if l, ok := h.lists[id]; ok {
+		return l, nil
+	}
+	stocks, err := portfoliodb.New(h.db).StocksForUserList(ctx, portfoliodb.StocksForUserListParams{UserID: h.userID, PortfolioListID: id})
+	if err != nil {
+		return nil, err
+	}
+	l := &heldList{}
+	if slices.ContainsFunc(stocks, func(st portfoliodb.Stock) bool { return st.Shares > 0 }) {
+		stored, err := portfolios.PortfolioBaseCurrency(ctx, h.db, id)
+		if err != nil {
+			return nil, err
+		}
+		l.stocks = stocks
+		if base, _, ok := fx.Normalize(stored); ok {
+			l.base = base
+		}
+	}
+	h.lists[id] = l
+	return l, nil
+}
+
+// worth is what l is worth in its own currency, at the rates of c.
+func (h *planHoldings) worth(ctx context.Context, l *heldList, c *converter) (*portfolio.Valuation, error) {
+	if l.value != nil {
+		return l.value, nil
+	}
+	rates := c.rates
+	if !fx.Converting(rates) {
+		// Value adds up any currencies when conversion is off. These rates
+		// know no pair, so it can only add up one.
+		rates = fx.Static(nil)
+	}
+	v, err := h.valuation.Value(ctx, l.stocks, 0, l.base, rates, c.day)
+	if err != nil {
+		return nil, err
+	}
+	l.value = &v
+	return l.value, nil
 }
 
 // holdingsValue is what an invested goal is worth in the plan.
@@ -332,44 +395,32 @@ type holdingsValue struct {
 // takes what a holding cost for its price. An amount that is too large is
 // errAmountTooLarge. Each portfolio is valued in its own currency first, which
 // is also that of a holding without one.
-func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, valuation portfolio.ValuationService, c *converter) (holdingsValue, error) {
+func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, holdings *planHoldings, c *converter) (holdingsValue, error) {
 	allocations, err := s.allocationModels(ctx, goal)
 	if err != nil {
 		return holdingsValue{}, err
 	}
-	rates := c.rates
-	if !fx.Converting(rates) {
-		// Value adds up any currencies when conversion is off. These rates
-		// know no pair, so it can only add up one.
-		rates = fx.Static(nil)
-	}
 	var out holdingsValue
 	held, priced, noRate := false, false, false
 	for _, a := range allocations {
-		stocks, err := portfoliodb.New(s.db).StocksForUserList(ctx, portfoliodb.StocksForUserListParams{UserID: goal.UserID, PortfolioListID: a.PortfolioListID})
+		list, err := holdings.list(ctx, a.PortfolioListID)
 		if err != nil {
 			return holdingsValue{}, err
 		}
-		if !slices.ContainsFunc(stocks, func(st portfoliodb.Stock) bool { return st.Shares > 0 }) {
+		if len(list.stocks) == 0 {
 			continue
 		}
-		stored, err := portfolios.PortfolioBaseCurrency(ctx, s.db, a.PortfolioListID)
-		if err != nil {
-			return holdingsValue{}, err
-		}
-		base, _, ok := fx.Normalize(stored)
-		if !ok {
+		if list.base == "" {
 			noRate = true
 			continue
 		}
-		if _, ok, err = c.into(ctx, 1, base); err != nil {
+		if _, ok, err := c.into(ctx, 1, list.base); err != nil {
 			return holdingsValue{}, err
-		}
-		if !ok {
+		} else if !ok {
 			noRate = true
 			continue
 		}
-		v, err := valuation.Value(ctx, stocks, 0, base, rates, c.day)
+		v, err := holdings.worth(ctx, list, c)
 		if err != nil {
 			return holdingsValue{}, err
 		}
@@ -381,7 +432,7 @@ func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.Financ
 		held = held || len(v.Holdings)+len(v.Unpriced) > 0
 		priced = priced || len(v.Holdings) > 0
 		out.unpriced = append(out.unpriced, v.Unpriced...)
-		value, _, err := c.into(ctx, v.HoldingsMarketValue*a.AllocationPercentage/100, base)
+		value, _, err := c.into(ctx, v.HoldingsMarketValue*a.AllocationPercentage/100, list.base)
 		if err != nil {
 			return holdingsValue{}, err
 		}

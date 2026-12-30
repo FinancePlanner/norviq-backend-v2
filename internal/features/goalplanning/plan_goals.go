@@ -49,8 +49,8 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 	for _, c := range contributions {
 		byGoal[c.GoalID] = append(byGoal[c.GoalID], c)
 	}
-	valuation := s.valuation
-	valuation.Quotes = &planQuotes{Quoter: s.quotes, logger: s.valuation.Logger}
+	holdings := &planHoldings{db: s.db, userID: b.userID, valuation: s.valuation, lists: map[uuid.UUID]*heldList{}}
+	holdings.valuation.Quotes = &planQuotes{Quoter: s.quotes, logger: s.valuation.Logger}
 	for _, row := range active {
 		money := byGoal[row.ID]
 		// With a converter of its own, because a goal that is left out has no
@@ -67,7 +67,7 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 		case !calculableGoal(row, money):
 			value.leftOut = reasonTooLarge
 		case goalKind(row.Kind) == kindInvest:
-			value, err = s.investedValue(ctx, row, valuation, convert)
+			value, err = s.investedValue(ctx, row, holdings, convert)
 			if errors.Is(err, errAmountTooLarge) {
 				value.leftOut = reasonTooLarge
 			} else if err != nil {

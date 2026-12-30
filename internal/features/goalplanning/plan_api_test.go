@@ -1273,6 +1273,47 @@ func TestPlanAsksForAnUnknownSymbolOnce(t *testing.T) {
 	}
 }
 
+// A portfolio is valued once, however many goals it is for, and each of them
+// says what is converted, missing and unpriced in it.
+func TestPlanValuesAPortfolioOnce(t *testing.T) {
+	quotes := &countedQuotes{strictBatch: strictBatch{stubQuotes{"VWCE": 150, "ACME": 50}}, alone: map[string]int{}, batch: map[string]int{}}
+	a := newPlanAPIQuoting(t, quotes, euroInDollars("1.25"))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	a.env.grantPro(a.user)
+	usd, yen := a.list("World", "USD"), a.list("Japan", "EUR")
+	a.holding(usd, "VWCE", "")
+	a.holding(usd, "NOPE", "")
+	a.holding(yen, "ACME", "JPY")
+	// The first goal is left out, so all the plan has is from a portfolio that
+	// was valued before.
+	for i, goal := range []struct {
+		name  string
+		share float64
+		lists []uuid.UUID
+	}{{"Both", 50, []uuid.UUID{usd, yen}}, {"Yen", 50, []uuid.UUID{yen}}, {"Quarter", 25, []uuid.UUID{usd}}, {"Tenth", 10, []uuid.UUID{usd}}} {
+		a.at(setUpDay.Add(time.Duration(i) * time.Minute))
+		a.invested(goal.name, goal.share, goal.lists...)
+	}
+
+	p := a.plan()
+	for i, g := range goalsNamed(t, p, "Quarter", "Tenth") {
+		wantNumber(t, g.Name, &g.SavedAtMonthStart, []float64{300, 120}[i])
+		wantList(t, g.Name+" unpriced", g.UnpricedSymbols, "NOPE")
+	}
+	left := []string{}
+	for _, g := range p.LeftOut {
+		left = append(left, g.Name+": "+g.Reason)
+	}
+	wantList(t, "left out", left, "Both: no_exchange_rate", "Yen: no_exchange_rate")
+	wantList(t, "missing currencies", p.MissingCurrencies, "JPY")
+	if !p.Approximate {
+		t.Error("the dollars were converted")
+	}
+	if want := map[string]int{"VWCE": 1, "NOPE": 1, "ACME": 1}; !maps.Equal(quotes.batch, want) {
+		t.Errorf("batch calls by symbol %v, want %v", quotes.batch, want)
+	}
+}
+
 func TestPlanSuggestedPlace(t *testing.T) {
 	a := entered(t, "", 500)
 	a.goal(by("2031-11-30", savingsBody("59 months", 5000, 0)))

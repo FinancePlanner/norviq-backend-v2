@@ -1,6 +1,8 @@
 package goalplanning_test
 
 import (
+	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -309,6 +311,58 @@ func TestDebtValidation(t *testing.T) {
 			expectStatus(t, e.Do(http.MethodPost, "/v1/financial-goals", token, body), http.StatusUnprocessableEntity, "")
 		})
 	}
+}
+
+func TestAmountsHaveAnUpperLimit(t *testing.T) {
+	const limit, above = 1e12, 1e12 + 1
+	e := newEnv(t, nil)
+	user, token := e.user("limit")
+	e.grantPro(user)
+	invested := goalBody("Invested", e.portfolio(user, "Main"), 0, 0)
+	invested["status"] = "paused" // so that several can share the portfolio
+	outOfRange := "Goal amounts or rates are out of range"
+
+	for _, tc := range []struct {
+		body   map[string]any
+		field  string
+		status int
+		reason string
+	}{
+		{savingsBody("Japan", 5000, 0), "targetAmount", http.StatusBadRequest, outOfRange},
+		{savingsBody("Japan", 5000, 0), "startingCapital", http.StatusBadRequest, outOfRange},
+		{savingsBody("Japan", 5000, 0), "monthlyContribution", http.StatusBadRequest, outOfRange},
+		{invested, "targetAmount", http.StatusBadRequest, outOfRange},
+		{invested, "startingCapital", http.StatusBadRequest, outOfRange},
+		{invested, "monthlyContribution", http.StatusBadRequest, outOfRange},
+		{debtBody("Card", 2400, 60, 160), "targetAmount", http.StatusBadRequest, outOfRange},
+		{debtBody("Card", 2400, 60, 160), "monthlyContribution", http.StatusBadRequest, outOfRange},
+		{debtBody("Card", 2400, 60, 160), "debtBalance", http.StatusUnprocessableEntity, "out of range"},
+		{debtBody("Card", 2400, 60, 160), "debtMinimumPayment", http.StatusUnprocessableEntity, "out of range"},
+	} {
+		t.Run(fmt.Sprint(tc.body["name"], " ", tc.field), func(t *testing.T) {
+			with := func(amount float64) map[string]any {
+				body := maps.Clone(tc.body)
+				body[tc.field] = amount
+				return body
+			}
+			id := e.create(token, with(limit)).ID
+			e.put(token, id, with(limit))
+			e.progress(token, id)
+			expectStatus(t, e.Do(http.MethodPost, "/v1/financial-goals", token, with(above)), tc.status, tc.reason)
+			expectStatus(t, e.Do(http.MethodPut, "/v1/financial-goals/"+id, token, with(above)), tc.status, tc.reason)
+		})
+	}
+
+	goal := "/v1/financial-goals/" + e.create(token, savingsBody("Japan", 5000, 0)).ID
+	contribution := func(amount float64) map[string]any {
+		return map[string]any{"amount": amount, "occurredAt": "2026-01-01"}
+	}
+	expectStatus(t, e.Do(http.MethodPost, goal+"/contributions", token, contribution(limit)), http.StatusOK, "")
+	expectStatus(t, e.Do(http.MethodPost, goal+"/contributions", token, contribution(above)), http.StatusBadRequest, outOfRange)
+	expectStatus(t, e.Do(http.MethodPost, goal+"/contributions", token, contribution(0)), http.StatusBadRequest, "Contribution must be positive")
+	whatIf := func(amount float64) map[string]any { return map[string]any{"monthlyContribution": amount} }
+	expectStatus(t, e.Do(http.MethodPost, goal+"/what-if", token, whatIf(limit)), http.StatusOK, "")
+	expectStatus(t, e.Do(http.MethodPost, goal+"/what-if", token, whatIf(above)), http.StatusBadRequest, "Invalid what-if assumptions")
 }
 
 // A late goal is told how much more it needs, counted from what was planned.

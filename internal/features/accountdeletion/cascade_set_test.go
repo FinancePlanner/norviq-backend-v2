@@ -91,6 +91,7 @@ messaging_link_codes.user_id c
 messaging_links.user_id c
 messaging_preferences.user_id c
 mfa_challenges.user_id c
+money_plan_settings.user_id c
 net_worth_forecast_runs.user_id c
 net_worth_forecasts.user_id c
 news_items.user_id c
@@ -175,4 +176,5 @@ watchlist_screens.user_id c
 webauthn_credentials.user_id c
 webauthn_register_challenges.user_id c
 weekly_digests.user_id c
+yearly_costs.user_id c
 `

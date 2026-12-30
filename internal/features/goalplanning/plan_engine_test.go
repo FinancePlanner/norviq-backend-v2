@@ -1,0 +1,478 @@
+package goalplanning
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+)
+
+var (
+	japan   = planGoal{kind: planPlain, target: 5000, months: 12}
+	kitchen = planGoal{kind: planPlain, target: 20000, months: 36}
+	card    = planGoal{kind: planDebt, balance: 2400, debtRate: 0.18, minimum: 60, months: 12}
+
+	fundingOrders = []fundingOrder{nearestFirst, sideBySide}
+)
+
+func TestFundingOrderIsAnEnum(t *testing.T) {
+	name, allowed, lenient := nearestFirst.SwiftEnum()
+	if name != "FundingOrder" || fmt.Sprint(allowed) != "[nearest_first side_by_side]" || lenient {
+		t.Fatalf("got %q %v %v", name, allowed, lenient)
+	}
+}
+
+func TestNeedNearestFirst(t *testing.T) {
+	bigFirst := []planGoal{{kind: planPlain, target: 20000, months: 12}, {kind: planPlain, target: 5000, months: 36}}
+	for _, tc := range []struct {
+		name  string
+		goals []planGoal
+		want  float64
+	}{
+		{"the later date asks more", []planGoal{japan, kitchen}, 694.44},
+		{"the first date asks more", bigFirst, 1666.67},
+		{"with a debt", []planGoal{japan, kitchen, card}, 747.79},
+		{"a debt alone, above its minimum", []planGoal{card}, 160.03},
+		{"no goals", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nearly(t, "need", planNeed(tc.goals, nearestFirst), tc.want, 0.01)
+		})
+	}
+}
+
+func TestNeedSideBySide(t *testing.T) {
+	nearly(t, "two goals", planNeed([]planGoal{japan, kitchen}, sideBySide), 972.22, 0.01)
+	nearly(t, "no goals", planNeed(nil, sideBySide), 0, 0)
+}
+
+func TestCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		available, need float64
+		want            int
+	}{
+		{514, 694.44, 74},
+		{514, 972.22, 52},
+		{514, 747.79, 68},
+		{99.6, 100, 99},
+		{-20, 100, 0},
+		{0, 0, 100},
+		{-20, 0, 100},
+		{250, 100, 100},
+		{0.1 + 0.2, 0.3, 100},
+		{0.3, 0.1 + 0.2, 100},
+	} {
+		if got := planCoverage(tc.available, tc.need); got != tc.want {
+			t.Errorf("coverage of %v by %v: got %d, want %d", tc.need, tc.available, got, tc.want)
+		}
+	}
+}
+
+func TestFinishMonths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		goals []planGoal
+		order fundingOrder
+		want  []int
+	}{
+		{"nearest first", []planGoal{japan, kitchen}, nearestFirst, []int{10, 49}},
+		{"nearest first, whatever the input order", []planGoal{kitchen, japan}, nearestFirst, []int{49, 10}},
+		{"side by side", []planGoal{japan, kitchen}, sideBySide, []int{23, 49}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i, o := range runPlan(tc.goals, 514, tc.order) {
+				wantFinish(t, o, intPtr(tc.want[i]))
+				if len(o.path) != tc.goals[i].months+1 {
+					t.Fatalf("path has %d points, want %d", len(o.path), tc.goals[i].months+1)
+				}
+			}
+		})
+	}
+	withCard := runPlan([]planGoal{japan, kitchen, card}, 514, nearestFirst)
+	wantFinish(t, withCard[2], intPtr(12))
+	nearly(t, "the card starts at its balance", withCard[2].path[0], 2400, 0)
+	nearly(t, "the card after a month", withCard[2].path[1], 2215.97, 0.01)
+	nearly(t, "the card at its date", withCard[2].path[12], 0, 0.005)
+}
+
+func wantFinish(t *testing.T, o planOutcome, want *int) {
+	t.Helper()
+	if deref(o.finish) != deref(want) {
+		t.Fatalf("finish: got %v, want %v", deref(o.finish), deref(want))
+	}
+}
+
+func TestGoldLines(t *testing.T) {
+	goals := []planGoal{japan, kitchen}
+	nearly(t, "extra", extraToCover(514, planNeed(goals, nearestFirst)), 181, 0)
+	nearly(t, "no extra", extraToCover(700, planNeed(goals, nearestFirst)), 0, 0)
+	nearly(t, "a whole amount short, with float noise", extraToCover(0.1, 0.1+3), 3, 0)
+	wantPrice(t, highestPrice(goals, 1, 514, nearestFirst, 50), 13500)
+	wantPrice(t, highestPrice(goals, 1, 514, nearestFirst, 1000), 13000)
+	if got := earliestMonths(goals, 1, 514, nearestFirst); deref(got) != 49 {
+		t.Fatalf("kitchen months: got %v, want 49", deref(got))
+	}
+	for _, order := range fundingOrders {
+		for i := range goals {
+			if got := highestPrice(goals, i, 0, order, 50); got != nil {
+				t.Fatalf("%s, goal %d: a price of %v with nothing available", order, i, *got)
+			}
+			if got := earliestMonths(goals, i, 0, order); got != nil {
+				t.Fatalf("%s, goal %d: %d months with nothing available", order, i, *got)
+			}
+		}
+		if got := highestPrice([]planGoal{japan, card}, 1, 5000, order, 50); got != nil {
+			t.Fatalf("%s: a debt has a price of %v", order, *got)
+		}
+	}
+}
+
+func wantPrice(t *testing.T, got *float64, want float64) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("price: got %v, want %v", got, want)
+	}
+}
+
+// Every line is checked against the plan it promises: at the line all goals
+// finish on time, and one step past it a goal is late. A step can cost so
+// little that every goal still ends within half a cent of its target, so the
+// second part runs when the step misses at least 0.1% of the need. It leaves
+// out goals whose target rises faster than their value: on a distant date they
+// can finish early, also when underpaid.
+func TestGoldLinesAreTheBestOnes(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 7))
+	prices, dates, noPrices, noDates := 0, 0, 0, 0
+	for range 600 {
+		goals := randomPlan(r)
+		for _, order := range fundingOrders {
+			available := planNeed(goals, order) * (0.5 + r.Float64())
+			onTime := func(i int, change func(*planGoal)) bool {
+				changed := slices.Clone(goals)
+				change(&changed[i])
+				return firstLate(changed, runPlan(changed, available, order)) < 0
+			}
+			// tooMuch checks that a changed plan is past the line, and
+			// reports whether it showed a late goal.
+			tooMuch := func(i int, change func(*planGoal)) bool {
+				changed := slices.Clone(goals)
+				change(&changed[i])
+				need := planNeed(changed, order)
+				if need <= available {
+					t.Fatalf("%s: %v still covers a step past the line of goal %d: %+v", order, available, i, changed)
+				}
+				outpaced := goals[i].kind == planGrowing && goals[i].inflation > goals[i].annualReturn
+				if available > need*0.999 || outpaced {
+					return false
+				}
+				if onTime(i, change) {
+					t.Fatalf("%s: with %v all goals are on time a step past the line of goal %d: %+v", order, available, i, changed)
+				}
+				return true
+			}
+			for i, goal := range goals {
+				if goal.kind != planDebt {
+					next := (math.Floor(goal.value/50) + 1) * 50
+					if price := highestPrice(goals, i, available, order, 50); price == nil {
+						if tooMuch(i, func(g *planGoal) { g.target = next }) {
+							noPrices++
+						}
+					} else {
+						next = *price + 50
+						if !onTime(i, func(g *planGoal) { g.target = *price }) {
+							t.Fatalf("%s: with %v a goal is late at the price %v of goal %d: %+v", order, available, *price, i, goals)
+						}
+						if tooMuch(i, func(g *planGoal) { g.target = next }) {
+							prices++
+						}
+					}
+				}
+				if months := earliestMonths(goals, i, available, order); months == nil {
+					if tooMuch(i, func(g *planGoal) { g.months = 1200 }) {
+						noDates++
+					}
+				} else {
+					if !onTime(i, func(g *planGoal) { g.months = *months }) {
+						t.Fatalf("%s: with %v a goal is late with %d months for goal %d: %+v", order, available, *months, i, goals)
+					}
+					if *months > 1 && tooMuch(i, func(g *planGoal) { g.months = *months - 1 }) {
+						dates++
+					}
+				}
+			}
+		}
+	}
+	t.Logf("a late goal past %d prices and %d dates, and in %d plans without a price and %d without a date", prices, dates, noPrices, noDates)
+	if min(prices, dates, noPrices, noDates) < 100 {
+		t.Fatal("too few of one sort")
+	}
+}
+
+func TestHighestPriceStep(t *testing.T) {
+	for _, step := range []float64{0, -50} {
+		if got := highestPrice([]planGoal{japan}, 0, 514, nearestFirst, step); got != nil {
+			t.Fatalf("a price of %v in steps of %v", *got, step)
+		}
+	}
+	// More steps than a float can count: the search must still end.
+	if got := highestPrice([]planGoal{japan}, 0, 514, nearestFirst, 1e-9); got == nil || *got <= 0 {
+		t.Fatalf("no price in tiny steps: %v", got)
+	}
+}
+
+// A fixed payment that ends before the first plain date leaves its money to
+// the plain goals, and the need counts on it.
+func TestNeedSideBySideCountsFreedMoney(t *testing.T) {
+	short := card
+	short.months = 3
+	goals := []planGoal{short, japan}
+	need := planNeed(goals, sideBySide)
+	nearly(t, "need", need, short.monthlyNeed(), 0.000_001)
+	if got := planCoverage(800, need); got != 100 {
+		t.Fatalf("coverage: got %d, want 100", got)
+	}
+	nearly(t, "extra", extraToCover(800, need), 0, 0)
+	if i := firstLate(goals, runPlan(goals, 800, sideBySide)); i >= 0 {
+		t.Fatalf("goal %d is late", i)
+	}
+}
+
+func TestUnderpaidDebtKeepsItsPayment(t *testing.T) {
+	for _, order := range fundingOrders {
+		for available, want := range map[float64]int{100: 18, 40: 30, 1: 60} {
+			wantFinish(t, runPlan([]planGoal{card}, available, order)[0], intPtr(want))
+		}
+	}
+}
+
+// Float noise is in proportion to the amounts, and no line may see a gap where
+// another sees none.
+func TestCoversLargeAmounts(t *testing.T) {
+	need := 1e12 / 3
+	if a := need * (1 - 1e-14); !planCovers(a, need) || planCoverage(a, need) != 100 || extraToCover(a, need) != 0 {
+		t.Fatalf("float noise: covered %v, %d%%, extra %v", planCovers(a, need), planCoverage(a, need), extraToCover(a, need))
+	}
+	if a := need - 1000; planCovers(a, need) || planCoverage(a, need) != 99 || extraToCover(a, need) != 1000 {
+		t.Fatalf("1000 short: covered %v, %d%%, extra %v", planCovers(a, need), planCoverage(a, need), extraToCover(a, need))
+	}
+}
+
+// wantFinite fails on any output that is not a finite number.
+func wantFinite(t *testing.T, goals []planGoal, available float64, order fundingOrder) {
+	t.Helper()
+	check := func(name string, v float64) {
+		t.Helper()
+		if !finite(v) {
+			t.Fatalf("%s, %v available: %s is %v: %+v", order, available, name, v, goals)
+		}
+	}
+	need := planNeed(goals, order)
+	check("the need", need)
+	check("the extra", extraToCover(available, need))
+	if c := planCoverage(available, need); c < 0 || c > 100 {
+		t.Fatalf("coverage %d: %+v", c, goals)
+	}
+	perGoal, unallocated := splitMonth(goals, available, order)
+	check("the unallocated money", unallocated)
+	for i, o := range runPlan(goals, available, order) {
+		check("a need", goals[i].monthlyNeed())
+		check("a share", perGoal[i])
+		check("this month", o.thisMonth)
+		for _, v := range o.path {
+			check("a path", v)
+		}
+		if price := highestPrice(goals, i, available, order, 50); price != nil {
+			check("a price", *price)
+		}
+		earliestMonths(goals, i, available, order)
+	}
+}
+
+// The largest amounts the plan calculates with, at any rate.
+func TestExtremeAmountsStayFinite(t *testing.T) {
+	plain := func(target float64, months int) planGoal {
+		return planGoal{kind: planPlain, target: target, months: months}
+	}
+	for _, order := range fundingOrders {
+		wantFinite(t, []planGoal{plain(1e12, 1), plain(0.006, 1200)}, 1000, order)
+		wantFinite(t, []planGoal{plain(maximumAmount, 1), kitchen}, 514, order)
+	}
+	// The tiny goal still gets its share of what is left.
+	outcomes := runPlan([]planGoal{plain(100, 1), plain(0.006, 1200)}, 1000, sideBySide)
+	wantFinish(t, outcomes[1], intPtr(1))
+
+	r := rand.New(rand.NewPCG(5, 6))
+	pick := func(values ...float64) float64 { return values[r.IntN(len(values))] }
+	for range 600 {
+		goals := make([]planGoal, 1+r.IntN(4))
+		for i := range goals {
+			goals[i] = planGoal{
+				kind:         planKind(r.IntN(3)),
+				value:        pick(0, 0.001, 100, maximumAmount),
+				target:       pick(0.006, 5000, maximumAmount),
+				annualReturn: pick(-2, -1, -0.5, 0, 1e-17, 0.07, 0.5, 1e300),
+				inflation:    pick(-1, 0, 1e-17, 0.03, 0.5, 1, 1e300),
+				balance:      pick(0, 0.006, 2400, maximumAmount),
+				debtRate:     pick(-1, 0, 1e-17, 1e-15, 0.18, 1, 1e300),
+				minimum:      pick(0, 60, maximumAmount),
+				months:       int(pick(1, 12, 1200)),
+			}
+		}
+		available := pick(-maximumAmount, 0, 514, maximumAmount)
+		for _, order := range fundingOrders {
+			wantFinite(t, goals, available, order)
+		}
+	}
+}
+
+func TestDebtBelowInterest(t *testing.T) {
+	debt := card
+	debt.minimum = 30
+	for _, order := range fundingOrders {
+		o := runPlan([]planGoal{debt}, 0, order)[0]
+		wantFinish(t, o, nil)
+		nearly(t, "the balance grows", o.path[1], 2406, 0.000_001)
+	}
+}
+
+func TestAlreadyComplete(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		goal planGoal
+	}{
+		{"plain", planGoal{kind: planPlain, value: 5000, target: 5000, months: 12}},
+		{"more than enough", planGoal{kind: planPlain, value: 6000, target: 5000, months: 12}},
+		{"growing slower than prices", planGoal{kind: planGrowing, value: 5000, target: 5000, annualReturn: 0.01, inflation: 0.03, months: 12}},
+		{"nothing owed", planGoal{kind: planDebt, debtRate: 0.18, minimum: 60, months: 12}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, order := range fundingOrders {
+				nearly(t, "need", planNeed([]planGoal{tc.goal}, order), 0, 0)
+				o := runPlan([]planGoal{tc.goal}, 514, order)[0]
+				wantFinish(t, o, intPtr(0))
+				nearly(t, "this month", o.thisMonth, 0, 0)
+			}
+		})
+	}
+}
+
+func TestSplitMonth(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		goals       []planGoal
+		amount      float64
+		order       fundingOrder
+		want        []float64
+		unallocated float64
+	}{
+		{"the nearest goal takes all", []planGoal{japan, kitchen}, 514, nearestFirst, []float64{514, 0}, 0},
+		{"more than the goal needs", []planGoal{japan}, 6000, nearestFirst, []float64{5000}, 1000},
+		{"more than the goal needs, side by side", []planGoal{japan}, 6000, sideBySide, []float64{5000}, 1000},
+		{"a debt comes first", []planGoal{card, japan}, 100, nearestFirst, []float64{100, 0}, 0},
+		{"a debt comes first, side by side", []planGoal{japan, card}, 100, sideBySide, []float64{0, 100}, 0},
+		{"in proportion", []planGoal{japan, kitchen}, 700, sideBySide, []float64{300, 400}, 0},
+		{"what a full goal leaves goes to the other", []planGoal{japan, kitchen}, 14000, sideBySide, []float64{5000, 9000}, 0},
+		{"the older of two equal dates", []planGoal{japan, japan}, 6000, nearestFirst, []float64{5000, 1000}, 0},
+		{"less than nothing", []planGoal{japan}, -50, nearestFirst, []float64{0}, 0},
+		{"no goals", nil, 100, nearestFirst, nil, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			perGoal, unallocated := splitMonth(tc.goals, tc.amount, tc.order)
+			if len(perGoal) != len(tc.want) {
+				t.Fatalf("got %v, want %v", perGoal, tc.want)
+			}
+			for i, want := range tc.want {
+				nearly(t, fmt.Sprintf("goal %d", i), perGoal[i], want, 0.000_001)
+				nearly(t, "month 1 of the plan", runPlan(tc.goals, tc.amount, tc.order)[i].thisMonth, perGoal[i], 0)
+			}
+			nearly(t, "unallocated", unallocated, tc.unallocated, 0.000_001)
+		})
+	}
+}
+
+// randomPlan is 1 to 5 goals of all kinds. What is left to pay stays far above
+// the half cent within which a goal counts as complete: values are at most
+// half of the target, and a minimum payment covers at most nine tenths of the
+// level payment, or all of it.
+func randomPlan(r *rand.Rand) []planGoal {
+	goals := make([]planGoal, 1+r.IntN(5))
+	for i := range goals {
+		amount := 100 + 50_000*r.Float64()*r.Float64()
+		g := planGoal{kind: planKind(r.IntN(3)), months: 1 + r.IntN(60)}
+		switch g.kind {
+		case planPlain:
+			g.target, g.value = amount, amount*0.5*r.Float64()
+		case planGrowing:
+			g.target, g.value = amount, amount*0.5*r.Float64()
+			g.annualReturn, g.inflation = 0.1*r.Float64(), 0.05*r.Float64()
+		case planDebt:
+			g.balance, g.debtRate = amount, 0.3*r.Float64()
+			share := 0.9 * r.Float64()
+			if r.IntN(10) == 0 {
+				share = 1.2
+			}
+			g.minimum = share * debtPayment(g.balance, g.debtRate, g.months)
+		}
+		goals[i] = g
+	}
+	return goals
+}
+
+// firstLate is the first goal that finishes after its date, or -1.
+func firstLate(goals []planGoal, outcomes []planOutcome) int {
+	for i, o := range outcomes {
+		if o.finish == nil || *o.finish > goals[i].months {
+			return i
+		}
+	}
+	return -1
+}
+
+// The need is enough, and nothing less is.
+func TestNeedIsExact(t *testing.T) {
+	for _, order := range fundingOrders {
+		t.Run(string(order), func(t *testing.T) {
+			r := rand.New(rand.NewPCG(1, 2))
+			checked := 0
+			for n := range 20_000 {
+				goals := randomPlan(r)
+				need := planNeed(goals, order)
+				if i := firstLate(goals, runPlan(goals, need, order)); i >= 0 {
+					t.Fatalf("plan %d: goal %d is late with the need %v: %+v", n, i, need, goals)
+				}
+				if need == 0 {
+					continue
+				}
+				checked++
+				if firstLate(goals, runPlan(goals, need*0.999, order)) < 0 {
+					t.Fatalf("plan %d: no goal is late with 0.1%% less than the need %v: %+v", n, need, goals)
+				}
+			}
+			if checked < 15_000 {
+				t.Fatalf("only %d plans have a need", checked)
+			}
+		})
+	}
+}
+
+func BenchmarkGoldLines50Goals(b *testing.B) {
+	r := rand.New(rand.NewPCG(3, 4))
+	goals := make([]planGoal, 50)
+	for i := range goals {
+		goals[i] = randomPlan(r)[0]
+		goals[i].months = 600 - r.IntN(60)
+	}
+	for _, order := range fundingOrders {
+		// Exactly enough is the slow case: every date is searched for long.
+		available := planNeed(goals, order)
+		b.Run(string(order), func(b *testing.B) {
+			for b.Loop() {
+				for i := range goals {
+					highestPrice(goals, i, available, order, 50)
+					earliestMonths(goals, i, available, order)
+				}
+			}
+		})
+	}
+}

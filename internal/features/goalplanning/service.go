@@ -12,8 +12,10 @@ import (
 	"unicode/utf8"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/goalplanningdb"
@@ -35,10 +37,12 @@ type Resolver interface {
 
 // service is GoalPlanningService.
 type service struct {
-	db     *pgxpool.Pool
-	q      *goalplanningdb.Queries
-	quotes Quoter
-	now    func() time.Time
+	db        *pgxpool.Pool
+	q         *goalplanningdb.Queries
+	quotes    Quoter
+	valuation portfolio.ValuationService // for the plan, which adds Quotes; goalValue asks quotes itself
+	rates     fx.Rates                   // nil: portfolio.RatesFor, new for every plan
+	now       func() time.Time
 }
 
 // Validation failures of FinancialGoalInput.validate(). Vapor threw a plain
@@ -428,7 +432,8 @@ func snapshotValues(snapshots []goalplanningdb.FinancialGoalProgressSnapshot) ma
 	return byMonth
 }
 
-// validateInput is FinancialGoalInput.validate().
+// validateInput is FinancialGoalInput.validate(), with an upper limit on the
+// amounts.
 func validateInput(in *goalInput) error {
 	if strings.TrimSpace(in.Name) == "" {
 		return errInvalidName
@@ -436,8 +441,8 @@ func validateInput(in *goalInput) error {
 	if utf8.RuneCountInString(in.BaseCurrency) != 3 {
 		return errInvalidCurrency
 	}
-	if !finite(in.TargetAmount) || !finite(in.StartingCapital) || !finite(in.MonthlyContribution) ||
-		!(in.TargetAmount > 0) || !(in.StartingCapital >= 0) || !(in.MonthlyContribution >= 0) {
+	if !(in.TargetAmount > 0) || !within(in.TargetAmount, 0, maximumAmount) ||
+		!within(in.StartingCapital, 0, maximumAmount) || !within(in.MonthlyContribution, 0, maximumAmount) {
 		return errInvalidAmount
 	}
 	if !finite(in.AnnualContributionGrowth) || !finite(in.InflationAssumption) ||

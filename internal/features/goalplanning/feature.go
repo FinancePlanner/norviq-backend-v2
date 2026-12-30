@@ -16,8 +16,10 @@ import (
 
 	"norviq-api/internal/auth"
 	"norviq-api/internal/features/market"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/onboarding"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/platform/swiftjson"
@@ -33,6 +35,7 @@ import (
 // the environment; tests override them.
 type Feature struct {
 	Quotes       Quoter
+	Rates        fx.Rates // nil: the rates valuation uses
 	Entitlements Resolver
 	Now          func() time.Time
 	// ScheduleAchievementCheck is req.scheduleAchievementCheck(for:); nil
@@ -67,7 +70,10 @@ func (f Feature) service(d *server.Deps) (*service, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &service{db: d.DB, q: goalplanningdb.New(d.DB), quotes: quotes, now: now}, nil
+	return &service{
+		db: d.DB, q: goalplanningdb.New(d.DB), quotes: quotes, rates: f.Rates, now: now,
+		valuation: portfolio.ValuationService{Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
+	}, nil
 }
 
 // Register implements server.Feature, mirroring GoalPlanningController.boot:
@@ -94,6 +100,9 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.GET("/financial-goals", h.list, read...)
 	g.GET("/financial-goals/templates", h.templates, read...)
 	g.GET("/financial-goals/overview", h.overview, read...)
+	g.GET("/financial-goals/plan", h.plan, read...)
+	g.POST("/financial-goals/plan/preview", h.previewPlan, read...)
+	g.PUT("/financial-goals/plan/settings", h.savePlanSettings, write...)
 	g.GET("/financial-goals/:id", h.get, read...)
 	g.GET("/financial-goals/:id/progress", h.progress, read...)
 	g.GET("/financial-goals/:id/contributions", h.listContributions, read...)
@@ -109,6 +118,11 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.DELETE("/financial-goals/:id/contributions/:contributionId", h.deleteContribution, write...)
 	g.POST("/financial-goals/:id/suggestions/:suggestionId/accept", h.acceptSuggestion, write...)
 	g.POST("/financial-goals/:id/suggestions/:suggestionId/dismiss", h.dismissSuggestion, write...)
+
+	g.GET("/yearly-costs", h.listYearlyCosts, read...)
+	g.POST("/yearly-costs", h.createYearlyCost, write...)
+	g.PUT("/yearly-costs/:id", h.updateYearlyCost, write...)
+	g.DELETE("/yearly-costs/:id", h.deleteYearlyCost, write...)
 	return nil
 }
 
@@ -428,7 +442,7 @@ func (h *handler) whatIf(c *echo.Context) error {
 	if err := swiftjson.DecodeRequest(c, &in); err != nil {
 		return err
 	}
-	if (in.MonthlyContribution != nil && !(finite(*in.MonthlyContribution) && *in.MonthlyContribution >= 0)) ||
+	if (in.MonthlyContribution != nil && !within(*in.MonthlyContribution, 0, maximumAmount)) ||
 		(in.ExpectedAnnualReturn != nil && !(finite(*in.ExpectedAnnualReturn) && math.Abs(*in.ExpectedAnnualReturn-goal.ExpectedAnnualReturn) <= 0.010_001)) {
 		return httpx.BadRequest("Invalid what-if assumptions")
 	}
@@ -482,6 +496,9 @@ func (h *handler) createContribution(c *echo.Context) error {
 	occurredAt, ok := parseDate(in.OccurredAt)
 	if !(in.Amount > 0) || !finite(in.Amount) || !ok || occurredAt.After(h.svc.now()) {
 		return httpx.BadRequest("Contribution must be positive and cannot be in the future")
+	}
+	if in.Amount > maximumAmount {
+		return errInvalidAmount
 	}
 	var note *string
 	if in.Note != nil {

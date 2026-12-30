@@ -418,12 +418,13 @@ type plannedGoal struct {
 	rate        float64 // the plan's currency for one unit of the goal's
 	targetMonth calendarMonth
 	datePassed  bool
-	saved       float64 // debt: paid off
+	saved       float64 // debt: paid off; invested goal: worth today
 	logged      float64 // money dated in the open month or later
+	unpriced    []string
 }
 
-// planGoals is the active goals of rows, in the same order. Goals in a currency
-// without a rate are in leftOut instead.
+// planGoals is the active goals of rows, in the same order. Goals that cannot
+// be counted, because of a rate or a price, are in leftOut instead.
 func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanningdb.FinancialGoal) (goals []plannedGoal, leftOut []LeftOutGoal, err error) {
 	leftOut = []LeftOutGoal{}
 	open := b.openMonth()
@@ -433,15 +434,28 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 		if row.Status != statusActive {
 			continue
 		}
-		rate, ok, err := b.convert.into(ctx, 1, row.BaseCurrency)
+		// With a converter of its own, because a goal that is left out has no
+		// amount in the plan.
+		convert := b.convert.fresh()
+		rate, ok, err := convert.into(ctx, 1, row.BaseCurrency)
 		if err != nil {
 			return nil, nil, err
 		}
+		value := holdingsValue{}
 		if !ok {
-			leftOut = append(leftOut, LeftOutGoal{ID: apijson.FormatUUID(row.ID), Name: row.Name, Reason: reasonNoRate})
+			value.leftOut = reasonNoRate
+		} else if goalKind(row.Kind) == kindInvest {
+			if value, err = s.investedValue(ctx, row, convert); err != nil {
+				return nil, nil, err
+			}
+		}
+		b.convert.markMissing(convert.missing()...)
+		if value.leftOut != "" {
+			leftOut = append(leftOut, LeftOutGoal{ID: apijson.FormatUUID(row.ID), Name: row.Name, Reason: value.leftOut})
 			continue
 		}
-		g := plannedGoal{row: row, rate: rate, targetMonth: monthOf(row.TargetDate)}
+		b.convert.converted = b.convert.converted || convert.approximate()
+		g := plannedGoal{row: row, rate: rate, targetMonth: monthOf(row.TargetDate), saved: value.amount, unpriced: value.unpriced}
 		g.goal.months, g.datePassed = paymentsLeft(open, g.targetMonth)
 		goals, ids = append(goals, g), append(ids, row.ID)
 	}
@@ -457,15 +471,14 @@ func (s *service) planGoals(ctx context.Context, b *planBasis, rows []goalplanni
 		byGoal[c.GoalID] = append(byGoal[c.GoalID], c)
 	}
 	for i := range goals {
-		if err := s.fillPlannedGoal(ctx, &goals[i], open, byGoal[goals[i].row.ID]); err != nil {
-			return nil, nil, err
-		}
+		goals[i].fill(open, byGoal[goals[i].row.ID])
 	}
 	return goals, leftOut, nil
 }
 
-// fillPlannedGoal adds the amounts of g, whose money is oldest first.
-func (s *service) fillPlannedGoal(ctx context.Context, g *plannedGoal, open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) error {
+// fill adds the amounts of g, whose money is oldest first. An invested goal has
+// its value already.
+func (g *plannedGoal) fill(open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) {
 	before := len(money)
 	for before > 0 && monthOf(money[before-1].OccurredAt) >= open {
 		before--
@@ -478,24 +491,17 @@ func (s *service) fillPlannedGoal(ctx context.Context, g *plannedGoal, open cale
 		rate, minimum := debtTerms(g.row)
 		g.goal.kind, g.goal.balance, g.goal.debtRate, g.goal.minimum = planDebt, balance*g.rate, rate, minimum*g.rate
 		g.saved = math.Max(0, g.row.TargetAmount-balance) * g.rate
-		return nil
+		return
 	case kindSavings:
 		g.saved = g.row.StartingCapital
 		for _, m := range money[:before] {
 			g.saved += m.Amount
 		}
-	default:
-		value, _, err := s.goalValue(ctx, g.row, g.row.UserID)
-		if err != nil {
-			return err
-		}
-		g.saved = value
+		g.saved *= g.rate
 	}
-	g.saved *= g.rate
 	g.goal.value, g.goal.target = g.saved, g.row.TargetAmount*g.rate
 	if goalKind(g.row.Kind) == kindInvest || g.row.ExpectedAnnualReturn > 0 {
 		g.goal.kind = planGrowing
 		g.goal.annualReturn, g.goal.inflation = g.row.ExpectedAnnualReturn, g.row.InflationAssumption
 	}
-	return nil
 }

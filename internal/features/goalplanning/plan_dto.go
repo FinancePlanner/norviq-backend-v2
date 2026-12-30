@@ -29,8 +29,11 @@ const (
 	placeInvested = "invested"
 )
 
-// reasonNoRate is why a goal is left out of the plan.
-const reasonNoRate = "no_exchange_rate"
+// Why a goal is left out of the plan (LeftOutGoal.Reason).
+const (
+	reasonNoRate  = "no_exchange_rate"
+	reasonNoPrice = "no_price" // of none of its holdings
+)
 
 // Plan is what all active goals cost each month, and whether the money
 // available covers it. Months are written as "2027-01".
@@ -85,6 +88,9 @@ type RealNumber struct {
 // FinishMonth is also null for a complete goal and for one with no finish in
 // sight, HighestPrice for a debt, and HighestPrice and EarliestMonth when that
 // change alone cannot make the plan work.
+// SavedAtMonthStart of an invested goal is what its holdings are worth today,
+// not when the month began. UnpricedSymbols are the holdings without a price,
+// which are not in it.
 type PlanGoal struct {
 	ID                         string    `json:"id"`
 	Name                       string    `json:"name"`
@@ -92,7 +98,7 @@ type PlanGoal struct {
 	Currency                   string    `json:"currency"`
 	TargetAmount               float64   `json:"targetAmount"`
 	TargetAmountInPlanCurrency float64   `json:"targetAmountInPlanCurrency"`
-	SavedAtMonthStart          float64   `json:"savedAtMonthStart"` // debt: paid off
+	SavedAtMonthStart          float64   `json:"savedAtMonthStart"` // debt: paid off; invested goal: worth today
 	LoggedThisMonth            float64   `json:"loggedThisMonth"`
 	TargetMonth                string    `json:"targetMonth"`
 	MonthsLeft                 int       `json:"monthsLeft"`
@@ -102,6 +108,7 @@ type PlanGoal struct {
 	ThisMonth                  *float64  `json:"thisMonth"`
 	FinishMonth                *string   `json:"finishMonth"`
 	Late                       *bool     `json:"late"`
+	UnpricedSymbols            []string  `json:"unpricedSymbols"`
 	IsEstimate                 bool      `json:"isEstimate"`
 	SuggestedPlace             *string   `json:"suggestedPlace,omitempty"`
 	HighestPrice               *float64  `json:"highestPrice"`
@@ -273,7 +280,7 @@ func (g *plannedGoal) dto() PlanGoal {
 		SavedAtMonthStart: g.saved, LoggedThisMonth: g.logged,
 		TargetMonth: g.targetMonth.String(), MonthsLeft: g.goal.months, DatePassed: g.datePassed,
 		Complete: g.goal.complete(), MonthlyNeed: g.goal.monthlyNeed(),
-		IsEstimate: goalKind(g.row.Kind) == kindInvest,
+		IsEstimate: goalKind(g.row.Kind) == kindInvest, UnpricedSymbols: orEmpty(g.unpriced),
 	}
 	if out.Complete {
 		late := false

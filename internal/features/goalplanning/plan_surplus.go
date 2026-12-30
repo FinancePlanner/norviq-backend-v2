@@ -25,10 +25,12 @@ const surplusMonths = 12
 // converter turns amounts into the plan's currency at one day's rates. It keeps
 // the rate of each currency, and which currencies had none.
 type converter struct {
-	rates fx.Rates
-	to    string
-	day   time.Time
-	seen  map[string]conversion // by currency as given
+	rates     fx.Rates
+	to        string
+	day       time.Time
+	seen      map[string]conversion // by currency as given
+	marked    []string              // missing as well, found out elsewhere
+	converted bool                  // an amount was converted elsewhere
 }
 
 // conversion is how one currency becomes the plan's.
@@ -81,8 +83,11 @@ func (c *converter) lookup(ctx context.Context, currency string) (conversion, er
 	return conversion{iso: iso, factor: rate.Value * unit}, nil
 }
 
-// markMissing puts currency, an ISO code, in missing.
-func (c *converter) markMissing(currency string) { c.seen[currency] = conversion{iso: currency} }
+// markMissing puts currencies, as ISO codes, in missing.
+func (c *converter) markMissing(currencies ...string) { c.marked = append(c.marked, currencies...) }
+
+// fresh is a converter like c that has converted nothing yet.
+func (c *converter) fresh() *converter { return newConverter(c.rates, c.to, c.day) }
 
 // missing lists the currencies that had no rate, sorted.
 func (c *converter) missing() []string {
@@ -91,6 +96,9 @@ func (c *converter) missing() []string {
 		if conv.factor == 0 {
 			codes[conv.iso] = struct{}{}
 		}
+	}
+	for _, code := range c.marked {
+		codes[code] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(codes))
 }
@@ -102,7 +110,7 @@ func (c *converter) approximate() bool {
 			return true
 		}
 	}
-	return false
+	return c.converted
 }
 
 // monthRecord is a finished month with at least one expense, in the plan's

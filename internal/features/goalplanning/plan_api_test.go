@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,6 +18,7 @@ import (
 
 	"norviq-api/internal/features/goalplanning"
 	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/server"
 	"norviq-api/internal/testutil"
 
@@ -44,21 +46,30 @@ type planAPI struct {
 // newPlanAPI knows the rates of usd US dollars and a euro, or none if it is "".
 func newPlanAPI(t *testing.T, usd string) *planAPI {
 	t.Helper()
+	return newPlanAPIWith(t, euroInDollars(usd))
+}
+
+func euroInDollars(usd string) fx.Rates {
 	var rows []fx.DailyRate
 	if usd != "" {
 		for day := setUpDay; day.Before(setUpDay.AddDate(0, 3, 0)); day = day.AddDate(0, 0, 1) {
 			rows = append(rows, fx.DailyRate{Date: day, Quote: "USD", Rate: usd})
 		}
 	}
-	return newPlanAPIWith(t, fx.Static(rows))
+	return fx.Static(rows)
 }
 
 func newPlanAPIWith(t *testing.T, rates fx.Rates) *planAPI {
 	t.Helper()
+	return newPlanAPIQuoting(t, stubQuotes{"VWCE": 150}, rates)
+}
+
+func newPlanAPIQuoting(t *testing.T, quotes goalplanning.Quoter, rates fx.Rates) *planAPI {
+	t.Helper()
 	a := &planAPI{env: &env{t: t}}
 	a.at(setUpDay)
 	a.App = testutil.NewApp(t, []server.Feature{goalplanning.Feature{
-		Quotes: stubQuotes{"VWCE": 150}, Rates: rates, Now: func() time.Time { return *a.now.Load() },
+		Quotes: quotes, Rates: rates, Now: func() time.Time { return *a.now.Load() },
 	}})
 	a.user, a.token = a.env.user("sarah")
 	return a
@@ -462,6 +473,11 @@ func TestPlanWithDebt(t *testing.T) {
 	if _, ok := raw[1]["suggestedPlace"]; ok {
 		t.Error("a debt has a suggested place")
 	}
+	for i, goal := range raw {
+		if string(goal["unpricedSymbols"]) != "[]" {
+			t.Errorf("goal %d: unpriced symbols %q, want []", i, goal["unpricedSymbols"])
+		}
+	}
 	if string(raw[1]["highestPrice"]) != "null" {
 		t.Errorf("a debt's highest price is %q, want null", raw[1]["highestPrice"])
 	}
@@ -599,9 +615,8 @@ func TestPlanEnteredIncomeNeedsNoSalary(t *testing.T) {
 
 func TestPlanInvestGoalIsAnEstimate(t *testing.T) {
 	a := entered(t, "", 500)
-	portfolio := a.portfolio(a.user, "World")
-	a.exec(`INSERT INTO stocks (id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, category, created_at)
-		VALUES ($1, $2, $3, 'VWCE', 10, 100, '2026-01-01', 'etf', '2026-01-01')`, uuid.New(), a.user, portfolio)
+	portfolio := a.list("World", "EUR")
+	a.holding(portfolio, "VWCE", "")
 	a.goal(by("2036-12-31", goalBody("Retirement", portfolio, 0.03, 0.02)))
 	g := goalsNamed(t, a.plan(), "Retirement")[0]
 	wantNumber(t, "value", &g.SavedAtMonthStart, 1500)
@@ -613,6 +628,252 @@ func TestPlanInvestGoalIsAnEstimate(t *testing.T) {
 	grown := math.Pow(1.06, 10)
 	need := (50000*math.Pow(1.02, 10) - 1500*grown) / ((grown - 1) / (math.Pow(1.06, 1.0/12) - 1))
 	wantNumber(t, "need", &g.MonthlyNeed, need)
+}
+
+// list is a portfolio in a currency of its own.
+func (a *planAPI) list(name, base string) uuid.UUID {
+	a.t.Helper()
+	id := a.portfolio(a.user, name)
+	a.exec(`UPDATE portfolio_lists SET base_currency = $2 WHERE id = $1`, id, base)
+	return id
+}
+
+// holding is ten shares bought at 100. currency may be "" for a holding that
+// has none stored.
+func (a *planAPI) holding(list uuid.UUID, symbol, currency string) {
+	a.t.Helper()
+	a.exec(`INSERT INTO stocks (id, user_id, portfolio_list_id, symbol, shares, buy_price, buy_date, category, currency, created_at)
+		VALUES ($1, $2, $3, $4, 10, 100, '2026-01-01', 'etf', NULLIF($5, ''), '2026-01-01')`, uuid.New(), a.user, list, symbol, currency)
+}
+
+func (a *planAPI) closed(symbol, day string, price float64, currency string) {
+	a.t.Helper()
+	a.exec(`INSERT INTO market_price_bars (instrument_key, date, open, high, low, close, adjusted_close, currency, provider)
+		VALUES ($1, $2::date, $3, $3, $3, $3, $3, $4, 'test')`, symbol, day, price, currency)
+}
+
+// invested is a goal in euros with share percent of each list.
+func (a *planAPI) invested(name string, share float64, lists ...uuid.UUID) string {
+	a.t.Helper()
+	body := by("2036-12-31", goalBody(name, uuid.Nil, 0, 0))
+	links := []any{}
+	for _, list := range lists {
+		links = append(links, map[string]any{"id": uuid.NewString(), "portfolioListId": list.String(), "allocationPercentage": share})
+	}
+	body["portfolioAllocations"] = links
+	return a.goal(body)
+}
+
+// VWCE has a quote of 150, and a euro buys 1.25 dollars.
+func TestPlanValuesInvestedGoals(t *testing.T) {
+	type outcome struct {
+		saved       float64
+		reason      string // the goal is left out
+		approximate bool
+		missing     []string
+		unpriced    []string
+	}
+	for _, tc := range []struct {
+		name  string
+		rates string // "": none, "off": conversion is off
+		share float64
+		setUp func(a *planAPI) []uuid.UUID
+		want  outcome
+	}{
+		{"dollars", "1.25", 100, func(a *planAPI) []uuid.UUID {
+			usd := a.list("World", "USD")
+			a.holding(usd, "VWCE", "")
+			return []uuid.UUID{usd}
+		}, outcome{saved: 1200, approximate: true}},
+		{"dollars without a rate", "", 100, func(a *planAPI) []uuid.UUID {
+			usd := a.list("World", "USD")
+			a.holding(usd, "VWCE", "")
+			return []uuid.UUID{usd}
+		}, outcome{reason: "no_exchange_rate", missing: []string{"USD"}}},
+		{"dollars without a price", "1.25", 100, func(a *planAPI) []uuid.UUID {
+			usd := a.list("World", "USD")
+			a.holding(usd, "NOPE", "")
+			return []uuid.UUID{usd}
+		}, outcome{reason: "no_price"}},
+		{"dollars without a price or a rate", "", 100, func(a *planAPI) []uuid.UUID {
+			usd := a.list("World", "USD")
+			a.holding(usd, "NOPE", "")
+			return []uuid.UUID{usd}
+		}, outcome{reason: "no_exchange_rate", missing: []string{"USD"}}},
+		{"a dollar holding in a euro list", "1.25", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "VWCE", "USD")
+			return []uuid.UUID{eur}
+		}, outcome{saved: 1200, approximate: true}},
+		{"a dollar holding in a euro list without a rate", "", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "VWCE", "USD")
+			a.closed("ACME", "2026-12-29", 90, "EUR")
+			a.holding(eur, "ACME", "EUR") // known, but part of the value is never shown
+			return []uuid.UUID{eur}
+		}, outcome{reason: "no_exchange_rate", missing: []string{"USD"}}},
+		{"a stored close", "1.25", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "ACME", "USD")
+			a.closed("ACME", "2026-12-28", 90, "USD")
+			return []uuid.UUID{eur}
+		}, outcome{saved: 720, approximate: true}},
+		{"one holding without a price", "", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "VWCE", "EUR")
+			a.holding(eur, "NOPE", "EUR")
+			return []uuid.UUID{eur}
+		}, outcome{saved: 1500, unpriced: []string{"NOPE"}}},
+		{"no holding with a price", "", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "NOPE", "EUR")
+			a.holding(eur, "NADA", "EUR")
+			return []uuid.UUID{eur}
+		}, outcome{reason: "no_price"}},
+		{"conversion off, one currency", "off", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "VWCE", "EUR")
+			return []uuid.UUID{eur}
+		}, outcome{saved: 1500}},
+		{"conversion off, no price", "off", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "VWCE", "EUR")
+			a.holding(eur, "NOPE", "EUR")
+			return []uuid.UUID{eur}
+		}, outcome{saved: 1500, unpriced: []string{"NOPE"}}},
+		{"conversion off, a dollar holding", "off", 100, func(a *planAPI) []uuid.UUID {
+			eur := a.list("World", "EUR")
+			a.holding(eur, "VWCE", "USD")
+			return []uuid.UUID{eur}
+		}, outcome{reason: "no_exchange_rate", missing: []string{"USD"}}},
+		{"conversion off, a dollar list", "off", 100, func(a *planAPI) []uuid.UUID {
+			usd := a.list("World", "USD")
+			a.holding(usd, "VWCE", "USD")
+			return []uuid.UUID{usd}
+		}, outcome{reason: "no_exchange_rate", missing: []string{"USD"}}},
+		{"half of a list", "1.25", 50, func(a *planAPI) []uuid.UUID {
+			usd := a.list("World", "USD")
+			a.holding(usd, "VWCE", "USD")
+			return []uuid.UUID{usd}
+		}, outcome{saved: 600, approximate: true}},
+		{"half of two lists", "1.25", 50, func(a *planAPI) []uuid.UUID {
+			usd, eur := a.list("World", "USD"), a.list("Europe", "EUR")
+			a.holding(usd, "VWCE", "USD")
+			a.holding(eur, "VWCE", "EUR")
+			a.holding(eur, "NOPE", "EUR")
+			a.holding(usd, "NOPE", "USD")
+			a.holding(usd, "NADA", "USD")
+			return []uuid.UUID{usd, eur}
+		}, outcome{saved: 1350, approximate: true, unpriced: []string{"NADA", "NOPE"}}},
+		{"a list without a currency", "1.25", 100, func(a *planAPI) []uuid.UUID {
+			none := a.list("World", "")
+			a.holding(none, "VWCE", "EUR")
+			return []uuid.UUID{none}
+		}, outcome{reason: "no_exchange_rate"}},
+		// goalBody starts with 10000.
+		{"an empty list", "", 100, func(a *planAPI) []uuid.UUID {
+			return []uuid.UUID{a.list("World", "USD")}
+		}, outcome{saved: 10000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var a *planAPI
+			if tc.rates == "off" {
+				a = newPlanAPIWith(t, fx.Passthrough{})
+			} else {
+				a = newPlanAPI(t, tc.rates)
+			}
+			a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+			id := a.invested("Retirement", tc.share, tc.setUp(a)...)
+			before := a.fingerprints()
+			p := a.plan()
+			a.expectNothingWritten(before)
+			wantList(t, "missing currencies", p.MissingCurrencies, tc.want.missing...)
+			if p.Approximate != tc.want.approximate {
+				t.Errorf("approximate %v, want %v", p.Approximate, tc.want.approximate)
+			}
+			if tc.want.reason != "" {
+				goalsNamed(t, p)
+				if len(p.LeftOut) != 1 || p.LeftOut[0] != (goalplanning.LeftOutGoal{ID: id, Name: "Retirement", Reason: tc.want.reason}) {
+					t.Errorf("left out %+v, want %s", p.LeftOut, tc.want.reason)
+				}
+				return
+			}
+			g := goalsNamed(t, p, "Retirement")[0]
+			wantNumber(t, "value", &g.SavedAtMonthStart, tc.want.saved)
+			wantList(t, "unpriced symbols", g.UnpricedSymbols, tc.want.unpriced...)
+			if g.UnpricedSymbols == nil || len(p.LeftOut) != 0 {
+				t.Errorf("unpriced symbols %v, left out %+v", g.UnpricedSymbols, p.LeftOut)
+			}
+		})
+	}
+}
+
+// Installed apps read the progress of a goal, which adds up as it always has.
+func TestProgressKeepsItsValueOfInvestedGoals(t *testing.T) {
+	a := entered(t, "1.25", 500)
+	usd := a.list("World", "USD")
+	a.holding(usd, "NOPE", "")
+	p := a.progress(a.token, a.invested("Retirement", 100, usd))
+	if p.CurrentValue != 1000 || !slices.Contains(p.Warnings, "Live price unavailable for NOPE; purchase price used.") {
+		t.Errorf("progress %+v", p)
+	}
+}
+
+// A goal that is left out changes nothing for the others, and the list keeps
+// the order of the dates.
+func TestPlanLeavesOutInvestedGoals(t *testing.T) {
+	a := entered(t, "1.25", 500)
+	a.grantPro(a.user)
+	yen, usd := a.list("Japan", "EUR"), a.list("World", "USD")
+	a.holding(yen, "VWCE", "JPY")
+	a.holding(usd, "NOPE", "USD")
+	a.invested("Yen", 100, yen)
+	a.at(setUpDay.Add(time.Minute))
+	francs := by("2036-12-31", savingsBody("Francs", 3000, 0))
+	francs["baseCurrency"] = "CHF"
+	a.goal(francs)
+	a.at(setUpDay.Add(2 * time.Minute))
+	a.invested("Unpriced", 100, usd)
+	a.at(setUpDay.Add(3 * time.Minute))
+	a.goal(by("2036-12-31", savingsBody("Japan", 1200, 0)))
+	p := a.plan()
+	goalsNamed(t, p, "Japan")
+	got := []string{}
+	for _, g := range p.LeftOut {
+		got = append(got, g.Name+": "+g.Reason)
+	}
+	wantList(t, "left out", got, "Yen: no_exchange_rate", "Francs: no_exchange_rate", "Unpriced: no_price")
+	wantList(t, "missing currencies", p.MissingCurrencies, "CHF", "JPY")
+	if p.Approximate {
+		t.Error("no amount of the plan was converted")
+	}
+	wantNumber(t, "need", p.Need, 10)
+}
+
+// batchQuotes has the batch call of the market data service.
+type batchQuotes struct{ stubQuotes }
+
+func (batchQuotes) Quote(context.Context, string) (marketdata.QuoteResponse, error) {
+	return marketdata.QuoteResponse{}, errors.New("one symbol at a time")
+}
+
+func (q batchQuotes) QuoteBatch(_ context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	var out marketdata.QuoteBatchResponse
+	for _, symbol := range symbols {
+		out.Quotes = append(out.Quotes, marketdata.QuoteResponse{Symbol: symbol, Currency: "USD", CurrentPrice: q.stubQuotes[symbol]})
+	}
+	return out, nil
+}
+
+func TestPlanAsksForAllQuotesAtOnce(t *testing.T) {
+	a := newPlanAPIQuoting(t, batchQuotes{stubQuotes{"VWCE": 150, "ACME": 50}}, euroInDollars("1.25"))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	eur := a.list("World", "EUR")
+	a.holding(eur, "VWCE", "")
+	a.holding(eur, "ACME", "")
+	a.invested("Retirement", 100, eur)
+	g := goalsNamed(t, a.plan(), "Retirement")[0]
+	wantNumber(t, "value", &g.SavedAtMonthStart, 1600)
 }
 
 func TestPlanSuggestedPlace(t *testing.T) {

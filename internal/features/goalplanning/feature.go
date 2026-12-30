@@ -16,6 +16,7 @@ import (
 
 	"norviq-api/internal/auth"
 	"norviq-api/internal/features/market"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/fx"
@@ -69,7 +70,10 @@ func (f Feature) service(d *server.Deps) (*service, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &service{db: d.DB, q: goalplanningdb.New(d.DB), quotes: quotes, rates: f.Rates, now: now}, nil
+	return &service{
+		db: d.DB, q: goalplanningdb.New(d.DB), quotes: quotes, rates: f.Rates, now: now,
+		valuation: portfolio.ValuationService{Quotes: quoteSource(quotes), Closes: portfolio.SnapshotValuator{DB: d.DB}, Logger: d.Logger},
+	}, nil
 }
 
 // Register implements server.Feature, mirroring GoalPlanningController.boot:

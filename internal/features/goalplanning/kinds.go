@@ -4,11 +4,17 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/marketdata"
+	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/goalplanningdb"
+	"norviq-api/internal/store/portfoliodb"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -221,6 +227,110 @@ func (s *service) goalValue(ctx context.Context, goal *goalplanningdb.FinancialG
 		return 0, nil, err
 	}
 	return s.currentValue(ctx, allocations, goal.StartingCapital, userID)
+}
+
+// singleQuotes is the batch call of a Quoter that has none. A symbol whose
+// quote fails is left out of the answer.
+type singleQuotes struct{ Quoter }
+
+func (q singleQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	var out marketdata.QuoteBatchResponse
+	for _, symbol := range symbols {
+		quote, err := q.Quote(ctx, symbol)
+		if err != nil {
+			continue
+		}
+		quote.Symbol = symbol
+		out.Quotes = append(out.Quotes, quote)
+	}
+	return out, nil
+}
+
+func quoteSource(quotes Quoter) portfolio.QuoteSource {
+	if batch, ok := quotes.(portfolio.QuoteSource); ok {
+		return batch
+	}
+	return singleQuotes{quotes}
+}
+
+// holdingsValue is what an invested goal is worth in the plan.
+type holdingsValue struct {
+	amount   float64
+	unpriced []string // held, but not in amount
+	leftOut  string   // the reason why the plan cannot count the goal
+}
+
+// investedValue is what the holdings behind goal are worth today, in the
+// currency of c. Unlike goalValue it never adds up two currencies, and never
+// takes what a holding cost for its price. Each portfolio is valued in its own
+// currency first, which is also that of a holding without one.
+func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, c *converter) (holdingsValue, error) {
+	allocations, err := s.allocationModels(ctx, goal)
+	if err != nil {
+		return holdingsValue{}, err
+	}
+	rates := c.rates
+	if !fx.Converting(rates) {
+		// Value adds up any currencies when conversion is off. These rates
+		// know no pair, so it can only add up one.
+		rates = fx.Static(nil)
+	}
+	var out holdingsValue
+	held, priced, noRate := false, false, false
+	for _, a := range allocations {
+		stocks, err := portfoliodb.New(s.db).StocksForUserList(ctx, portfoliodb.StocksForUserListParams{UserID: goal.UserID, PortfolioListID: a.PortfolioListID})
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		if !slices.ContainsFunc(stocks, func(st portfoliodb.Stock) bool { return st.Shares > 0 }) {
+			continue
+		}
+		stored, err := portfolios.PortfolioBaseCurrency(ctx, s.db, a.PortfolioListID)
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		base, _, ok := fx.Normalize(stored)
+		if !ok {
+			noRate = true
+			continue
+		}
+		if _, ok, err = c.into(ctx, 1, base); err != nil {
+			return holdingsValue{}, err
+		}
+		if !ok {
+			noRate = true
+			continue
+		}
+		v, err := s.valuation.Value(ctx, stocks, 0, base, rates, c.day)
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		if len(v.FxMissing) > 0 {
+			c.markMissing(v.FxMissing...)
+			noRate = true
+		}
+		c.converted = c.converted || v.Fx.Converted
+		held = held || len(v.Holdings)+len(v.Unpriced) > 0
+		priced = priced || len(v.Holdings) > 0
+		out.unpriced = append(out.unpriced, v.Unpriced...)
+		value, _, err := c.into(ctx, v.HoldingsMarketValue*a.AllocationPercentage/100, base)
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		out.amount += value
+	}
+	slices.Sort(out.unpriced)
+	out.unpriced = slices.Compact(out.unpriced)
+	switch {
+	case noRate:
+		out.leftOut = reasonNoRate
+	case held && !priced:
+		out.leftOut = reasonNoPrice
+	case !held:
+		// planGoals has the rate of the goal's own currency already.
+		out.amount, _, err = c.into(ctx, goal.StartingCapital, goal.BaseCurrency)
+	}
+	return out, err
 }
 
 // savedAmount is a savings goal's value: its starting amount plus the money

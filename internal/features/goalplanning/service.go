@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/fx"
@@ -36,11 +37,12 @@ type Resolver interface {
 
 // service is GoalPlanningService.
 type service struct {
-	db     *pgxpool.Pool
-	q      *goalplanningdb.Queries
-	quotes Quoter
-	rates  fx.Rates // nil: portfolio.RatesFor, new for every plan
-	now    func() time.Time
+	db        *pgxpool.Pool
+	q         *goalplanningdb.Queries
+	quotes    Quoter
+	valuation portfolio.ValuationService // for the plan; goalValue asks quotes itself
+	rates     fx.Rates                   // nil: portfolio.RatesFor, new for every plan
+	now       func() time.Time
 }
 
 // Validation failures of FinancialGoalInput.validate(). Vapor threw a plain

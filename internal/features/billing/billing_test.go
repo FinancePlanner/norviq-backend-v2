@@ -280,6 +280,15 @@ func (a *testApp) coupon(code, grant string, trialDays int, maxUses *int, extra 
 	}
 }
 
+// redeemLifetime makes a lifetime coupon and redeems it for user.
+func (a *testApp) redeemLifetime(user uuid.UUID) {
+	a.t.Helper()
+	a.coupon("FOREVER", "lifetime_pro", 0, intp(1), "")
+	if r := a.Do("POST", "/v1/billing/coupon/redeem", a.Token(user), map[string]string{"code": "FOREVER"}); r.Status != 200 {
+		a.t.Fatalf("%d %s", r.Status, r.Body)
+	}
+}
+
 func intp(v int) *int { return &v }
 
 func TestRedeemTrialCoupon(t *testing.T) {
@@ -526,6 +535,60 @@ func TestEmptyRestoreClearsEntitlement(t *testing.T) {
 	}
 	e := app.entitlementOf(user)
 	if app.count(`SELECT count(*) FROM subscriptions WHERE user_id = $1`, user) != 0 || e.Level != "free" || e.SubscriptionID != nil {
+		t.Fatalf("ent=%+v", e)
+	}
+}
+
+// A lifetime coupon is no RevenueCat purchase, so RevenueCat having nothing, or
+// an old subscription ending, says nothing about it.
+func TestLifetimeCouponSurvivesRestore(t *testing.T) {
+	past := strp(time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339))
+	cases := map[string]*subscriber{
+		"no purchases": {},
+		"expired subscription": {Subscriptions: map[string]rcSubscription{
+			"pro_monthly": {ExpiresDate: past, PurchaseDate: past},
+		}},
+	}
+	for name, sub := range cases {
+		t.Run(name, func(t *testing.T) {
+			app := newApp(t)
+			user := app.user("lifetime-restore")
+			app.redeemLifetime(user)
+			if err := syncSubscriber(app.ctx(), app.svc(), sub, user); err != nil {
+				t.Fatal(err)
+			}
+			if e := app.entitlementOf(user); e.Level != "pro" || e.SubscriptionID != nil {
+				t.Fatalf("ent=%+v", e)
+			}
+		})
+	}
+}
+
+// A user whom an earlier sync set to free gets Pro back with the next one.
+func TestRestoreBringsALifetimeCouponBack(t *testing.T) {
+	app := newApp(t)
+	user := app.user("lifetime-back")
+	app.redeemLifetime(user)
+	app.exec(`UPDATE entitlements SET level = 'free' WHERE user_id = $1`, user)
+	if err := syncSubscriber(app.ctx(), app.svc(), &subscriber{}, user); err != nil {
+		t.Fatal(err)
+	}
+	if e := app.entitlementOf(user); e.Level != "pro" {
+		t.Fatalf("ent=%+v", e)
+	}
+}
+
+func TestTrialCouponDoesNotSurviveRestoreAsPro(t *testing.T) {
+	app := newApp(t)
+	user := app.user("trial-restore")
+	app.coupon("TRIAL14", "trial", 14, nil, "")
+	if r := app.Do("POST", "/v1/billing/coupon/redeem", app.Token(user), map[string]string{"code": "TRIAL14"}); r.Status != 200 {
+		t.Fatalf("%d %s", r.Status, r.Body)
+	}
+	if err := syncSubscriber(app.ctx(), app.svc(), &subscriber{}, user); err != nil {
+		t.Fatal(err)
+	}
+	if e := app.entitlementOf(user); e.Level != "free" {
 		t.Fatalf("ent=%+v", e)
 	}
 }

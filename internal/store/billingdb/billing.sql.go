@@ -72,6 +72,22 @@ func (q *Queries) CouponRedemptionExists(ctx context.Context, arg CouponRedempti
 	return exists, err
 }
 
+const hasLifetimeCoupon = `-- name: HasLifetimeCoupon :one
+SELECT EXISTS (
+    SELECT 1
+    FROM coupon_redemptions r
+    JOIN coupons c ON c.id = r.coupon_id
+    WHERE r.user_id = $1 AND c.grant_type = 'lifetime_pro'
+)
+`
+
+func (q *Queries) HasLifetimeCoupon(ctx context.Context, userID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLifetimeCoupon, userID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertBillingEvent = `-- name: InsertBillingEvent :exec
 INSERT INTO billing_events (id, provider, provider_event_id, user_id, event_type, raw_payload, processed_at, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

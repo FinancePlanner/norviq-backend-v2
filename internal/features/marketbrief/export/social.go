@@ -69,7 +69,7 @@ func drawPortrait(s Surface, d Doc, l portraitLayout) {
 	left, right := margin, w-margin
 	width := right - left
 
-	headerBottom := drawHeader(s, left, right, l.top, l.logoH, l.brandSize, d.EditionName, l.editionSize)
+	headerBottom := drawHeader(s, right, l.top, l.logoH, l.brandSize, d.EditionName, l.editionSize)
 	footRule := drawFooter(s, d, left, right, l)
 
 	// Block heights, ink to ink. The content runs from the date's capitals to
@@ -170,13 +170,13 @@ func drawFooter(s Surface, d Doc, left, right float64, l portraitLayout) float64
 	return footRule
 }
 
-// drawHeader draws the symbol, the brand line and, when given, the edition
+// drawHeader draws, from the shared left margin, the symbol, the brand line and, when given, the edition
 // name right-aligned in gold over a gold rule. It returns the header's bottom.
-func drawHeader(s Surface, left, right, top, logoH, brandSize float64, edition string, editionSize float64) float64 {
-	lw := drawLogo(s, LogoDark, left, top, logoH)
+func drawHeader(s Surface, right, top, logoH, brandSize float64, edition string, editionSize float64) float64 {
+	lw := drawLogo(s, LogoDark, margin, top, logoH)
 	mid := top + float64(logoH/2)
 	brandBase := math.Round(mid + float64(brandSize*capHeight/2))
-	x := left + lw + math.Round(logoH*0.3)
+	x := margin + lw + math.Round(logoH*0.3)
 	name, rest, _ := strings.Cut(brandLabel, " · ")
 	x += trackedText(s, x, brandBase, SansSemiBold, brandSize, Dark.Text, name, AlignLeft)
 	x += float64(brandSize * 0.6)

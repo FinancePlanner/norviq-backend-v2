@@ -229,7 +229,7 @@ func shortName(name string) string {
 	}
 	for len(words) > 1 {
 		switch strings.ToLower(strings.Trim(words[len(words)-1], ".,")) {
-		case "inc", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "nv", "sa", "llc", "lp", "&", "and", "the", "/the":
+		case "inc", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "nv", "sa", "llc", "lp", "pbc", "&", "and", "the", "/the":
 			words = words[:len(words)-1]
 			continue
 		}

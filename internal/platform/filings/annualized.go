@@ -71,14 +71,15 @@ type history struct {
 // value is the latest amount filed for p: an earlier one may be restated.
 func (h history) value(p period) float64 { return h.by[p][len(h.by[p])-1].value }
 
-// amounts are a tag's amounts by period, from quarterly and annual reports.
+// amounts are a tag's amounts by period, from quarterly and annual
+// reports and from our prospectuses.
 func amounts(facts []fact) history {
 	facts = slices.Clone(facts)
 	slices.SortStableFunc(facts, func(a, b fact) int { return cmp.Compare(a.Filed, b.Filed) })
 	out := map[period][]report{}
 	for i := range facts {
 		f := &facts[i]
-		if !strings.HasPrefix(f.Form, "10-Q") && !strings.HasPrefix(f.Form, "10-K") {
+		if !strings.HasPrefix(f.Form, "10-Q") && !strings.HasPrefix(f.Form, "10-K") && f.Form != formProspectus {
 			continue
 		}
 		start, err1 := time.Parse(time.DateOnly, f.Start)

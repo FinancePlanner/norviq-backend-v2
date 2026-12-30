@@ -3,8 +3,10 @@ package marketdata
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -862,19 +864,17 @@ func (s *Service) BasicFinancials(ctx context.Context, rawSymbol string) (BasicF
 			return cached, nil
 		}
 	}
-	v, err, _ := s.basicFinancialsFlight.Do(providerName+":"+symbol, func() (any, error) {
-		// The first caller may leave while others wait for the same answer.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedFetchTimeout)
-		defer cancel()
-		return s.fetchBasicFinancials(ctx, symbol, providerName, key)
-	})
+	resp, err := s.sharedBasicFinancials(ctx, symbol, providerName)
 	if err == nil {
-		return v.(BasicFinancialsResponse), nil
+		return resp, nil
 	}
 	if existing != nil {
 		if cached, ok := decodePayload[BasicFinancialsResponse](existing.Payload); ok {
 			s.logger().Warn("market.basic-financials stale fallback", "symbol", symbol, "provider", providerName)
-			s.Cache.Set(ctx, key, cached, ttl)
+			// The provider did not fail when it is the caller that left.
+			if ctx.Err() == nil {
+				s.Cache.Set(ctx, key, cached, ttl)
+			}
 			return cached, nil
 		}
 	}
@@ -910,13 +910,38 @@ func (s *Service) RefreshBasicFinancials(ctx context.Context, rawSymbol string) 
 		return BasicFinancialsResponse{}, err
 	}
 	name := s.Provider.Name()
-	v, err, _ := s.basicFinancialsFlight.Do(name+":"+symbol, func() (any, error) {
-		return s.fetchBasicFinancials(ctx, symbol, name, "market:basic-financials:"+name+":"+symbol)
-	})
+	resp, err := s.sharedBasicFinancials(ctx, symbol, name)
 	if err != nil {
 		return BasicFinancialsResponse{}, mapProviderError(err, "basic financials")
 	}
-	return v.(BasicFinancialsResponse), nil
+	return resp, nil
+}
+
+// sharedBasicFinancials fetches once for all who ask at the same time. A
+// caller may leave: the others still get the answer.
+func (s *Service) sharedBasicFinancials(ctx context.Context, symbol, providerName string) (BasicFinancialsResponse, error) {
+	name := providerName + ":" + symbol
+	ch := s.basicFinancialsFlight.DoChan(name, func() (v any, err error) {
+		// DoChan re-raises a panic where nothing can recover it.
+		defer func() {
+			if p := recover(); p != nil {
+				s.logger().Error("market.basic-financials panicked", "symbol", symbol, "panic", p, "stack", string(debug.Stack()))
+				err = fmt.Errorf("basic financials: panic: %v", p)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedFetchTimeout)
+		defer cancel()
+		return s.fetchBasicFinancials(ctx, symbol, providerName, "market:basic-financials:"+name)
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return BasicFinancialsResponse{}, r.Err
+		}
+		return r.Val.(BasicFinancialsResponse), nil
+	case <-ctx.Done():
+		return BasicFinancialsResponse{}, ctx.Err()
+	}
 }
 
 func (s *Service) fetchBasicFinancials(ctx context.Context, symbol, providerName, key string) (BasicFinancialsResponse, error) {

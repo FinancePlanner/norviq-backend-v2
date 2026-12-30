@@ -128,7 +128,7 @@ func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 		for _, before := range h.periods {
 			if near(before.start, year.start, 5) && near(before.end, end.AddDate(-1, 0, 0), 10) &&
 				before.days() >= soFar.days()-8 && before.days() <= soFar.days()+8 {
-				if change := h.changeSince(before, h.filed(year)); change != 0 && change != h.changeIn(h.yearBefore(year), h.filed(year)) {
+				if h.mixed(before, year) {
 					return 0, false
 				}
 				return h.value(year) + h.value(soFar) - h.value(before), true
@@ -138,8 +138,29 @@ func (h history) twelveMonths(end time.Time) (v float64, ok bool) {
 	return 0, false
 }
 
-// filed is when p was last reported.
-func (h history) filed(p period) string { return h.by[p][len(h.by[p])-1].filed }
+// mixed reports that part, a part of year, was restated after year was filed,
+// and that year does not follow. It does when the same report restated the year
+// before it by about as much: 2% of the year is what may be left over.
+func (h history) mixed(part, year period) bool {
+	filed := h.by[year][len(h.by[year])-1].filed
+	then, now := h.by[part][0].value, h.value(part)
+	for _, r := range h.by[part] {
+		if r.filed <= filed {
+			then = r.value
+		}
+	}
+	// Rounding is no restatement.
+	if math.Abs(now-then) <= 0.01*max(math.Abs(now), math.Abs(then)) {
+		return false
+	}
+	reports := h.by[h.yearBefore(year)]
+	for i := 1; i < len(reports); i++ {
+		if from, to := reports[i-1].value, reports[i].value; reports[i].filed == filed && from != 0 && from != to {
+			return math.Abs(now-then*to/from) > 0.02*math.Abs(h.value(year))
+		}
+	}
+	return true
+}
 
 // yearBefore is the full year that ends where year starts; its zero value has
 // no amounts.
@@ -150,40 +171,6 @@ func (h history) yearBefore(year period) period {
 		}
 	}
 	return period{}
-}
-
-// changeSince says how p was restated after the day: 1 up, -1 down, 0 not.
-func (h history) changeSince(p period, day string) int {
-	reports := h.by[p]
-	if len(reports) == 0 {
-		return 0
-	}
-	then := reports[0].value
-	for _, r := range reports {
-		if r.filed <= day {
-			then = r.value
-		}
-	}
-	return change(then, h.value(p))
-}
-
-// changeIn says how the report of the day restated p.
-func (h history) changeIn(p period, day string) int {
-	reports := h.by[p]
-	for i := 1; i < len(reports); i++ {
-		if reports[i].filed == day {
-			return change(reports[i-1].value, reports[i].value)
-		}
-	}
-	return 0
-}
-
-// change leaves out what rounding does.
-func change(from, to float64) int {
-	if math.Abs(to-from) <= 0.01*max(math.Abs(to), math.Abs(from)) {
-		return 0
-	}
-	return cmp.Compare(to, from)
 }
 
 // Amount is what a company states under one tag for the twelve months to

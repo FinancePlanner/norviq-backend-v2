@@ -58,15 +58,15 @@ func TestTwelveMonths(t *testing.T) {
 		// Sold before the annual report: that one has the year without the unit,
 		// and the year before restated the same way.
 		"a year that was filed without the unit": {
-			append(year(), again(180),
+			append(year(), again(206),
 				fact{Start: "2024-01-01", End: "2024-12-31", Value: 380, Form: "10-K", Filed: "2024-12-31"},
 				fact{Start: "2024-01-01", End: "2024-12-31", Value: 280, Form: "10-K", Filed: "2025-12-31"}),
-			"2026-09-30", 400 + 420 - 180, true,
+			"2026-09-30", 400 + 420 - 206, true,
 		},
-		"last year's part without a unit": {append(year(), again(180)), "2026-09-30", 0, false},
+		"last year's part without a unit": {append(year(), again(206)), "2026-09-30", 0, false},
 		"and the year without it": {
-			append(year(), again(180), fact{Start: "2025-01-01", End: "2025-12-31", Value: 270, Form: "10-K/A", Filed: "2026-11-20"}),
-			"2026-09-30", 270 + 420 - 180, true,
+			append(year(), again(206), fact{Start: "2025-01-01", End: "2025-12-31", Value: 270, Form: "10-K/A", Filed: "2026-11-20"}),
+			"2026-09-30", 270 + 420 - 206, true,
 		},
 		"other forms do not count": {
 			append(year(), fact{Start: "2025-01-01", End: "2025-12-31", Value: 1, Form: "8-K", Filed: "2026-10-05"}),
@@ -76,6 +76,13 @@ func TestTwelveMonths(t *testing.T) {
 		"a retail calendar": {[]fact{
 			k("2025-02-02", "2026-01-31", 100), q("2025-02-02", "2025-11-01", 70), q("2026-02-01", "2026-10-31", 80),
 		}, "2026-10-31", 110, true},
+		// The annual report left out one unit, and another one was sold later.
+		"a second unit": {
+			append(year(), again(157),
+				fact{Start: "2024-01-01", End: "2024-12-31", Value: 480, Form: "10-K", Filed: "2024-12-31"},
+				fact{Start: "2024-01-01", End: "2024-12-31", Value: 380, Form: "10-K", Filed: "2025-12-31"}),
+			"2026-09-30", 0, false,
+		},
 		"a loss": {[]fact{
 			k("2025-01-01", "2025-12-31", -40), q("2025-01-01", "2025-03-31", -15), q("2026-01-01", "2026-03-31", -5),
 		}, "2026-03-31", -30, true},

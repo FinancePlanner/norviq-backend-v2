@@ -11728,7 +11728,7 @@ components:
         baseline: { type: number, nullable: true, description: Monthly recurring amount in the plan currency; null without an active recurring plan }
         multiplier: { type: number, description: "Multiplier of the capped zone; 1 when there is no ready zone" }
         wanted: { type: number, nullable: true, description: baseline times multiplier }
-        amount: { type: number, nullable: true, description: wanted, scaled down when the plan exceeds the surplus }
+        amount: { type: number, nullable: true, description: "wanted, scaled down when the plan exceeds the surplus" }
         shares: { type: number, nullable: true, description: Share equivalent of amount at the last price }
         price: { type: number, nullable: true, description: Last price in priceCurrency }
         priceCurrency: { type: string, nullable: true }
@@ -11782,7 +11782,7 @@ components:
       type: object
       required: [code, expiresAt, deepLink]
       properties:
-        code: { type: string, description: Single-use pairing code, shown once }
+        code: { type: string, description: "Single-use pairing code, shown once" }
         expiresAt: { type: string, format: date-time }
         deepLink: { type: string, description: 'https://t.me/<bot>?start=<code>' }
     TelegramPreferenceItem:
@@ -13944,7 +13944,7 @@ components:
       type: object
       required: [id, symbol, name, sector, price, returns, sparkline7d]
       properties:
-        id: {type: string, description: Provider id, e.g. bitcoin}
+        id: {type: string, description: "Provider id, e.g. bitcoin"}
         symbol: {type: string, example: BTC}
         fmpSymbol: {type: string, nullable: true, example: BTCUSD, description: Set when detail charts are available}
         name: {type: string}

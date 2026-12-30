@@ -1174,6 +1174,58 @@ func TestPlanPricesHoldingsNextToAnUnknownSymbol(t *testing.T) {
 	wantList(t, "unpriced symbols", g.UnpricedSymbols, "NOPE")
 }
 
+// countedQuotes counts how often it is asked for each symbol, in a batch or alone.
+type countedQuotes struct {
+	strictBatch
+	mu    sync.Mutex
+	alone map[string]int
+	batch map[string]int
+}
+
+func (q *countedQuotes) Quote(ctx context.Context, symbol string) (marketdata.QuoteResponse, error) {
+	q.mu.Lock()
+	q.alone[symbol]++
+	q.mu.Unlock()
+	return q.strictBatch.Quote(ctx, symbol)
+}
+
+func (q *countedQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	for _, symbol := range symbols {
+		q.batch[symbol]++
+	}
+	return q.strictBatch.QuoteBatch(ctx, symbols)
+}
+
+func TestPlanAsksForAnUnknownSymbolOnce(t *testing.T) {
+	quotes := &countedQuotes{strictBatch: strictBatch{stubQuotes{"VWCE": 150, "ACME": 50}}, alone: map[string]int{}, batch: map[string]int{}}
+	a := newPlanAPIQuoting(t, quotes, fx.Static(nil))
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 500})
+	a.env.grantPro(a.user)
+	for i, name := range []string{"World", "Tech", "Growth"} {
+		list := a.list(name, "EUR")
+		a.holding(list, "NOPE", "EUR")
+		a.holding(list, "VWCE", "EUR")
+		if name == "Growth" {
+			a.holding(list, "ACME", "EUR")
+		}
+		a.goal(by(fmt.Sprintf("%d-12-31", 2030+i), goalBody(name, list, 0, 0)))
+	}
+	for plan := 1; plan <= 2; plan++ { // the next plan tries again
+		p := a.plan()
+		for _, g := range goalsNamed(t, p, "World", "Tech", "Growth") {
+			value := 1500.0
+			if g.Name == "Growth" {
+				value = 2000
+			}
+			wantNumber(t, g.Name, &g.SavedAtMonthStart, value)
+			wantList(t, g.Name+" unpriced", g.UnpricedSymbols, "NOPE")
+		}
+		if quotes.alone["NOPE"] != plan || quotes.batch["NOPE"] != plan {
+			t.Errorf("after plan %d: asked for NOPE %d times alone and %d in a batch", plan, quotes.alone["NOPE"], quotes.batch["NOPE"])
+		}
+	}
+}
+
 func TestPlanSuggestedPlace(t *testing.T) {
 	a := entered(t, "", 500)
 	a.goal(by("2031-11-30", savingsBody("59 months", 5000, 0)))

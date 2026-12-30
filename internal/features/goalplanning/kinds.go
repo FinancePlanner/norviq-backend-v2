@@ -232,39 +232,80 @@ func (s *service) goalValue(ctx context.Context, goal *goalplanningdb.FinancialG
 }
 
 // Asking for quotes one symbol at a time is slower than the batch call and can
-// come on top of it, so it is limited. What has no quote by then counts as
-// unpriced, unless there is a stored close.
+// come on top of it, so it is limited, for a whole plan. What has no quote by
+// then counts as unpriced, unless there is a stored close.
 const (
 	singleQuotesAtOnce  = 10
 	singleQuotesTimeout = 5 * time.Second
 )
 
-// planQuotes is the batch call of a Quoter. A Quoter's own fails as a whole
-// when one symbol fails. Then, and when it has none, each symbol is asked for
-// by itself and those that fail are left out of the answer.
+// planQuotes is the batch call of a Quoter, for one plan. A Quoter's own fails
+// as a whole when one symbol fails. Then, and when it has none, each symbol is
+// asked for by itself and those that fail are left out of the answer. The other
+// portfolios of the plan do not ask for any of them again.
 type planQuotes struct {
 	Quoter
-	logger *slog.Logger
+	logger   *slog.Logger
+	single   map[string]*marketdata.QuoteResponse // by symbol asked for by itself; nil: it failed
+	deadline time.Time                            // for all of single, set by the first
 }
 
-func (q planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	var out marketdata.QuoteBatchResponse
+	var unknown []string
+	for _, symbol := range symbols {
+		if quote, asked := q.single[symbol]; !asked {
+			unknown = append(unknown, symbol)
+		} else if quote != nil {
+			out.Quotes = append(out.Quotes, *quote)
+		}
+	}
+	if len(unknown) == 0 {
+		return out, nil
+	}
 	if source, ok := q.Quoter.(portfolio.QuoteSource); ok {
-		batch, err := source.QuoteBatch(ctx, symbols)
-		if err == nil || ctx.Err() != nil {
+		batch, err := source.QuoteBatch(ctx, unknown)
+		if err == nil {
+			out.Quotes = append(out.Quotes, batch.Quotes...)
+			return out, nil
+		}
+		if ctx.Err() != nil {
 			return batch, err
 		}
-		q.logger.Warn("goal plan: quote batch failed, asking per symbol", "symbols", len(symbols), "error", err)
+		q.logger.Warn("goal plan: quote batch failed, asking per symbol", "symbols", len(unknown), "error", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, singleQuotesTimeout)
+	q.askEach(ctx, unknown)
+	for _, symbol := range unknown {
+		if quote := q.single[symbol]; quote != nil {
+			out.Quotes = append(out.Quotes, *quote)
+		}
+	}
+	return out, nil
+}
+
+// askEach puts the quotes of symbols in single, as far as there is time.
+func (q *planQuotes) askEach(ctx context.Context, symbols []string) {
+	if q.single == nil {
+		q.single = map[string]*marketdata.QuoteResponse{}
+	}
+	var cancel context.CancelFunc
+	if q.deadline.IsZero() {
+		ctx, cancel = context.WithTimeout(ctx, singleQuotesTimeout)
+		q.deadline, _ = ctx.Deadline()
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, q.deadline)
+	}
 	defer cancel()
 	quotes := make([]*marketdata.QuoteResponse, len(symbols))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, singleQuotesAtOnce)
+	asked := 0
 	for i, symbol := range symbols {
 		slots <- struct{}{}
 		if ctx.Err() != nil {
 			break
 		}
+		asked++
 		wg.Go(func() {
 			defer func() { <-slots }()
 			if quote, err := q.Quote(ctx, symbol); err == nil {
@@ -274,13 +315,9 @@ func (q planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdat
 		})
 	}
 	wg.Wait()
-	var out marketdata.QuoteBatchResponse
-	for _, quote := range quotes {
-		if quote != nil {
-			out.Quotes = append(out.Quotes, *quote)
-		}
+	for i, symbol := range symbols[:asked] {
+		q.single[symbol] = quotes[i]
 	}
-	return out, nil
 }
 
 // holdingsValue is what an invested goal is worth in the plan.
@@ -293,9 +330,9 @@ type holdingsValue struct {
 // investedValue is what the holdings behind goal are worth today, in the
 // currency of c. Unlike goalValue it never adds up two currencies, and never
 // takes what a holding cost for its price. An amount that is too large is
-// errAmountTooLarge. Each portfolio is valued in its own
-// currency first, which is also that of a holding without one.
-func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, c *converter) (holdingsValue, error) {
+// errAmountTooLarge. Each portfolio is valued in its own currency first, which
+// is also that of a holding without one.
+func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, valuation portfolio.ValuationService, c *converter) (holdingsValue, error) {
 	allocations, err := s.allocationModels(ctx, goal)
 	if err != nil {
 		return holdingsValue{}, err
@@ -332,7 +369,7 @@ func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.Financ
 			noRate = true
 			continue
 		}
-		v, err := s.valuation.Value(ctx, stocks, 0, base, rates, c.day)
+		v, err := valuation.Value(ctx, stocks, 0, base, rates, c.day)
 		if err != nil {
 			return holdingsValue{}, err
 		}

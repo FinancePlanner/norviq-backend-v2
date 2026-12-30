@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -47,8 +48,12 @@ func (q *slowQuotes) Quote(ctx context.Context, symbol string) (marketdata.Quote
 	}
 }
 
+func quotesOfPlan(quotes Quoter) *planQuotes {
+	return &planQuotes{Quoter: quotes, logger: slog.New(slog.DiscardHandler)}
+}
+
 func askAll(ctx context.Context, quotes Quoter, symbols []string) (marketdata.QuoteBatchResponse, error) {
-	return planQuotes{quotes, slog.New(slog.DiscardHandler)}.QuoteBatch(ctx, symbols)
+	return quotesOfPlan(quotes).QuoteBatch(ctx, symbols)
 }
 
 // Asking per symbol adds seconds to a request at most, however many symbols
@@ -88,6 +93,40 @@ func TestSingleQuotesAreBounded(t *testing.T) {
 		}
 		if took := time.Since(start); took != singleQuotesTimeout || quotes.asked == 100 {
 			t.Errorf("100 symbols took %v, and %d were asked for", took, quotes.asked)
+		}
+	})
+}
+
+// The portfolios of a plan are valued one after the other. The limit is for all
+// of them together, and what was asked for once is not asked for again.
+func TestSingleQuotesAreBoundedPerPlan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		quotes := &slowQuotes{}
+		plan := quotesOfPlan(quotes)
+		start := time.Now()
+		for i, tc := range []struct {
+			symbols []string
+			asked   int // in all, by then
+			quoted  []string
+			took    time.Duration // in all, by then
+		}{
+			{[]string{"A", "B"}, 2, []string{"A", "B"}, time.Second},
+			{[]string{"A", "SLOW", "C"}, 4, []string{"A", "C"}, singleQuotesTimeout},
+			{[]string{"SLOW", "B"}, 4, []string{"B"}, singleQuotesTimeout},
+			{[]string{"SLOW", "C", "D"}, 4, []string{"C"}, singleQuotesTimeout}, // no time is left for D
+		} {
+			batch, err := plan.QuoteBatch(t.Context(), tc.symbols)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var quoted []string
+			for _, q := range batch.Quotes {
+				quoted = append(quoted, q.Symbol)
+			}
+			if !slices.Equal(quoted, tc.quoted) || quotes.asked != tc.asked || time.Since(start) != tc.took {
+				t.Errorf("portfolio %d: quotes for %v, %d asked for, after %v; want %v, %d, %v",
+					i+1, quoted, quotes.asked, time.Since(start), tc.quoted, tc.asked, tc.took)
+			}
 		}
 	})
 }

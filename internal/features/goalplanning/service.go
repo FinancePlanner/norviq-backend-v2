@@ -40,7 +40,7 @@ type service struct {
 	db        *pgxpool.Pool
 	q         *goalplanningdb.Queries
 	quotes    Quoter
-	valuation portfolio.ValuationService // for the plan; goalValue asks quotes itself
+	valuation portfolio.ValuationService // for the plan, which adds Quotes; goalValue asks quotes itself
 	rates     fx.Rates                   // nil: portfolio.RatesFor, new for every plan
 	now       func() time.Time
 }

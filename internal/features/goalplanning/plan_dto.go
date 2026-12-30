@@ -81,6 +81,7 @@ type RealNumber struct {
 // PlanGoal is an active goal in the plan. TargetAmount and HighestPrice are in
 // the goal's own currency. ThisMonth, FinishMonth, Late, HighestPrice and
 // EarliestMonth are null while the money available is unknown.
+// A complete goal is never late, whatever the money available.
 // FinishMonth is also null for a complete goal and for one with no finish in
 // sight, HighestPrice for a debt, and HighestPrice and EarliestMonth when that
 // change alone cannot make the plan work.
@@ -269,6 +270,10 @@ func (g *plannedGoal) dto() PlanGoal {
 		TargetMonth: g.targetMonth.String(), MonthsLeft: g.goal.months, DatePassed: g.datePassed,
 		Complete: g.goal.complete(), MonthlyNeed: g.goal.monthlyNeed(),
 		IsEstimate: goalKind(g.row.Kind) == kindInvest,
+	}
+	if out.Complete {
+		late := false
+		out.Late = &late
 	}
 	if g.goal.kind == planDebt {
 		out.Debt = g.goal.debtDTO()

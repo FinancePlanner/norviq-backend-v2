@@ -44,16 +44,21 @@ type planAPI struct {
 // newPlanAPI knows the rates of usd US dollars and a euro, or none if it is "".
 func newPlanAPI(t *testing.T, usd string) *planAPI {
 	t.Helper()
-	a := &planAPI{env: &env{t: t}}
-	a.at(setUpDay)
 	var rows []fx.DailyRate
 	if usd != "" {
 		for day := setUpDay; day.Before(setUpDay.AddDate(0, 3, 0)); day = day.AddDate(0, 0, 1) {
 			rows = append(rows, fx.DailyRate{Date: day, Quote: "USD", Rate: usd})
 		}
 	}
+	return newPlanAPIWith(t, fx.Static(rows))
+}
+
+func newPlanAPIWith(t *testing.T, rates fx.Rates) *planAPI {
+	t.Helper()
+	a := &planAPI{env: &env{t: t}}
+	a.at(setUpDay)
 	a.App = testutil.NewApp(t, []server.Feature{goalplanning.Feature{
-		Quotes: stubQuotes{"VWCE": 150}, Rates: fx.Static(rows), Now: func() time.Time { return *a.now.Load() },
+		Quotes: stubQuotes{"VWCE": 150}, Rates: rates, Now: func() time.Time { return *a.now.Load() },
 	}})
 	a.user, a.token = a.env.user("sarah")
 	return a
@@ -657,6 +662,15 @@ func TestPlanCompleteGoal(t *testing.T) {
 	wantText(t, "late", g.Late, "false")
 	wantNumber(t, "need", p.Need, 0)
 	wantText(t, "coverage", p.CoveragePercent, "100")
+
+	// It is as complete while the money available is unknown.
+	p = a.save(map[string]any{})
+	g = goalsNamed(t, p, "Japan")[0]
+	if !g.Complete || p.Available != nil {
+		t.Errorf("available %s, goal %+v", text(p.Available), g)
+	}
+	wantText(t, "finish, money unknown", g.FinishMonth, "null")
+	wantText(t, "late, money unknown", g.Late, "false")
 }
 
 func TestPlanOrder(t *testing.T) {
@@ -810,10 +824,7 @@ func TestPlanCurrency(t *testing.T) {
 // Without Feature.Rates the plan reads the stored rates, anew for every request.
 func TestPlanReadsTheStoredRates(t *testing.T) {
 	t.Setenv("FX_VALUATION_ENABLED", "true")
-	a := &planAPI{env: &env{t: t}}
-	a.at(setUpDay)
-	a.App = testutil.NewApp(t, []server.Feature{goalplanning.Feature{Quotes: stubQuotes{}, Now: func() time.Time { return *a.now.Load() }}})
-	a.user, a.token = a.env.user("rates")
+	a := newPlanAPIWith(t, nil)
 	body := by("2027-12-31", savingsBody("New York", 12500, 0))
 	body["baseCurrency"] = "USD"
 	a.goal(body)
@@ -823,15 +834,43 @@ func TestPlanReadsTheStoredRates(t *testing.T) {
 	wantNumber(t, "target in euros", &g.TargetAmountInPlanCurrency, 10000)
 }
 
-func TestPlanSettingsWithoutARate(t *testing.T) {
-	a := newPlanAPI(t, "")
-	a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2000, "extraPerMonth": 100})
-	a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
-	p := a.plan()
-	wantList(t, "missing currencies", p.MissingCurrencies, "EUR")
-	wantText(t, "income", p.RealNumber.MonthlyIncome, "null")
-	wantText(t, "available", p.Available, "null")
-	wantNumber(t, "extra", &p.ExtraPerMonth, 0)
+// A chosen currency the settings cannot be converted to never costs the user
+// their figures: the plan stays in the currency of the settings.
+func TestPlanKeepsItsFiguresWithoutARate(t *testing.T) {
+	for name, rates := range map[string]fx.Rates{"no rate": fx.Static(nil), "conversion off": fx.Passthrough{}} {
+		t.Run(name, func(t *testing.T) {
+			a := newPlanAPIWith(t, rates)
+			a.save(map[string]any{"monthlyIncome": 3000, "monthlySpending": 2000, "guess": 1200, "extraPerMonth": 100})
+			a.exec(`UPDATE users SET display_currency = 'USD' WHERE id = $1`, a.user)
+			a.atDay("2027-01-20")
+			check := func(what string, p goalplanning.Plan, extra float64) {
+				t.Helper()
+				if p.Currency != "EUR" || p.Approximate {
+					t.Errorf("%s: currency %s, approximate %v", what, p.Currency, p.Approximate)
+				}
+				wantList(t, what+": missing currencies", p.MissingCurrencies, "USD")
+				wantNumber(t, what+": income", p.RealNumber.MonthlyIncome, 3000)
+				wantText(t, what+": confirmed", p.RealNumber.IncomeConfirmedAt, "2026-12-30T12:00:00Z")
+				wantNumber(t, what+": spending", p.RealNumber.MonthlySpending, 2000)
+				wantNumber(t, what+": guess", p.RealNumber.Guess, 1200)
+				wantNumber(t, what+": extra", &p.ExtraPerMonth, extra)
+				wantNumber(t, what+": available", p.Available, 1000+extra)
+			}
+			p := a.plan()
+			check("GET", p, 100)
+			check("preview", a.preview(map[string]any{"settings": map[string]any{"extraPerMonth": 300}}), 300)
+			check("PUT", a.save(map[string]any{
+				"monthlyIncome": p.RealNumber.MonthlyIncome, "monthlySpending": p.RealNumber.MonthlySpending,
+				"guess": p.RealNumber.Guess, "extraPerMonth": p.ExtraPerMonth,
+			}), 100)
+			check("GET after PUT", a.plan(), 100)
+
+			var currency string
+			if err := a.Deps.DB.QueryRow(context.Background(), `SELECT currency FROM money_plan_settings WHERE user_id = $1`, a.user).Scan(&currency); err != nil || currency != "EUR" {
+				t.Errorf("stored in %q, %v", currency, err)
+			}
+		})
+	}
 }
 
 func TestSettings(t *testing.T) {
@@ -896,10 +935,14 @@ func TestSettings(t *testing.T) {
 		t.Error("does not ask again after 13 months")
 	}
 
-	// Clearing the income changes it too.
+	// Without an income of the user's own there is nothing confirmed.
 	a.atDay("2028-04-12")
+	a.save(map[string]any{"monthlyIncome": 3100, "confirmIncome": true})
 	p = a.save(map[string]any{})
-	wantText(t, "after clearing the income", p.RealNumber.IncomeConfirmedAt, "2028-04-12T12:00:00Z")
+	wantText(t, "after clearing the income", p.RealNumber.IncomeConfirmedAt, "null")
+	if !p.RealNumber.AskIncomeAgain {
+		t.Error("does not ask for a cleared income")
+	}
 
 	var created, updated time.Time
 	if err := a.Deps.DB.QueryRow(context.Background(), `SELECT created_at, updated_at FROM money_plan_settings WHERE user_id = $1`, a.user).Scan(&created, &updated); err != nil {
@@ -910,11 +953,23 @@ func TestSettings(t *testing.T) {
 	}
 }
 
-// The salary of the budget can be confirmed without typing it in.
+// The user confirms the figure they saw, so they send it.
 func TestConfirmTheBudgetsIncome(t *testing.T) {
 	a, _, _ := sarah(t)
-	p := a.save(map[string]any{"confirmIncome": true})
+	for method, path := range map[string]string{http.MethodPut: settingsPath, http.MethodPost: previewPath} {
+		var body any = map[string]any{"confirmIncome": true}
+		if path == previewPath {
+			body = map[string]any{"settings": body}
+		}
+		expectStatus(t, a.Do(method, path, a.token, body), http.StatusUnprocessableEntity, "Send the monthly income you confirm")
+	}
+	// Saving something else confirms nothing.
+	p := a.save(map[string]any{"guess": 600})
 	wantText(t, "source", p.RealNumber.IncomeSource, "budget")
+	wantText(t, "confirmed", p.RealNumber.IncomeConfirmedAt, "null")
+
+	p = a.save(map[string]any{"monthlyIncome": 3260, "confirmIncome": true})
+	wantText(t, "source", p.RealNumber.IncomeSource, "entered")
 	wantText(t, "confirmed", p.RealNumber.IncomeConfirmedAt, "2026-12-30T12:00:00Z")
 	if p.RealNumber.AskIncomeAgain {
 		t.Error("asks again right after")

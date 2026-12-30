@@ -81,6 +81,9 @@ func (c *converter) lookup(ctx context.Context, currency string) (conversion, er
 	return conversion{iso: iso, factor: rate.Value * unit}, nil
 }
 
+// markMissing puts currency, an ISO code, in missing.
+func (c *converter) markMissing(currency string) { c.seen[currency] = conversion{iso: currency} }
+
 // missing lists the currencies that had no rate, sorted.
 func (c *converter) missing() []string {
 	codes := map[string]struct{}{}

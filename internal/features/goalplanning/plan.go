@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"norviq-api/internal/apijson"
 	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/goalplanningdb"
 
@@ -30,9 +32,6 @@ const (
 	monthsToInvest = 60
 	// incomeConfirmedMonths is how long a confirmed income is trusted.
 	incomeConfirmedMonths = 12
-	// lastDebtPaymentDay is the last day of a month on which a debt's balance
-	// is taken to be from before that month's payment.
-	lastDebtPaymentDay = 15
 )
 
 // planChanges is what a preview changes. Only what is present changes.
@@ -61,6 +60,10 @@ func (b *planBasis) openMonth() calendarMonth {
 // them. The plan's currency is the display currency the user chose, else the
 // one of the settings. Only a user with neither gets a currency that can
 // depend on the request, so that every client shows the same plan.
+//
+// Without a rate between the two, the plan stays in the currency of the
+// settings and the chosen one is missing. Saved figures would be unknown
+// otherwise, and a client that sends back what it was shown would erase them.
 func (s *service) loadPlanBasis(ctx context.Context, userID uuid.UUID, acceptLanguage string) (planBasis, error) {
 	b := planBasis{userID: userID, now: s.now()}
 	currency, source, err := portfolio.ResolveDisplayCurrency(ctx, s.db, userID, acceptLanguage)
@@ -86,33 +89,45 @@ func (s *service) loadPlanBasis(ctx context.Context, userID uuid.UUID, acceptLan
 		// The store of rates keeps what it has read, so it lives for one plan.
 		rates = portfolio.RatesFor(s.db)
 	}
-	b.convert = newConverter(rates, currency, b.now)
+	_, ok, err := newConverter(rates, currency, b.now).into(ctx, 1, b.settings.Currency)
+	if err != nil {
+		return planBasis{}, err
+	}
+	if ok {
+		b.convert = newConverter(rates, currency, b.now)
+		return b, nil
+	}
+	b.convert = newConverter(rates, b.settings.Currency, b.now)
+	b.convert.markMissing(currency)
 	return b, nil
 }
 
 // apply joins the stored settings and in, and leaves them in the plan's
 // currency. With keep, what is absent in in stays as it is. Without, the absent
-// amounts are cleared. A stored amount in a currency without a rate is unknown.
+// amounts are cleared. Only an income of the user's own is ever confirmed.
 func (b *planBasis) apply(ctx context.Context, in *planSettingsInput, keep bool) error {
 	for _, amount := range []*float64{in.MonthlyIncome, in.MonthlySpending, in.Guess, in.ExtraPerMonth} {
 		if amount != nil && !within(*amount, 0, maximumAmount) {
 			return httpx.Unprocessable("An amount of the plan is out of range")
 		}
 	}
+	confirmed := in.ConfirmIncome != nil && *in.ConfirmIncome
+	if confirmed && in.MonthlyIncome == nil {
+		return httpx.Unprocessable("Send the monthly income you confirm")
+	}
 	stored := b.settings
 	b.settings.Currency = b.convert.to
 
-	if in.MonthlyIncome != nil || !keep {
-		changed, err := b.incomeChanged(ctx, stored.IncomeMonthly, stored.Currency, in.MonthlyIncome)
+	if in.MonthlyIncome != nil {
+		changed, err := b.incomeChanged(ctx, stored.IncomeMonthly, stored.Currency, *in.MonthlyIncome)
 		if err != nil {
 			return err
 		}
-		if changed {
+		if changed || confirmed {
 			b.settings.IncomeConfirmedAt = &b.now
 		}
-	}
-	if in.ConfirmIncome != nil && *in.ConfirmIncome {
-		b.settings.IncomeConfirmedAt = &b.now
+	} else if !keep {
+		b.settings.IncomeConfirmedAt = nil
 	}
 
 	var extra *float64
@@ -154,27 +169,31 @@ func (b *planBasis) apply(ctx context.Context, in *planSettingsInput, keep bool)
 
 // incomeChanged compares the stored income with a new one in the plan's
 // currency. Sending back the income the plan reported is no change.
-func (b *planBasis) incomeChanged(ctx context.Context, stored *float64, currency string, income *float64) (bool, error) {
-	if stored == nil || income == nil {
-		return stored != income, nil
+func (b *planBasis) incomeChanged(ctx context.Context, stored *float64, currency string, income float64) (bool, error) {
+	if stored == nil {
+		return true, nil
 	}
 	// With a converter of its own, because the plan may not use the old income.
 	old, err := convertStored(ctx, newConverter(b.convert.rates, b.convert.to, b.now), stored, currency)
 	if err != nil {
 		return false, err
 	}
-	return old == nil || math.Abs(*old-*income) > 0.005, nil
+	return math.Abs(*old-income) > 0.005, nil
 }
 
 // convertStored is a stored amount in the plan's currency, or nil when there is
-// none or no rate. Zero needs no rate.
+// none. Zero needs no rate. loadPlanBasis has seen to it that there is one: a
+// saved figure must not get lost.
 func convertStored(ctx context.Context, c *converter, amount *float64, currency string) (*float64, error) {
 	if amount == nil || *amount == 0 {
 		return amount, nil
 	}
 	value, ok, err := c.into(ctx, *amount, currency)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("plan settings from %s to %s: %w", currency, c.to, fx.ErrMissing)
 	}
 	return &value, nil
 }
@@ -323,14 +342,13 @@ func (p *Plan) fund(goals []plannedGoal, open calendarMonth, order fundingOrder)
 	for i, outcome := range runPlan(engine, available, order) {
 		g := &p.Goals[i]
 		g.ThisMonth = &outcome.thisMonth
-		late := false
 		if !g.Complete {
-			late = outcome.finish == nil || open+calendarMonth(*outcome.finish-1) > goals[i].targetMonth
+			late := outcome.finish == nil || open+calendarMonth(*outcome.finish-1) > goals[i].targetMonth
+			g.Late = &late
 			if outcome.finish != nil {
 				g.FinishMonth = monthOfPayment(*outcome.finish)
 			}
 		}
-		g.Late = &late
 		step := priceStep * goals[i].rate
 		if price := highestPrice(engine, i, available, order, step); price != nil {
 			own := math.Round(*price/step) * priceStep
@@ -478,28 +496,4 @@ func (s *service) fillPlannedGoal(ctx context.Context, g *plannedGoal, open cale
 		g.goal.annualReturn, g.goal.inflation = g.row.ExpectedAnnualReturn, g.row.InflationAssumption
 	}
 	return nil
-}
-
-// debtAtMonthStart is what is owed at the start of the open month, in the
-// goal's currency: the balance the user last gave, with a payment for every
-// month since. A balance from the second half of a month has that month's
-// payment behind it. money was logged before the open month.
-func debtAtMonthStart(goal *goalplanningdb.FinancialGoal, open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) float64 {
-	if goal.DebtBalance == nil || goal.DebtBalanceAt == nil {
-		return goal.TargetAmount
-	}
-	balance, firstPayment := *goal.DebtBalance, monthOf(*goal.DebtBalanceAt)
-	if goal.DebtBalanceAt.UTC().Day() > lastDebtPaymentDay {
-		firstPayment++
-	}
-	extra := map[int]float64{}
-	for _, m := range money {
-		if payment := int(monthOf(m.OccurredAt)-firstPayment) + 1; payment >= 1 {
-			extra[payment] += m.Amount
-		} else {
-			balance -= m.Amount
-		}
-	}
-	rate, minimum := debtTerms(goal)
-	return debtBalanceAfter(balance, rate, minimum, max(0, int(open-firstPayment)), extra)
 }

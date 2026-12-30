@@ -16,6 +16,10 @@ import (
 // maximumDebtMonths bounds every walk through a debt's future.
 const maximumDebtMonths = 1200
 
+// lastDebtPaymentDay is the last day of a month on which a debt's balance is
+// taken to be from before that month's payment.
+const lastDebtPaymentDay = 15
+
 // debtPayment is the level monthly payment that clears balance in months.
 func debtPayment(balance, annualRate float64, months int) float64 {
 	months = max(1, months)
@@ -114,6 +118,30 @@ func (s *service) debtBalanceAfterMonths(ctx context.Context, q *goalplanningdb.
 	}
 	rate, minimum := debtTerms(goal)
 	return debtBalanceAfter(*goal.DebtBalance, rate, minimum, months, extra), nil
+}
+
+// debtAtMonthStart is what is owed at the start of the open month, in the
+// goal's currency: the balance the user last gave, with a payment for every
+// month since. A balance from the second half of a month has that month's
+// payment behind it. money was logged before the open month.
+func debtAtMonthStart(goal *goalplanningdb.FinancialGoal, open calendarMonth, money []goalplanningdb.ListPlanContributionsRow) float64 {
+	if goal.DebtBalance == nil || goal.DebtBalanceAt == nil {
+		return goal.TargetAmount
+	}
+	balance, firstPayment := *goal.DebtBalance, monthOf(*goal.DebtBalanceAt)
+	if goal.DebtBalanceAt.UTC().Day() > lastDebtPaymentDay {
+		firstPayment++
+	}
+	extra := map[int]float64{}
+	for _, m := range money {
+		if payment := int(monthOf(m.OccurredAt)-firstPayment) + 1; payment >= 1 {
+			extra[payment] += m.Amount
+		} else {
+			balance -= m.Amount
+		}
+	}
+	rate, minimum := debtTerms(goal)
+	return debtBalanceAfter(balance, rate, minimum, max(0, int(open-firstPayment)), extra)
 }
 
 // closeDebtMonths stores the balance at the start of the running month, so

@@ -233,9 +233,10 @@ func TestSurplusSalaryOfZeroIsUnknown(t *testing.T) {
 
 func TestSurplusMonthsWithoutRate(t *testing.T) {
 	in := fourMonths(t)
-	in.withoutRate = []calendarMonth{month(t, "2026-08"), month(t, "2026-10")}
+	in.withoutRate = []monthRecord{{month: month(t, "2026-08")}, {month: month(t, "2026-10"), currencyGuessed: true}}
 	got := surplus(in)
 	expectMonths(t, "monthsWithoutRate", got.monthsWithoutRate, "2026-08", "2026-10")
+	expectMonths(t, "monthsWithGuessedCurrency", got.monthsWithGuessedCurrency, "2026-10", "2026-11")
 	expectMonths(t, "monthsUsed", got.monthsUsed, "2026-03", "2026-06", "2026-11", "2026-12")
 	expectMonths(t, "monthsWithoutSpending", got.monthsWithoutSpending,
 		"2026-01", "2026-02", "2026-04", "2026-05", "2026-07", "2026-09")

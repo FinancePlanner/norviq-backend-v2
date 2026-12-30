@@ -84,9 +84,9 @@ func (e *planEnv) rate(day, quote, rate string) {
 	e.exec(`INSERT INTO fx_daily_rates (id, date, base, quote, rate) VALUES ($1, $2::date, 'EUR', $3, $4::numeric)`, uuid.New(), day, quote, rate)
 }
 
-func (e *planEnv) records(c *converter) (records []monthRecord, withoutRate []calendarMonth, latestSalary *float64) {
+func (e *planEnv) records(c *converter) (records, withoutRate []monthRecord, latestSalary *float64) {
 	e.t.Helper()
-	records, withoutRate, latestSalary, err := e.s.loadRecords(context.Background(), e.user, planNow, c)
+	records, withoutRate, latestSalary, err := e.s.loadRecords(context.Background(), e.user, planNow, c, true)
 	if err != nil {
 		e.t.Fatalf("loadRecords: %v", err)
 	}
@@ -220,6 +220,75 @@ func TestMonthWithoutBudgetStillCounts(t *testing.T) {
 	expectMonths(t, "monthsWithGuessedCurrency", got.monthsWithGuessedCurrency, "2026-01", "2026-05", "2026-06", "2026-12")
 }
 
+// The nearest budget can come after the window.
+func TestDecemberTakesJanuarysCurrency(t *testing.T) {
+	e := newPlanEnv(t)
+	e.budget("2026-09", "EUR", 3000)
+	e.budget("2027-01", "USD", 0)
+	e.spent("2026-12-10", "fun", 100, personal)
+
+	rates := fx.Static([]fx.DailyRate{{Date: planNow, Quote: "USD", Rate: "1.25"}})
+	records, withoutRate, _ := e.records(newConverter(rates, "EUR", planNow))
+	expectMonths(t, "months", recordMonths(records), "2026-12")
+	expectMonths(t, "months without a rate", recordMonths(withoutRate))
+	if len(records) == 1 {
+		expectSpending(t, records[0], map[string]float64{"fun": 80})
+	}
+	got := surplus(surplusInput{records: records, withoutRate: withoutRate, window: finishedMonths(planNow)})
+	expectMonths(t, "monthsWithGuessedCurrency", got.monthsWithGuessedCurrency, "2026-12")
+
+	// Without a rate the month is not used, and its currency is still a guess.
+	records, withoutRate, _ = e.records(newConverter(fx.Static(nil), "EUR", planNow))
+	got = surplus(surplusInput{records: records, withoutRate: withoutRate, window: finishedMonths(planNow)})
+	expectMonths(t, "monthsUsed", got.monthsUsed)
+	expectMonths(t, "monthsWithoutRate", got.monthsWithoutRate, "2026-12")
+	expectMonths(t, "monthsWithGuessedCurrency, no rate", got.monthsWithGuessedCurrency, "2026-12")
+}
+
+// Only the currencies of salaries that the income is made of are converted.
+func TestUnusedSalaryIsNotConverted(t *testing.T) {
+	rates := fx.Static([]fx.DailyRate{{Date: planNow, Quote: "USD", Rate: "1.25"}})
+	for _, tc := range []struct {
+		name        string
+		december    float64 // salary of the used month
+		withSalary  bool
+		latest      *float64
+		approximate bool
+	}{
+		{"a used month has a salary", 3000, true, nil, false},
+		{"no used month has a salary", 0, true, amount(3200), true},
+		{"the user entered an income", 0, false, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPlanEnv(t)
+			e.budget("2026-12", "EUR", tc.december)
+			e.spent("2026-12-10", "fun", 100, personal)
+			e.budget("2027-01", "USD", 4000)
+			c := newConverter(rates, "EUR", planNow)
+			records, _, latest, err := e.s.loadRecords(context.Background(), e.user, planNow, c, tc.withSalary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectMonths(t, "months", recordMonths(records), "2026-12")
+			expectAmount(t, "latest salary", latest, tc.latest)
+			if c.approximate() != tc.approximate {
+				t.Errorf("approximate = %v, want %v", c.approximate(), tc.approximate)
+			}
+			if !tc.withSalary && len(records) == 1 && records[0].salary != nil {
+				t.Errorf("salary = %v, want none", *records[0].salary)
+			}
+
+			c = newConverter(fx.Static(nil), "EUR", planNow)
+			if _, _, _, err := e.s.loadRecords(context.Background(), e.user, planNow, c, tc.withSalary); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(c.missing()) > 0; got != tc.approximate {
+				t.Errorf("missing = %v", c.missing())
+			}
+		})
+	}
+}
+
 func TestNoBudgetAtAll(t *testing.T) {
 	e := newPlanEnv(t)
 	e.spent("2026-12-10", "fun", 100, personal)
@@ -253,8 +322,7 @@ func TestCurrentMonthNeverCounts(t *testing.T) {
 		expectSpending(t, records[0], map[string]float64{"fun": 10})
 		expectSpending(t, records[1], map[string]float64{"fun": 100})
 	}
-	// This month's salary is known; next month's budget is only a plan.
-	expectAmount(t, "latest salary", latest, amount(3200))
+	expectAmount(t, "latest salary", latest, nil) // December has one
 }
 
 func TestCopiedSalaryMonthsNeverCount(t *testing.T) {
@@ -262,11 +330,14 @@ func TestCopiedSalaryMonthsNeverCount(t *testing.T) {
 	for _, m := range finishedMonths(planNow) {
 		e.budget(m.String(), "EUR", 3260)
 	}
+	// This month's salary is known; next month's budget is only a plan.
+	e.budget("2027-01", "EUR", 3300)
+	e.budget("2027-02", "EUR", 9000)
 	records, _, latest := e.records(euros())
 	if len(records) != 0 {
 		t.Errorf("records for %v, want none", monthTexts(recordMonths(records)))
 	}
-	expectAmount(t, "latest salary", latest, amount(3260))
+	expectAmount(t, "latest salary", latest, amount(3300))
 	got := surplus(surplusInput{records: records, latestSalary: latest, window: finishedMonths(planNow)})
 	expectAmount(t, "amount", got.amount, nil)
 }
@@ -320,7 +391,7 @@ func TestSpendingInAnotherCurrency(t *testing.T) {
 			typical := e.typical(c, amount(100))
 			if !tc.counts {
 				expectMonths(t, "months", recordMonths(records), "2026-10")
-				expectMonths(t, "months without a rate", withoutRate, "2026-11")
+				expectMonths(t, "months without a rate", recordMonths(withoutRate), "2026-11")
 				expectAmount(t, "latest salary", latest, nil)
 				if typical != nil {
 					t.Errorf("typical month = %+v, want nil", typical)
@@ -331,12 +402,12 @@ func TestSpendingInAnotherCurrency(t *testing.T) {
 				return
 			}
 			expectMonths(t, "months", recordMonths(records), "2026-10", "2026-11")
-			expectMonths(t, "months without a rate", withoutRate)
+			expectMonths(t, "months without a rate", recordMonths(withoutRate))
 			if len(records) == 2 {
 				expectSpending(t, records[1], map[string]float64{"fun": 1000})
 				expectAmount(t, "salary", records[1].salary, amount(2400))
 			}
-			expectAmount(t, "latest salary", latest, amount(2400))
+			expectAmount(t, "latest salary", latest, nil)
 			if typical == nil || !closeTo(typical.takeHome, 2400) || !closeTo(typical.fun, 800) {
 				t.Errorf("typical month = %+v, want take-home 2400 and Fun 800", typical)
 			}

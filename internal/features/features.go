@@ -37,6 +37,7 @@ import (
 	"norviq-api/internal/features/dashboard"
 	"norviq-api/internal/features/dataexport"
 	"norviq-api/internal/features/digest"
+	"norviq-api/internal/features/dips"
 	"norviq-api/internal/features/earnings"
 	"norviq-api/internal/features/expenseimport"
 	"norviq-api/internal/features/expenses"
@@ -121,6 +122,8 @@ func All(ctx context.Context) []server.Feature {
 		cadence.Feature{Premium: func(d *server.Deps) cadence.PremiumGate {
 			return entitlements.NamedGate{Service: entitlements.NewFromEnv(d.DB)}
 		}},
+		// Dip finder (/v1/dips).
+		dips.Feature{},
 		// MarketBriefController (/v1/market/brief, behind MARKET_BRIEF_ENABLED).
 		marketbrief.Feature{},
 		// Market mood (/v1/market/mood, behind MARKET_MOOD_ENABLED).

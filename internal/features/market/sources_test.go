@@ -571,6 +571,33 @@ func TestSweepStoresPenceAsPounds(t *testing.T) {
 	}
 }
 
+// A US listing is in USD even when Yahoo names no currency, so that label
+// replaces a wrong one stored earlier. A currency Yahoo does name wins.
+func TestSweepYahooCurrencyOverStoredLabel(t *testing.T) {
+	dates := weekdays(3)
+	for name, tc := range map[string]struct{ yahoo, want string }{
+		"none named": {"none", "USD"},
+		"named":      {"CAD", "CAD"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &historyStub{yahoo: map[string]map[string]float64{"HIMS": seriesAt(dates, 40)}, yahooCurrency: tc.yahoo}
+			app, svc := sourcesApp(t, stub, market.SourceFMPThenYahoo)
+			addWatchlistSymbol(t, app, "HIMS")
+			if err := svc.UpsertMarketPriceBars(context.Background(), "HIMS", "TWD", "yahoo", true,
+				[]marketdata.PriceBarResponse{{Date: dates[0], Open: 40, High: 40, Low: 40, Close: 40}}); err != nil {
+				t.Fatal(err)
+			}
+
+			market.Sweep(context.Background(), app.Deps, svc)
+
+			got := barCurrencies(t, app, "HIMS")
+			if len(got) != 3 || got[dates[0]] != tc.want || got[dates[2]] != tc.want {
+				t.Errorf("bar currencies %v, want three %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // Without a currency nobody can tell 250 pence from 250 pounds.
 func TestSweepRefusesForeignListingWithoutCurrency(t *testing.T) {
 	dates := weekdays(3)

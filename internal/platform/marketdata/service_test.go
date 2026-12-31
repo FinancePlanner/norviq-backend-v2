@@ -526,11 +526,11 @@ func TestQuoteCacheStoresDefaultForNewSymbolWhenProfileFails(t *testing.T) {
 	fx.stub.on("/stock/profile2", 429, "rate limited")
 	ctx := context.Background()
 
-	got, err := fx.svc.Quote(ctx, "NEWCO")
+	got, err := fx.svc.Quote(ctx, "NEWCO.L")
 	if err != nil || got.Currency != "USD" {
 		t.Fatalf("quote %+v %v", got, err)
 	}
-	row, err := fx.q.GetQuoteCache(ctx, marketdatadb.GetQuoteCacheParams{Provider: "finnhub", Symbol: "NEWCO"})
+	row, err := fx.q.GetQuoteCache(ctx, marketdatadb.GetQuoteCacheParams{Provider: "finnhub", Symbol: "NEWCO.L"})
 	if err != nil || row.Currency != "USD" {
 		t.Fatalf("row %+v %v", row, err)
 	}
@@ -542,17 +542,17 @@ func TestQuoteCacheOverwritesEmptyStoredCurrencyWithDefault(t *testing.T) {
 	fx.stub.on("/stock/profile2", 429, "rate limited")
 	fx.svc.Config.QuoteTTL = -3600
 	ctx := context.Background()
-	if _, err := fx.svc.Quote(ctx, "NEWCO"); err != nil {
+	if _, err := fx.svc.Quote(ctx, "NEWCO.L"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.pool.Exec(ctx, `UPDATE quote_cache SET currency = '' WHERE symbol = 'NEWCO'`); err != nil {
+	if _, err := fx.pool.Exec(ctx, `UPDATE quote_cache SET currency = '' WHERE symbol = 'NEWCO.L'`); err != nil {
 		t.Fatal(err)
 	}
 	fx.cache.RemoveAll()
-	if _, err := fx.svc.Quote(ctx, "NEWCO"); err != nil {
+	if _, err := fx.svc.Quote(ctx, "NEWCO.L"); err != nil {
 		t.Fatal(err)
 	}
-	row, err := fx.q.GetQuoteCache(ctx, marketdatadb.GetQuoteCacheParams{Provider: "finnhub", Symbol: "NEWCO"})
+	row, err := fx.q.GetQuoteCache(ctx, marketdatadb.GetQuoteCacheParams{Provider: "finnhub", Symbol: "NEWCO.L"})
 	if err != nil || row.Currency != "USD" {
 		t.Fatalf("row %+v %v", row, err)
 	}

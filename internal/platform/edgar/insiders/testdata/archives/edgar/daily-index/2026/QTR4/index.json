@@ -1,0 +1,64 @@
+{
+ "directory": {
+  "item": [
+   {
+    "last-modified": "12/23/2026 10:08:14 PM",
+    "name": "form.20261223.idx",
+    "type": "file",
+    "href": "form.20261223.idx",
+    "size": "1010 KB"
+   },
+   {
+    "last-modified": "12/28/2026 10:30:15 PM",
+    "name": "form.20261228.idx",
+    "type": "file",
+    "href": "form.20261228.idx",
+    "size": "1026 KB"
+   },
+   {
+    "last-modified": "12/31/2026 01:20:13 AM",
+    "name": "form.20261229.idx",
+    "type": "file",
+    "href": "form.20261229.idx",
+    "size": "844 KB"
+   },
+   {
+    "last-modified": "12/30/2026 10:07:07 PM",
+    "name": "form.20261230.idx",
+    "type": "file",
+    "href": "form.20261230.idx",
+    "size": "737 KB"
+   },
+   {
+    "last-modified": "12/23/2026 10:08:14 PM",
+    "name": "master.20261223.idx",
+    "type": "file",
+    "href": "master.20261223.idx",
+    "size": "468 KB"
+   },
+   {
+    "last-modified": "12/28/2026 10:30:14 PM",
+    "name": "master.20261228.idx",
+    "type": "file",
+    "href": "master.20261228.idx",
+    "size": "475 KB"
+   },
+   {
+    "last-modified": "12/31/2026 01:20:13 AM",
+    "name": "master.20261229.idx",
+    "type": "file",
+    "href": "master.20261229.idx",
+    "size": "396 KB"
+   },
+   {
+    "last-modified": "12/30/2026 10:07:07 PM",
+    "name": "master.20261230.idx",
+    "type": "file",
+    "href": "master.20261230.idx",
+    "size": "341 KB"
+   }
+  ],
+  "name": "daily-index/2026/QTR4/",
+  "parent-dir": "../"
+ }
+}

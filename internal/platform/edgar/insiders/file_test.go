@@ -263,6 +263,28 @@ func TestReadFileOddRows(t *testing.T) {
 	})
 }
 
+// TestReadFileSortsOwners: the owner table keeps no order of its own.
+func TestReadFileSortsOwners(t *testing.T) {
+	path := writeZip(t, tables(
+		subHeader+"a-1\t31-JUL-2026\t29-JUL-2026\t\t4\t0000000001\tExample Co\t\t\t0\n",
+		ownerHeader+
+			"a-1\t9000000003\tExample Alice\tDirector\t\t\t\n"+
+			"a-1\t9000000001\tExample Fund LP\tTenPercentOwner\t\t\t\n"+
+			"a-1\t9000000002\tExample Capital LLC\tTenPercentOwner\t\t\t\n",
+		transHeader,
+	))
+
+	got := readAll(t, path)
+	want := []Owner{
+		{CIK: 9000000001, Name: "Example Fund LP", TenPercent: true},
+		{CIK: 9000000002, Name: "Example Capital LLC", TenPercent: true},
+		{CIK: 9000000003, Name: "Example Alice", Director: true},
+	}
+	if len(got) != 1 || !slices.Equal(got[0].Owners, want) {
+		t.Fatalf("filings = %+v, want the owners %+v", got, want)
+	}
+}
+
 // TestReadFileKeepsTheAcquiredMark uses the figures of a 2026q3 filing whose
 // sales are marked as acquisitions. The people are invented.
 func TestReadFileKeepsTheAcquiredMark(t *testing.T) {

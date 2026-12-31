@@ -99,6 +99,7 @@ func load(name string) (filings []*filing, err error) {
 			f.Trades = append(f.Trades, r.Trade)
 		}
 		f.rows = nil
+		sortOwners(f.Owners)
 	}
 	return filings, nil
 }

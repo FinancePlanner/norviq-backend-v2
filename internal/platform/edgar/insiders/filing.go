@@ -3,7 +3,11 @@
 // addresses.
 package insiders
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+)
 
 // Filing is one Form 4 or 5, or an amendment of one.
 type Filing struct {
@@ -17,10 +21,31 @@ type Filing struct {
 	// Plan10b51 says whether the filing is marked as trading under a 10b5-1
 	// plan, which covers the whole filing. It is nil when that is unknown.
 	Plan10b51 *bool
-	Owners    []Owner
+	// Owners are in the order of their numbers. The filer's own order is not
+	// kept, because the quarterly file has none.
+	Owners []Owner
 	// Trades are the rows about shares themselves, not derivatives. There may
 	// be none.
 	Trades []Trade
+}
+
+// OwnersUncertain says whether the quarterly file can have given a title or a
+// role of this filing to the wrong owner. Where an owner leaves one out, the
+// file moves up those of the owners after it. Roles that are equal for all
+// owners cannot have moved, and without titles none did. (*Daily).Filing reads
+// both as filed.
+func (f Filing) OwnersUncertain() bool {
+	if len(f.Owners) < 2 {
+		return false
+	}
+	first := f.Owners[0]
+	return slices.ContainsFunc(f.Owners, func(o Owner) bool {
+		return o.Title != "" || o.Officer != first.Officer || o.Director != first.Director || o.TenPercent != first.TenPercent
+	})
+}
+
+func sortOwners(owners []Owner) {
+	slices.SortStableFunc(owners, func(a, b Owner) int { return cmp.Compare(a.CIK, b.CIK) })
 }
 
 // Owner is a person or entity reporting in a filing. Name and Title are free

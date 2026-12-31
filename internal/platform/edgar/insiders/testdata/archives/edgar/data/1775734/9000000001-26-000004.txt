@@ -1,0 +1,210 @@
+<SEC-DOCUMENT>9000000001-26-000004.txt : 20260709
+<SEC-HEADER>9000000001-26-000004.hdr.sgml : 20260709
+ACCESSION NUMBER:		9000000001-26-000004
+CONFORMED SUBMISSION TYPE:	5
+PUBLIC DOCUMENT COUNT:		1
+FILED AS OF DATE:		20260709
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>5
+<SEQUENCE>1
+<FILENAME>ownership.xml
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<ownershipDocument>
+  <schemaVersion>X0609</schemaVersion>
+  <documentType>5</documentType>
+  <periodOfReport>2026-03-31</periodOfReport>
+  <notSubjectToSection16>0</notSubjectToSection16>
+  <form3HoldingsReported>0</form3HoldingsReported>
+  <form4TransactionsReported>1</form4TransactionsReported>
+  <issuer>
+    <issuerCik>0001775734</issuerCik>
+    <issuerName>Beneficient</issuerName>
+    <issuerTradingSymbol />
+    <issuerForeignTradingSymbol />
+  </issuer>
+  <reportingOwner>
+    <reportingOwnerId>
+      <rptOwnerCik>9000000041</rptOwnerCik>
+      <rptOwnerName>Example Erin</rptOwnerName>
+    </reportingOwnerId>
+    <reportingOwnerRelationship>
+      <isDirector>0</isDirector>
+      <isOfficer>1</isOfficer>
+      <isTenPercentOwner>0</isTenPercentOwner>
+      <isOther>0</isOther>
+      <officerTitle>Treasurer</officerTitle>
+      <otherText />
+    </reportingOwnerRelationship>
+  </reportingOwner>
+  <aff10b5One>0</aff10b5One>
+  <nonDerivativeTable>
+    <nonDerivativeTransaction>
+      <securityTitle>
+        <value>BCH A-1 Unit Accounts</value>
+      </securityTitle>
+      <transactionDate>
+        <value>2025-10-15</value>
+      </transactionDate>
+      <deemedExecutionDate />
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>J</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+        <footnoteId id="F1" />
+        <footnoteId id="F2" />
+      </transactionCoding>
+      <transactionTimeliness>
+        <value>L</value>
+      </transactionTimeliness>
+      <transactionAmounts>
+        <transactionShares>
+          <value>1101082</value>
+          <footnoteId id="F3" />
+        </transactionShares>
+        <transactionPricePerShare>
+          <value>4.16</value>
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode>
+          <value>D</value>
+        </transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction>
+          <value>0</value>
+        </sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership>
+          <value>D</value>
+        </directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+    <nonDerivativeTransaction>
+      <securityTitle>
+        <value>BCH Class S Ordinary Units</value>
+      </securityTitle>
+      <transactionDate>
+        <value>2025-10-15</value>
+      </transactionDate>
+      <deemedExecutionDate />
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>J</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+        <footnoteId id="F1" />
+        <footnoteId id="F2" />
+      </transactionCoding>
+      <transactionTimeliness>
+        <value>L</value>
+      </transactionTimeliness>
+      <transactionAmounts>
+        <transactionShares>
+          <value>1101082</value>
+        </transactionShares>
+        <transactionPricePerShare>
+          <value>4.16</value>
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode>
+          <value>A</value>
+        </transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction>
+          <value>1101082</value>
+        </sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership>
+          <value>D</value>
+        </directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+    <nonDerivativeTransaction>
+      <securityTitle>
+        <value>BCH Class S Ordinary Units</value>
+      </securityTitle>
+      <transactionDate>
+        <value>2025-10-15</value>
+      </transactionDate>
+      <deemedExecutionDate />
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>J</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+      </transactionCoding>
+      <transactionTimeliness>
+        <value>L</value>
+      </transactionTimeliness>
+      <transactionAmounts>
+        <transactionShares>
+          <value>1101082</value>
+        </transactionShares>
+        <transactionPricePerShare>
+          <footnoteId id="F4" />
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode>
+          <value>D</value>
+        </transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction>
+          <value>0</value>
+        </sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership>
+          <value>D</value>
+        </directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+    <nonDerivativeTransaction>
+      <securityTitle>
+        <value>Class A Common Stock</value>
+      </securityTitle>
+      <transactionDate>
+        <value>2025-10-15</value>
+      </transactionDate>
+      <deemedExecutionDate />
+      <transactionCoding>
+        <transactionFormType>4</transactionFormType>
+        <transactionCode>J</transactionCode>
+        <equitySwapInvolved>0</equitySwapInvolved>
+      </transactionCoding>
+      <transactionTimeliness>
+        <value>L</value>
+      </transactionTimeliness>
+      <transactionAmounts>
+        <transactionShares>
+          <value>1101082</value>
+        </transactionShares>
+        <transactionPricePerShare>
+          <footnoteId id="F4" />
+        </transactionPricePerShare>
+        <transactionAcquiredDisposedCode>
+          <value>A</value>
+        </transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <postTransactionAmounts>
+        <sharesOwnedFollowingTransaction>
+          <value>1101496</value>
+          <footnoteId id="F5" />
+          <footnoteId id="F6" />
+          <footnoteId id="F7" />
+          <footnoteId id="F8" />
+        </sharesOwnedFollowingTransaction>
+      </postTransactionAmounts>
+      <ownershipNature>
+        <directOrIndirectOwnership>
+          <value>D</value>
+        </directOrIndirectOwnership>
+      </ownershipNature>
+    </nonDerivativeTransaction>
+  </nonDerivativeTable>
+</ownershipDocument>
+</XML>
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>

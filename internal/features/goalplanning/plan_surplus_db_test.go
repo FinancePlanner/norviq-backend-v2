@@ -507,8 +507,9 @@ func (e *planEnv) expectTypical(want *typicalMonth) {
 	}
 }
 
-// A month created by its first expense copies the salary and the subscriptions
-// of the latest budget, not its plan.
+// A month created by an expense before a later budget has a salary and the
+// subscriptions, but no plan. Older versions left the current month like that
+// too.
 func TestTypicalMonthSkipsMonthsWithoutAPlan(t *testing.T) {
 	// The subscription is part of December's plan.
 	december := &typicalMonth{takeHome: 3000, fundamentals: 1500, fun: 250, left: 1250, gap: 250, notFound: 250}
@@ -523,6 +524,12 @@ func TestTypicalMonthSkipsMonthsWithoutAPlan(t *testing.T) {
 		e := newPlanEnv(t)
 		planDecember(e)
 		e.planned(e.budget("2027-01", "EUR", 0), "fun", 100, personal)
+		e.expectTypical(december)
+	})
+	t.Run("only subscriptions", func(t *testing.T) {
+		e := newPlanEnv(t)
+		planDecember(e)
+		e.plannedIn(e.budget("2027-01", "EUR", 3000), "Subscriptions", "fun", 50)
 		e.expectTypical(december)
 	})
 	t.Run("created by the first expense", func(t *testing.T) {
@@ -541,8 +548,8 @@ func TestTypicalMonthSkipsMonthsWithoutAPlan(t *testing.T) {
 			WHERE b.user_id = $1 AND b.month_start = '2027-01-01' GROUP BY b.id`, e.user).Scan(&salary, &planned); err != nil {
 			t.Fatal(err)
 		}
-		if salary != 3000 || planned != 50 {
-			t.Fatalf("January was created with salary %v and %v planned, want 3000 and 50", salary, planned)
+		if salary != 3000 || planned != 1750 {
+			t.Fatalf("January was created with salary %v and %v planned, want 3000 and 1750", salary, planned)
 		}
 		e.expectTypical(december)
 	})

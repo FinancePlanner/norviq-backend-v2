@@ -232,6 +232,7 @@ func (s *Service) InsiderActivity(ctx context.Context, rawSymbol string, windowD
 		rows = rows[:insiderMaxRows]
 	}
 	resp = BuildInsiderActivity(symbol, window, rows, now)
+	resp.Degraded = degraded
 	if !degraded {
 		s.Cache.Set(ctx, key, resp, s.Config.OwnershipTTL)
 	}

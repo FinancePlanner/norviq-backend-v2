@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -173,22 +174,7 @@ func (e *memoEvidence) build(ctx context.Context, ask *memoAsk, userID uuid.UUID
 			}
 		}
 	}
-	if ins, err := e.market.InsiderActivity(ctx, primary, 180); err != nil {
-		fail("insider", err)
-	} else {
-		in := &memoInsider{
-			Buys: ins.Summary.Buys, Sells: ins.Summary.Sells, NetShares: ins.Summary.NetShares, NetValue: ins.Summary.NetValue,
-			Recent: []memoInsiderTrade{},
-		}
-		for i := range ins.Trades {
-			if i >= 5 {
-				break
-			}
-			t := &ins.Trades[i]
-			in.Recent = append(in.Recent, memoInsiderTrade{Date: t.Date, Name: t.ReporterName, Kind: t.Kind, Shares: t.Shares, Value: t.Value})
-		}
-		pack.Insider = in
-	}
+	pack.Insider = e.insider(ctx, primary, fail)
 	if news, err := e.news(ctx, primary, 8); err != nil {
 		fail("news", err)
 	} else {
@@ -237,6 +223,33 @@ func (e *memoEvidence) build(ctx context.Context, ask *memoAsk, userID uuid.UUID
 		in.shares, in.lotAveragePrice = &holding.Shares, &holding.AverageBuyPrice
 	}
 	return pack, memoMark(in)
+}
+
+// errMemoInsiderIncomplete keeps "we could not ask" from reading as "0 buys, 0 sells".
+var errMemoInsiderIncomplete = errors.New("the provider did not give all insider trades")
+
+func (e *memoEvidence) insider(ctx context.Context, symbol string, fail func(string, error)) *memoInsider {
+	ins, err := e.market.InsiderActivity(ctx, symbol, 180)
+	if err != nil {
+		fail("insider", err)
+		return nil
+	}
+	if ins.Degraded {
+		fail("insider", errMemoInsiderIncomplete)
+		return nil
+	}
+	in := &memoInsider{
+		Buys: ins.Summary.Buys, Sells: ins.Summary.Sells, NetShares: ins.Summary.NetShares, NetValue: ins.Summary.NetValue,
+		Recent: []memoInsiderTrade{},
+	}
+	for i := range ins.Trades {
+		if i >= 5 {
+			break
+		}
+		t := &ins.Trades[i]
+		in.Recent = append(in.Recent, memoInsiderTrade{Date: t.Date, Name: t.ReporterName, Kind: t.Kind, Shares: t.Shares, Value: t.Value})
+	}
+	return in
 }
 
 func (e *memoEvidence) listings(ctx context.Context, ask *memoAsk, fail func(string, error)) []memoListing {

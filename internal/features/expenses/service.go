@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1183,14 +1185,46 @@ func (s *Service) DeleteExpense(ctx context.Context, db expensesdb.DBTX, userID,
 }
 
 // EnsureSnapshotExists creates the month's budget snapshot only if none
-// exists (non-destructive), seeded from the latest snapshot, and carries the
-// latest snapshot's "Subscriptions" plan items forward. The user's very first
-// snapshot is in firstCurrency, or in USD when that is "".
+// exists (non-destructive). The current month, a later one, and one after the
+// newest budget get the whole plan of the budget before them, as the rollover
+// would give them: the next month copies it from there. An older month is
+// history that was never planned; see createUnplannedMonth. The user's very
+// first snapshot is in firstCurrency, or in USD when that is "".
 func (s *Service) EnsureSnapshotExists(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, monthStart time.Time, firstCurrency string) error {
 	existing, err := s.FindSnapshot(ctx, db, userID, monthStart)
 	if err != nil || existing != nil {
 		return err
 	}
+	// The pool, or the caller's transaction.
+	beginner, ok := db.(interface {
+		Begin(ctx context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return fmt.Errorf("expenses: a budget month needs a transaction, %T has none", db)
+	}
+	err = pgx.BeginFunc(ctx, beginner, func(tx pgx.Tx) error {
+		rows, err := lockedSnapshots(ctx, tx, userID)
+		if err != nil || snapshotOf(rows, monthStart) != nil {
+			return err
+		}
+		template := latestBefore(rows, monthStart)
+		newest := !slices.ContainsFunc(rows, func(r expensesdb.BudgetSnapshot) bool { return r.MonthStart.After(monthStart) })
+		if template != nil && (newest || !monthStart.Before(MonthStart(s.now()))) {
+			_, err := s.cloneMonth(ctx, tx, template, monthStart)
+			return err
+		}
+		return s.createUnplannedMonth(ctx, tx, userID, monthStart, firstCurrency)
+	})
+	if isUniqueViolation(err) {
+		// The user saved this month's budget meanwhile, which takes no lock.
+		return nil
+	}
+	return err
+}
+
+// createUnplannedMonth creates a month seeded from the latest snapshot, if
+// any, and carries only that snapshot's "Subscriptions" plan items over.
+func (s *Service) createUnplannedMonth(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, monthStart time.Time, firstCurrency string) error {
 	var template *expensesdb.BudgetSnapshot
 	if t, err := q(db).LatestSnapshotByUser(ctx, userID); err == nil {
 		template = &t
@@ -1237,86 +1271,95 @@ func (s *Service) EnsureSnapshotExists(ctx context.Context, db expensesdb.DBTX, 
 	return nil
 }
 
+// lockedSnapshots lists the user's budgets once no one else can be copying a
+// plan for them: two requests at once must not both do it. The lock lasts
+// until the transaction ends.
+func lockedSnapshots(ctx context.Context, tx pgx.Tx, userID uuid.UUID) ([]expensesdb.BudgetSnapshot, error) {
+	if err := q(tx).AdvisoryXactLock(ctx, "budget_rollover:"+apijson.FormatUUID(userID)); err != nil {
+		return nil, err
+	}
+	return q(tx).ListSnapshotsByUser(ctx, userID)
+}
+
+func snapshotOf(rows []expensesdb.BudgetSnapshot, month time.Time) *expensesdb.BudgetSnapshot {
+	for i := range rows {
+		if sameMonth(rows[i].MonthStart, month) {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// latestBefore is the last budget before the month.
+func latestBefore(rows []expensesdb.BudgetSnapshot, month time.Time) *expensesdb.BudgetSnapshot {
+	var best *expensesdb.BudgetSnapshot
+	for i := range rows {
+		if rows[i].MonthStart.Before(month) && (best == nil || rows[i].MonthStart.After(best.MonthStart)) {
+			best = &rows[i]
+		}
+	}
+	return best
+}
+
 // EnsureCurrentMonthRollover rolls the budget into the current UTC month:
 // clones the most recent past snapshot (salary, targets, settings, every
 // plan item) when the current month has none. Returns the created snapshot,
 // nil when nothing was created. db must be a pool (it opens a transaction).
 func (s *Service) EnsureCurrentMonthRollover(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID, now time.Time) (*expensesdb.BudgetSnapshot, error) {
 	current := MonthStart(now)
-	latestPast := func(rows []expensesdb.BudgetSnapshot) *expensesdb.BudgetSnapshot {
-		var best *expensesdb.BudgetSnapshot
-		for i := range rows {
-			if rows[i].MonthStart.Before(current) && (best == nil || rows[i].MonthStart.After(best.MonthStart)) {
-				best = &rows[i]
-			}
-		}
-		return best
-	}
-	hasCurrent := func(rows []expensesdb.BudgetSnapshot) bool {
-		for k := range rows {
-			r := &rows[k]
-			if sameMonth(r.MonthStart, current) {
-				return true
-			}
-		}
-		return false
-	}
 	existing, err := q(db).ListSnapshotsByUser(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if hasCurrent(existing) || latestPast(existing) == nil {
+	if snapshotOf(existing, current) != nil || latestBefore(existing, current) == nil {
 		return nil, nil
 	}
 	var created *expensesdb.BudgetSnapshot
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		qt := q(tx)
-		// Two devices foregrounding at once must not both clone the plan.
-		if err := qt.AdvisoryXactLock(ctx, "budget_rollover:"+apijson.FormatUUID(userID)); err != nil {
+		rows, err := lockedSnapshots(ctx, tx, userID)
+		if err != nil || snapshotOf(rows, current) != nil {
 			return err
 		}
-		rows, err := qt.ListSnapshotsByUser(ctx, userID)
-		if err != nil {
-			return err
-		}
-		if hasCurrent(rows) {
+		template := latestBefore(rows, current)
+		if template == nil {
 			return nil
 		}
-		tmpl := latestPast(rows)
-		if tmpl == nil {
-			return nil
-		}
-		snap := expensesdb.BudgetSnapshot{
-			ID: uuid.New(), UserID: userID, MonthStart: current, NetSalary: tmpl.NetSalary,
-			TargetShares: tmpl.TargetShares, CurrencyCode: tmpl.CurrencyCode,
-			CategoryDriftThreshold: tmpl.CategoryDriftThreshold, TotalDriftThreshold: tmpl.TotalDriftThreshold,
-			AlertsEnabled: tmpl.AlertsEnabled, AlertOnUnbudgeted: tmpl.AlertOnUnbudgeted,
-		}
-		if err := s.insertSnapshot(ctx, tx, &snap); err != nil {
-			return err
-		}
-		items, err := qt.ListPlanItemsByUserSnapshot(ctx, expensesdb.ListPlanItemsByUserSnapshotParams{UserID: userID, SnapshotID: tmpl.ID})
-		if err != nil {
-			return err
-		}
-		for k := range items {
-			it := &items[k]
-			clone := *it
-			clone.ID = uuid.New()
-			clone.SnapshotID = snap.ID
-			ts := s.now()
-			clone.CreatedAt, clone.UpdatedAt = &ts, &ts
-			if err := s.insertPlanItem(ctx, tx, clone); err != nil {
-				return err
-			}
-		}
-		created = &snap
-		return nil
+		created, err = s.cloneMonth(ctx, tx, template, current)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return created, nil
+}
+
+// cloneMonth creates the month's snapshot as a copy of template: salary,
+// targets, settings and every plan item.
+func (s *Service) cloneMonth(ctx context.Context, tx pgx.Tx, template *expensesdb.BudgetSnapshot, month time.Time) (*expensesdb.BudgetSnapshot, error) {
+	snap := expensesdb.BudgetSnapshot{
+		ID: uuid.New(), UserID: template.UserID, MonthStart: month, NetSalary: template.NetSalary,
+		TargetShares: template.TargetShares, CurrencyCode: template.CurrencyCode,
+		CategoryDriftThreshold: template.CategoryDriftThreshold, TotalDriftThreshold: template.TotalDriftThreshold,
+		AlertsEnabled: template.AlertsEnabled, AlertOnUnbudgeted: template.AlertOnUnbudgeted,
+	}
+	if err := s.insertSnapshot(ctx, tx, &snap); err != nil {
+		return nil, err
+	}
+	items, err := q(tx).ListPlanItemsByUserSnapshot(ctx, expensesdb.ListPlanItemsByUserSnapshotParams{UserID: template.UserID, SnapshotID: template.ID})
+	if err != nil {
+		return nil, err
+	}
+	for k := range items {
+		clone := items[k]
+		clone.ID = uuid.New()
+		clone.SnapshotID = snap.ID
+		ts := s.now()
+		clone.CreatedAt, clone.UpdatedAt = &ts, &ts
+		if err := s.insertPlanItem(ctx, tx, clone); err != nil {
+			return nil, err
+		}
+	}
+	return &snap, nil
 }
 
 // --- Categories -------------------------------------------------------------

@@ -130,7 +130,7 @@ func (c *Client) load(ctx context.Context, ticker string) (company Company, err 
 	if err != nil {
 		return Company{}, err
 	}
-	key := "filings:annualized:v1:" + strconv.Itoa(cik)
+	key := "filings:annualized:v2:" + strconv.Itoa(cik)
 	// A known company does not wait for another one's file.
 	if company, err, ok := c.stored(ctx, key); ok {
 		return company, err
@@ -260,7 +260,8 @@ func (c *Client) readTickers(ctx context.Context) (list map[string]int, err erro
 	return list, err
 }
 
-// facts reads the tags we use, and those of a predecessor with them.
+// facts reads the tags we use, and those of a predecessor and of a prospectus
+// with them.
 func (c *Client) facts(ctx context.Context, cik int) (map[string][]fact, error) {
 	facts, err := c.readFacts(ctx, cik)
 	if err != nil {
@@ -274,6 +275,9 @@ func (c *Client) facts(ctx context.Context, cik int) (map[string][]fact, error) 
 		for tag, f := range older {
 			facts[tag] = append(facts[tag], f...)
 		}
+	}
+	for tag, f := range prospectuses[cik] {
+		facts[tag] = append(facts[tag], f...)
 	}
 	return facts, nil
 }

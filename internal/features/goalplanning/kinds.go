@@ -3,12 +3,20 @@ package goalplanning
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/fx"
+	"norviq-api/internal/platform/marketdata"
+	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/goalplanningdb"
+	"norviq-api/internal/store/portfoliodb"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -108,8 +116,8 @@ func validateDebt(in *goalInput, existing *goalplanningdb.FinancialGoal) error {
 		return httpx.Unprocessable("A debt needs a yearly rate and a minimum payment")
 	}
 	if (in.DebtAnnualRate != nil && !(finite(*in.DebtAnnualRate) && within(*in.DebtAnnualRate, 0, 1))) ||
-		(in.DebtMinimumPayment != nil && !(finite(*in.DebtMinimumPayment) && *in.DebtMinimumPayment >= 0)) ||
-		(in.DebtBalance != nil && !(finite(*in.DebtBalance) && *in.DebtBalance >= 0)) {
+		(in.DebtMinimumPayment != nil && !within(*in.DebtMinimumPayment, 0, maximumAmount)) ||
+		(in.DebtBalance != nil && !within(*in.DebtBalance, 0, maximumAmount)) {
 		return httpx.Unprocessable("A debt's rate, minimum payment or balance is out of range")
 	}
 	return nil
@@ -201,13 +209,14 @@ func (s *service) applyDebt(ctx context.Context, goal *goalplanningdb.FinancialG
 // monthsLeft is how many monthly payments fit before targetDate. Savings goals
 // and debts count calendar months, so the day of the month never costs one: a
 // goal set on 30 December for December next year has twelve. Invested goals
-// keep Vapor's whole elapsed months.
+// keep Vapor's whole elapsed months. A savings goal or debt whose date is in this
+// month or over is due now, which is one payment.
 func monthsLeft(goal *goalplanningdb.FinancialGoal, from, targetDate time.Time) int {
 	if goalKind(goal.Kind) == kindInvest {
 		return max(0, monthsBetween(from, targetDate))
 	}
 	from, targetDate = from.UTC(), targetDate.UTC()
-	return max(0, (targetDate.Year()-from.Year())*12+int(targetDate.Month())-int(from.Month()))
+	return max(1, (targetDate.Year()-from.Year())*12+int(targetDate.Month())-int(from.Month()))
 }
 
 // goalValue is what a goal is worth today, with the warnings of an estimate.
@@ -221,6 +230,240 @@ func (s *service) goalValue(ctx context.Context, goal *goalplanningdb.FinancialG
 		return 0, nil, err
 	}
 	return s.currentValue(ctx, allocations, goal.StartingCapital, userID)
+}
+
+// Quotes come from outside and can take long, so a plan has one time limit for
+// all of them, the batch calls included. What has no quote by then counts as
+// unpriced, unless there is a stored close.
+const (
+	singleQuotesAtOnce = 10
+	quotesTimeout      = 5 * time.Second
+)
+
+// planQuotes is the batch call of a Quoter, for one plan. A Quoter's own fails
+// as a whole when one symbol fails. Then, and when it has none, each symbol is
+// asked for by itself and those that fail are left out of the answer. The other
+// portfolios of the plan do not ask for any symbol again, also not for those
+// there was no time for, so a symbol has one price in the whole plan.
+type planQuotes struct {
+	Quoter
+	logger   *slog.Logger
+	known    map[string]*marketdata.QuoteResponse // by symbol that was asked for; nil: it has no quote
+	deadline time.Time                            // for all quotes, set by the first call
+}
+
+func (q *planQuotes) QuoteBatch(ctx context.Context, symbols []string) (marketdata.QuoteBatchResponse, error) {
+	var out marketdata.QuoteBatchResponse
+	var unknown []string
+	for _, symbol := range symbols {
+		if quote, asked := q.known[symbol]; !asked {
+			unknown = append(unknown, symbol)
+		} else if quote != nil {
+			out.Quotes = append(out.Quotes, *quote)
+		}
+	}
+	if len(unknown) == 0 {
+		return out, nil
+	}
+	if q.known == nil {
+		q.known = map[string]*marketdata.QuoteResponse{}
+	}
+	inTime, cancel := q.limit(ctx)
+	defer cancel()
+	if source, ok := q.Quoter.(portfolio.QuoteSource); ok && inTime.Err() == nil {
+		batch, err := source.QuoteBatch(inTime, unknown)
+		if err == nil {
+			q.keep(unknown, batch.Quotes)
+			out.Quotes = append(out.Quotes, batch.Quotes...)
+			return out, nil
+		}
+		if ctx.Err() == nil && q.logger != nil {
+			q.logger.Warn("goal plan: quote batch failed, asking per symbol if there is time", "symbols", len(unknown), "error", err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return marketdata.QuoteBatchResponse{}, err
+	}
+	q.askEach(inTime, unknown)
+	for _, symbol := range unknown {
+		if quote := q.known[symbol]; quote != nil {
+			out.Quotes = append(out.Quotes, *quote)
+		}
+	}
+	return out, nil
+}
+
+// keep remembers the quotes of a batch call for symbols. The quotes may write a
+// symbol their own way, and valuation compares them normalized.
+func (q *planQuotes) keep(symbols []string, quotes []marketdata.QuoteResponse) {
+	bySymbol := make(map[string]*marketdata.QuoteResponse, len(quotes))
+	for i := range quotes {
+		bySymbol[portfolio.NormalizeSymbol(quotes[i].Symbol)] = &quotes[i]
+	}
+	for _, symbol := range symbols {
+		q.known[symbol] = bySymbol[portfolio.NormalizeSymbol(symbol)]
+	}
+}
+
+// limit is ctx until the time for the quotes of the plan is up.
+func (q *planQuotes) limit(ctx context.Context) (context.Context, context.CancelFunc) {
+	if !q.deadline.IsZero() {
+		return context.WithDeadline(ctx, q.deadline)
+	}
+	ctx, cancel := context.WithTimeout(ctx, quotesTimeout)
+	q.deadline, _ = ctx.Deadline()
+	return ctx, cancel
+}
+
+// askEach puts the quotes of symbols in known, as far as there is time.
+func (q *planQuotes) askEach(ctx context.Context, symbols []string) {
+	quotes := make([]*marketdata.QuoteResponse, len(symbols))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, singleQuotesAtOnce)
+	for i, symbol := range symbols {
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if quote, err := q.Quote(ctx, symbol); err == nil {
+				quote.Symbol = symbol
+				quotes[i] = &quote
+			}
+		})
+	}
+	wg.Wait()
+	for i, symbol := range symbols {
+		q.known[symbol] = quotes[i]
+	}
+}
+
+// planHoldings values the portfolios of one plan. Several goals can share one, so
+// what it finds is kept.
+type planHoldings struct {
+	db        goalplanningdb.DBTX
+	userID    uuid.UUID
+	valuation portfolio.ValuationService
+	lists     map[uuid.UUID]*heldList
+}
+
+// heldList is a portfolio with what is held in it.
+type heldList struct {
+	stocks []portfoliodb.Stock  // none when nothing is held
+	base   string               // its own currency, "" when that is not usable
+	value  *portfolio.Valuation // in base; nil until a goal needs it
+}
+
+func (h *planHoldings) list(ctx context.Context, id uuid.UUID) (*heldList, error) {
+	if l, ok := h.lists[id]; ok {
+		return l, nil
+	}
+	stocks, err := portfoliodb.New(h.db).StocksForUserList(ctx, portfoliodb.StocksForUserListParams{UserID: h.userID, PortfolioListID: id})
+	if err != nil {
+		return nil, err
+	}
+	l := &heldList{}
+	if slices.ContainsFunc(stocks, func(st portfoliodb.Stock) bool { return st.Shares > 0 }) {
+		stored, err := portfolios.PortfolioBaseCurrency(ctx, h.db, id)
+		if err != nil {
+			return nil, err
+		}
+		l.stocks = stocks
+		if base, _, ok := fx.Normalize(stored); ok {
+			l.base = base
+		}
+	}
+	h.lists[id] = l
+	return l, nil
+}
+
+// worth is what l is worth in its own currency, at the rates of c.
+func (h *planHoldings) worth(ctx context.Context, l *heldList, c *converter) (*portfolio.Valuation, error) {
+	if l.value != nil {
+		return l.value, nil
+	}
+	rates := c.rates
+	if !fx.Converting(rates) {
+		// Value adds up any currencies when conversion is off. These rates
+		// know no pair, so it can only add up one.
+		rates = fx.Static(nil)
+	}
+	v, err := h.valuation.Value(ctx, l.stocks, 0, l.base, rates, c.day)
+	if err != nil {
+		return nil, err
+	}
+	l.value = &v
+	return l.value, nil
+}
+
+// holdingsValue is what an invested goal is worth in the plan.
+type holdingsValue struct {
+	amount   float64
+	unpriced []string // held, but not in amount
+	leftOut  string   // the reason why the plan cannot count the goal
+}
+
+// investedValue is what the holdings behind goal are worth today, in the
+// currency of c. Unlike goalValue it never adds up two currencies, and never
+// takes what a holding cost for its price. An amount that is too large is
+// errAmountTooLarge. Each portfolio is valued in its own currency first, which
+// is also that of a holding without one.
+func (s *service) investedValue(ctx context.Context, goal *goalplanningdb.FinancialGoal, holdings *planHoldings, c *converter) (holdingsValue, error) {
+	allocations, err := s.allocationModels(ctx, goal)
+	if err != nil {
+		return holdingsValue{}, err
+	}
+	var out holdingsValue
+	held, priced, noRate := false, false, false
+	for _, a := range allocations {
+		list, err := holdings.list(ctx, a.PortfolioListID)
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		if len(list.stocks) == 0 {
+			continue
+		}
+		if list.base == "" {
+			noRate = true
+			continue
+		}
+		if _, ok, err := c.into(ctx, 1, list.base); err != nil {
+			return holdingsValue{}, err
+		} else if !ok {
+			noRate = true
+			continue
+		}
+		v, err := holdings.worth(ctx, list, c)
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		if len(v.FxMissing) > 0 {
+			c.markMissing(v.FxMissing...)
+			noRate = true
+		}
+		c.converted = c.converted || v.Fx.Converted
+		held = held || len(v.Holdings)+len(v.Unpriced) > 0
+		priced = priced || len(v.Holdings) > 0
+		out.unpriced = append(out.unpriced, v.Unpriced...)
+		value, _, err := c.into(ctx, v.HoldingsMarketValue*a.AllocationPercentage/100, list.base)
+		if err != nil {
+			return holdingsValue{}, err
+		}
+		out.amount += value
+	}
+	slices.Sort(out.unpriced)
+	out.unpriced = slices.Compact(out.unpriced)
+	switch {
+	case noRate:
+		out.leftOut = reasonNoRate
+	case held && !priced:
+		out.leftOut = reasonNoPrice
+	case !held:
+		// planGoals has the rate of the goal's own currency already.
+		out.amount, _, err = c.into(ctx, goal.StartingCapital, goal.BaseCurrency)
+	}
+	return out, err
 }
 
 // savedAmount is a savings goal's value: its starting amount plus the money

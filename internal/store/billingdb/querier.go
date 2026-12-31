@@ -27,6 +27,7 @@ type Querier interface {
 	// 500 running trials an expired one could be skipped tick after tick. Swept
 	// users lose their trial fields, so the ordering always reaches the rest.
 	ExpiredTrialCandidates(ctx context.Context) ([]ExpiredTrialCandidatesRow, error)
+	HasLifetimeCoupon(ctx context.Context, userID uuid.UUID) (bool, error)
 	InsertBillingEvent(ctx context.Context, arg InsertBillingEventParams) error
 	InsertCouponRedemption(ctx context.Context, arg InsertCouponRedemptionParams) error
 	InsertEntitlement(ctx context.Context, arg InsertEntitlementParams) error

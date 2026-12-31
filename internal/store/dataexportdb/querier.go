@@ -12,22 +12,27 @@ import (
 )
 
 type Querier interface {
+	ClosedPlanMonthsForExport(ctx context.Context, userID uuid.UUID) ([]ClosedPlanMonthsForExportRow, error)
 	DeleteExport(ctx context.Context, id uuid.UUID) error
 	ExpiredReadyExports(ctx context.Context, before *time.Time) ([]ExpiredReadyExportsRow, error)
 	ExportAccountIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	ExportFilesForUser(ctx context.Context, userID uuid.UUID) ([]ExportFilesForUserRow, error)
 	ExportForUser(ctx context.Context, arg ExportForUserParams) ([]DataExport, error)
+	FinancialGoalsForExport(ctx context.Context, userID uuid.UUID) ([]FinancialGoalsForExportRow, error)
+	GoalContributionsForExport(ctx context.Context, userID uuid.UUID) ([]GoalContributionsForExportRow, error)
 	// DataExportController, ExportFileController, ExportService,
 	// DataExportCleanupJob, and the export-file sweep of account deletion.
 	InsertExport(ctx context.Context, arg InsertExportParams) error
 	ListExports(ctx context.Context, arg ListExportsParams) ([]DataExport, error)
 	MarkExportFailed(ctx context.Context, arg MarkExportFailedParams) error
 	MarkExportReady(ctx context.Context, arg MarkExportReadyParams) error
+	MoneyPlanSettingsForExport(ctx context.Context, userID uuid.UUID) ([]MoneyPlanSettingsForExportRow, error)
 	OnboardingAnswersForExport(ctx context.Context, userID uuid.UUID) ([]OnboardingAnswersForExportRow, error)
 	ResearchNotesForExport(ctx context.Context, userID uuid.UUID) ([]ResearchNotesForExportRow, error)
 	StocksForExport(ctx context.Context, arg StocksForExportParams) ([]StocksForExportRow, error)
 	TransactionsForExport(ctx context.Context, arg TransactionsForExportParams) ([]TransactionsForExportRow, error)
 	WatchlistItemsForExport(ctx context.Context, userID uuid.UUID) ([]WatchlistItemsForExportRow, error)
+	YearlyCostsForExport(ctx context.Context, userID uuid.UUID) ([]YearlyCostsForExportRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

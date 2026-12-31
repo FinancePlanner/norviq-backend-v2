@@ -3,6 +3,7 @@ package dataexport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/platform/csvsafe"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/store/dataexportdb"
 
@@ -115,6 +117,10 @@ func csvLine(cells ...string) string {
 // quoteEscaped is `.replacingOccurrences(of: "\"", with: "\"\"")`.
 func quoteEscaped(s string) string { return strings.ReplaceAll(s, `"`, `""`) }
 
+// textCell is the CSV cell of text that a user typed or another system sent:
+// it can't run as a formula.
+func textCell(s string) string { return quoteEscaped(csvsafe.EscapeFormulaCell(s)) }
+
 func deref(p *string) string {
 	if p == nil {
 		return ""
@@ -128,8 +134,8 @@ func idString(id uuid.UUID) string { return apijson.FormatUUID(id) }
 func portfolioRow(s *dataexportdb.StocksForExportRow) row {
 	return row{
 		header: "id,symbol,shares,buyPrice,buyDate,notes,category,portfolioListId,createdAt",
-		csv: quoted(idString(s.ID)) + "," + quoted(s.Symbol) + "," + swiftDescription(s.Shares) + "," +
-			swiftDescription(s.BuyPrice) + "," + csvLine(iso8601(s.BuyDate), quoteEscaped(deref(s.Notes)), s.Category,
+		csv: quoted(idString(s.ID)) + "," + quoted(textCell(s.Symbol)) + "," + swiftDescription(s.Shares) + "," +
+			swiftDescription(s.BuyPrice) + "," + csvLine(iso8601(s.BuyDate), textCell(deref(s.Notes)), textCell(s.Category),
 			idString(s.PortfolioListID), iso8601(s.CreatedAt)),
 		fields: optStr([]jsonField{
 			str("id", idString(s.ID)),
@@ -177,8 +183,8 @@ func transactionRow(t *dataexportdb.TransactionsForExportRow) row {
 	fs = optNum(fs, "fees", t.Fees)
 	return row{
 		header: "id,accountId,instrumentId,externalId,type,quantity,price,currency,tradeDate,settleDate,fees",
-		csv: csvLine(idString(t.ID), idString(t.AccountID), idString(t.InstrumentID), deref(t.ExternalID), t.Type,
-			optDescription(t.Quantity), optDescription(t.Price), t.Currency, iso8601(t.TradeDate), settle, optDescription(t.Fees)),
+		csv: csvLine(idString(t.ID), idString(t.AccountID), idString(t.InstrumentID), textCell(deref(t.ExternalID)), textCell(t.Type),
+			optDescription(t.Quantity), optDescription(t.Price), textCell(t.Currency), iso8601(t.TradeDate), settle, optDescription(t.Fees)),
 		fields: fs,
 	}
 }
@@ -200,7 +206,7 @@ func watchlistRow(w dataexportdb.WatchlistItemsForExportRow) row {
 	fs = append(fs, str("createdAt", iso8601(w.CreatedAt)))
 	return row{
 		header: "id,symbol,note,status,watchlistListId,lastReviewedAt,nextReviewAt,createdAt",
-		csv: csvLine(idString(w.ID), w.Symbol, quoteEscaped(deref(w.Note)), w.Status, idString(w.WatchlistListID),
+		csv: csvLine(idString(w.ID), textCell(w.Symbol), textCell(deref(w.Note)), textCell(w.Status), idString(w.WatchlistListID),
 			lastRev, nextRev, iso8601(w.CreatedAt)),
 		fields: fs,
 	}
@@ -217,8 +223,8 @@ func insightRow(n dataexportdb.ResearchNotesForExportRow) row {
 	fs = append(fs, str("createdAt", iso8601(n.CreatedAt)))
 	return row{
 		header: "id,symbol,title,thesis,risks,catalysts,referenceLinks,createdAt",
-		csv: csvLine(idString(n.ID), n.Symbol, quoteEscaped(deref(n.Title)), quoteEscaped(n.Thesis),
-			quoteEscaped(deref(n.Risks)), quoteEscaped(deref(n.Catalysts)), quoteEscaped(deref(n.ReferenceLinks)),
+		csv: csvLine(idString(n.ID), textCell(n.Symbol), textCell(deref(n.Title)), textCell(n.Thesis),
+			textCell(deref(n.Risks)), textCell(deref(n.Catalysts)), textCell(deref(n.ReferenceLinks)),
 			iso8601(n.CreatedAt)),
 		fields: fs,
 	}
@@ -240,6 +246,10 @@ type filters struct {
 	start, end      *time.Time
 }
 
+// errUnknownExportType makes an export of a kind without a case in exportRows
+// fail instead of writing another kind's file.
+var errUnknownExportType = errors.New("unknown export type")
+
 // exportRows is ExportService.getExportRows.
 func exportRows(ctx context.Context, q *dataexportdb.Queries, kind string, userID uuid.UUID, f filters) ([]row, error) {
 	switch kind {
@@ -253,8 +263,20 @@ func exportRows(ctx context.Context, q *dataexportdb.Queries, kind string, userI
 		return insightRows(ctx, q, userID)
 	case "onboardingAnswers":
 		return onboardingAnswersRows(ctx, q, userID)
+	case "financialGoals":
+		return financialGoalRows(ctx, q, userID)
+	case "goalContributions":
+		return goalContributionRows(ctx, q, userID)
+	case "moneyPlan":
+		return moneyPlanRows(ctx, q, userID)
+	case "all":
+		return manifestRows(ctx, q, userID, f)
 	}
-	// .all: a placeholder manifest of counts.
+	return nil, fmt.Errorf("%w: %q", errUnknownExportType, kind)
+}
+
+// manifestRows is .all: a placeholder manifest of counts.
+func manifestRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID, f filters) ([]row, error) {
 	p, err := portfolioRows(ctx, q, userID, f)
 	if err != nil {
 		return nil, err
@@ -348,8 +370,8 @@ func onboardingAnswersRow(a *dataexportdb.OnboardingAnswersForExportRow) row {
 		str("createdAt", iso8601(a.CreatedAt)), str("updatedAt", iso8601(a.UpdatedAt)))
 	return row{
 		header: "goal,painPoints,holdingsPreference,spendingPreference,createdAt,updatedAt",
-		csv: csvLine(deref(a.Goal), strings.Join(a.PainPoints, ";"), strings.Join(a.HoldingsPreference, ";"),
-			strings.Join(a.SpendingPreference, ";"), iso8601(a.CreatedAt), iso8601(a.UpdatedAt)),
+		csv: csvLine(textCell(deref(a.Goal)), textCell(strings.Join(a.PainPoints, ";")), textCell(strings.Join(a.HoldingsPreference, ";")),
+			textCell(strings.Join(a.SpendingPreference, ";")), iso8601(a.CreatedAt), iso8601(a.UpdatedAt)),
 		fields: fs,
 	}
 }
@@ -362,6 +384,208 @@ func onboardingAnswersRows(ctx context.Context, q *dataexportdb.Queries, userID 
 	out := make([]row, len(answers))
 	for i := range answers {
 		out[i] = onboardingAnswersRow(&answers[i])
+	}
+	return out, nil
+}
+
+// column is one value of the goal and money plan exports: its CSV cell and its
+// encoded JSON value. The zero value is a field the record does not have, an
+// empty cell that is absent from the JSON.
+type column struct {
+	csv, raw string
+}
+
+// textColumn is text the user typed or chose. Only the CSV cell is guarded
+// against running as a formula; the JSON keeps the text as stored.
+func textColumn(v string) column {
+	return column{textCell(v), jsonString(v)}
+}
+
+// plainColumn is text the server makes: ids, record names, months.
+func plainColumn(v string) column { return column{v, jsonString(v)} }
+
+func numColumn(v float64) column { return column{swiftDescription(v), jsonNumber(v)} }
+
+func intColumn(v int) column { return column{strconv.Itoa(v), strconv.Itoa(v)} }
+
+func boolColumn(v bool) column { return column{strconv.FormatBool(v), strconv.FormatBool(v)} }
+
+func timeColumn(t time.Time) column { return plainColumn(iso8601(t)) }
+
+func optNumColumn(v *float64) column {
+	if v == nil {
+		return column{}
+	}
+	return numColumn(*v)
+}
+
+func optTextColumn(v *string) column {
+	if v == nil {
+		return column{}
+	}
+	return textColumn(*v)
+}
+
+func optTimeColumn(t *time.Time) column {
+	if t == nil {
+		return column{}
+	}
+	return timeColumn(*t)
+}
+
+// monthString is a month of the money plan as the API writes it: "2027-01".
+func monthString(t time.Time) string { return t.UTC().Format("2006-01") }
+
+// columnsRow builds a row from one column per name, in the header's order.
+func columnsRow(names []string, columns map[string]column) row {
+	cells := make([]string, len(names))
+	fs := make([]jsonField, 0, len(columns))
+	for i, name := range names {
+		c := columns[name]
+		cells[i] = c.csv
+		if c.raw != "" {
+			fs = append(fs, jsonField{name, c.raw})
+		}
+	}
+	return row{header: strings.Join(names, ","), csv: csvLine(cells...), fields: fs}
+}
+
+var financialGoalColumns = []string{
+	"id", "name", "kind", "status", "targetAmount", "baseCurrency", "targetDate", "startingCapital",
+	"monthlyContribution", "expectedAnnualReturn", "inflationAssumption", "annualContributionGrowth",
+	"debtAnnualRate", "debtMinimumPayment", "debtBalance", "debtBalanceAt", "goalType", "riskProfile",
+	"createdAt", "updatedAt",
+}
+
+// financialGoalRows is every goal of the user, whatever its status, as stored:
+// a debt's balance is the one entered, with its date.
+func financialGoalRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID) ([]row, error) {
+	goals, err := q.FinancialGoalsForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]row, len(goals))
+	for i := range goals {
+		g := &goals[i]
+		out[i] = columnsRow(financialGoalColumns, map[string]column{
+			"id":                       plainColumn(idString(g.ID)),
+			"name":                     textColumn(g.Name),
+			"kind":                     textColumn(g.Kind),
+			"status":                   textColumn(g.Status),
+			"targetAmount":             numColumn(g.TargetAmount),
+			"baseCurrency":             textColumn(g.BaseCurrency),
+			"targetDate":               timeColumn(g.TargetDate),
+			"startingCapital":          numColumn(g.StartingCapital),
+			"monthlyContribution":      numColumn(g.MonthlyContribution),
+			"expectedAnnualReturn":     numColumn(g.ExpectedAnnualReturn),
+			"inflationAssumption":      numColumn(g.InflationAssumption),
+			"annualContributionGrowth": numColumn(g.AnnualContributionGrowth),
+			"debtAnnualRate":           optNumColumn(g.DebtAnnualRate),
+			"debtMinimumPayment":       optNumColumn(g.DebtMinimumPayment),
+			"debtBalance":              optNumColumn(g.DebtBalance),
+			"debtBalanceAt":            optTimeColumn(g.DebtBalanceAt),
+			"goalType":                 textColumn(g.GoalType),
+			"riskProfile":              textColumn(g.RiskProfile),
+			"createdAt":                optTimeColumn(g.CreatedAt),
+			"updatedAt":                optTimeColumn(g.UpdatedAt),
+		})
+	}
+	return out, nil
+}
+
+var goalContributionColumns = []string{"id", "goalId", "goalName", "amount", "currency", "occurredAt", "note", "createdAt"}
+
+// goalContributionRows is the money logged to the user's goals, oldest first.
+// An amount is in its goal's currency.
+func goalContributionRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID) ([]row, error) {
+	contributions, err := q.GoalContributionsForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]row, len(contributions))
+	for i := range contributions {
+		c := &contributions[i]
+		out[i] = columnsRow(goalContributionColumns, map[string]column{
+			"id":         plainColumn(idString(c.ID)),
+			"goalId":     plainColumn(idString(c.GoalID)),
+			"goalName":   textColumn(c.GoalName),
+			"amount":     numColumn(c.Amount),
+			"currency":   textColumn(c.BaseCurrency),
+			"occurredAt": timeColumn(c.OccurredAt),
+			"note":       optTextColumn(c.Note),
+			"createdAt":  optTimeColumn(c.CreatedAt),
+		})
+	}
+	return out, nil
+}
+
+// moneyPlanColumns is the one header of the three kinds of record in the money
+// plan export: settings, yearly_cost and closed_month.
+var moneyPlanColumns = []string{
+	"record", "currency", "monthlyIncome", "incomeConfirmedAt", "monthlySpending", "guess", "extraPerMonth",
+	"fundingOrder", "firstPaymentMonth", "id", "name", "amount", "month", "monthOfYear", "transfersDone",
+	"spendingNormal", "yearlyCostsKnown", "unallocated", "closedAt", "createdAt", "updatedAt",
+}
+
+// moneyPlanRows is the plan's settings, then its yearly costs by month and
+// name, then the closed months in order. monthOfYear is the month of a yearly
+// cost, 1 to 12, and month is a closed month like "2027-01".
+func moneyPlanRows(ctx context.Context, q *dataexportdb.Queries, userID uuid.UUID) ([]row, error) {
+	settings, err := q.MoneyPlanSettingsForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	costs, err := q.YearlyCostsForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	months, err := q.ClosedPlanMonthsForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]row, 0, len(settings)+len(costs)+len(months))
+	for i := range settings {
+		s := &settings[i]
+		out = append(out, columnsRow(moneyPlanColumns, map[string]column{
+			"record":            plainColumn("settings"),
+			"currency":          textColumn(s.Currency),
+			"monthlyIncome":     optNumColumn(s.IncomeMonthly),
+			"incomeConfirmedAt": optTimeColumn(s.IncomeConfirmedAt),
+			"monthlySpending":   optNumColumn(s.SpendingMonthly),
+			"guess":             optNumColumn(s.GuessMonthly),
+			"extraPerMonth":     numColumn(s.ExtraMonthly),
+			"fundingOrder":      textColumn(s.FundingOrder),
+			"firstPaymentMonth": plainColumn(monthString(s.FirstMonth)),
+			"createdAt":         timeColumn(s.CreatedAt),
+			"updatedAt":         timeColumn(s.UpdatedAt),
+		}))
+	}
+	for i := range costs {
+		c := &costs[i]
+		out = append(out, columnsRow(moneyPlanColumns, map[string]column{
+			"record":      plainColumn("yearly_cost"),
+			"id":          plainColumn(idString(c.ID)),
+			"name":        textColumn(c.Name),
+			"amount":      numColumn(c.Amount),
+			"currency":    textColumn(c.Currency),
+			"monthOfYear": intColumn(int(c.Month)),
+			"createdAt":   timeColumn(c.CreatedAt),
+			"updatedAt":   timeColumn(c.UpdatedAt),
+		}))
+	}
+	for i := range months {
+		m := &months[i]
+		out = append(out, columnsRow(moneyPlanColumns, map[string]column{
+			"record":           plainColumn("closed_month"),
+			"month":            plainColumn(monthString(m.Month)),
+			"transfersDone":    boolColumn(m.TransfersDone),
+			"spendingNormal":   boolColumn(m.SpendingNormal),
+			"yearlyCostsKnown": boolColumn(m.YearlyCostsKnown),
+			"amount":           numColumn(m.Amount),
+			"currency":         textColumn(m.Currency),
+			"unallocated":      numColumn(m.Unallocated),
+			"closedAt":         timeColumn(m.ClosedAt),
+		}))
 	}
 	return out, nil
 }

@@ -94,6 +94,14 @@ func run(args []string) error {
 		}
 	}
 
+	migrateStatus := false
+	if cmd == "migrate" {
+		var err error
+		if migrateStatus, err = parseMigrateArgs(fs.Args()); err != nil {
+			return err
+		}
+	}
+
 	cfg, err := config.Load[config.Base]()
 	if err != nil {
 		return err
@@ -116,7 +124,7 @@ func run(args []string) error {
 	case "serve":
 		return serve(ctx, cfg, logger)
 	case "migrate":
-		return runMigrate(ctx, cfg, logger, fs.Args())
+		return runMigrate(ctx, cfg, logger, migrateStatus)
 	case "routes":
 		return printRoutes(cfg, logger)
 	case "fx-backfill":
@@ -342,7 +350,19 @@ func closeWithin(budget time.Duration, logger *slog.Logger, what string, closeFn
 	}
 }
 
-func runMigrate(ctx context.Context, cfg config.Base, logger *slog.Logger, args []string) error {
+// parseMigrateArgs reads what follows migrate and its flags: nothing applies
+// the pending migrations, "status" lists them. There is no way down.
+func parseMigrateArgs(args []string) (status bool, err error) {
+	switch {
+	case len(args) == 0:
+		return false, nil
+	case len(args) == 1 && args[0] == "status":
+		return true, nil
+	}
+	return false, fmt.Errorf("migrate: unknown arguments %q; usage: norviq-api migrate [--yes] | migrate status", args)
+}
+
+func runMigrate(ctx context.Context, cfg config.Base, logger *slog.Logger, status bool) error {
 	pool, err := openDB(ctx, cfg)
 	if err != nil {
 		return err
@@ -350,7 +370,7 @@ func runMigrate(ctx context.Context, cfg config.Base, logger *slog.Logger, args 
 	defer pool.Close()
 	conn := stdlib.OpenDBFromPool(pool)
 	defer conn.Close()
-	if len(args) > 0 && args[0] == "status" {
+	if status {
 		return migrate.Status(ctx, conn, logger)
 	}
 	return migrate.Up(ctx, conn, logger)

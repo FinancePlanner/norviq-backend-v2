@@ -15,9 +15,10 @@ WHERE user_id = $1 AND status = 'active'
 ORDER BY target_date;
 
 -- name: ListAllActiveFinancialGoals :many
--- GoalPlanningDailyJob: every active goal, no sort.
+-- GoalPlanningDailyJob: every active goal, the goals of a user together.
 SELECT * FROM financial_goals
-WHERE status = 'active';
+WHERE status = 'active'
+ORDER BY user_id, id;
 
 -- name: GetOwnedFinancialGoal :one
 SELECT * FROM financial_goals
@@ -28,6 +29,17 @@ LIMIT 1;
 -- bulkUpdate: owned, id IN ids, no sort.
 SELECT * FROM financial_goals
 WHERE user_id = $1 AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: LockGoalCurrency :one
+-- The goal's currency, which no one else can change, and for which nothing can
+-- be recorded, until the transaction ends.
+SELECT base_currency FROM financial_goals WHERE id = $1 FOR UPDATE;
+
+-- name: FinancialGoalHasHistory :one
+-- Whether money was logged or progress was recorded: amounts in the goal's
+-- currency that don't say so.
+SELECT (EXISTS (SELECT 1 FROM financial_goal_contributions c WHERE c.goal_id = $1)
+    OR EXISTS (SELECT 1 FROM financial_goal_progress_snapshots s WHERE s.goal_id = $1))::boolean AS has_history;
 
 -- name: CountActiveFinancialGoals :one
 -- enforceActiveLimit: owned, status == active, optionally id != excluded.
@@ -205,6 +217,18 @@ WHERE calculated_at < sqlc.arg(cutoff)::timestamptz AND is_month_end = false;
 -- name: DeleteStaleProposedSuggestions :exec
 DELETE FROM financial_goal_suggestions
 WHERE goal_id = $1 AND status = 'proposed' AND created_at < sqlc.arg(cutoff)::timestamptz;
+
+-- name: DeleteProposedSuggestions :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed';
+
+-- name: DeleteProposedSuggestionsByID :exec
+DELETE FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status = 'proposed' AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListAnsweredSuggestionKinds :many
+SELECT DISTINCT kind FROM financial_goal_suggestions
+WHERE goal_id = $1 AND status IN ('accepted', 'dismissed') AND created_at > sqlc.arg(since)::timestamptz;
 
 -- name: ListProposedSuggestions :many
 SELECT * FROM financial_goal_suggestions

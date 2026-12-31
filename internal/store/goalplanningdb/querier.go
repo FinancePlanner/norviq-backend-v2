@@ -16,28 +16,46 @@ type Querier interface {
 	CountActiveFinancialGoals(ctx context.Context, arg CountActiveFinancialGoalsParams) (int64, error)
 	// bulkUpdate: owned, status == active, id !~ ids.
 	CountActiveFinancialGoalsNotIn(ctx context.Context, arg CountActiveFinancialGoalsNotInParams) (int64, error)
+	CountYearlyCosts(ctx context.Context, userID uuid.UUID) (int64, error)
 	DeleteAllocationsByGoal(ctx context.Context, goalID uuid.UUID) error
 	DeleteCategoryLinksByGoal(ctx context.Context, goalID uuid.UUID) error
 	DeleteFinancialGoal(ctx context.Context, id uuid.UUID) error
 	DeleteOwnedContribution(ctx context.Context, arg DeleteOwnedContributionParams) (int64, error)
+	DeleteOwnedYearlyCost(ctx context.Context, arg DeleteOwnedYearlyCostParams) (int64, error)
+	DeleteProposedSuggestions(ctx context.Context, goalID uuid.UUID) error
+	DeleteProposedSuggestionsByID(ctx context.Context, arg DeleteProposedSuggestionsByIDParams) error
 	DeleteStaleProposedSuggestions(ctx context.Context, arg DeleteStaleProposedSuggestionsParams) error
 	ExpenseCategoryOwned(ctx context.Context, arg ExpenseCategoryOwnedParams) (bool, error)
 	// PortfolioList.query.filter(userId).sort(\.$isDefault, .descending).first().
 	FallbackPortfolioID(ctx context.Context, userID uuid.UUID) (uuid.UUID, error)
+	// Whether money was logged or progress was recorded: amounts in the goal's
+	// currency that don't say so.
+	FinancialGoalHasHistory(ctx context.Context, goalID uuid.UUID) (bool, error)
+	GetMoneyPlanSettings(ctx context.Context, userID uuid.UUID) (MoneyPlanSetting, error)
 	GetOwnedFinancialGoal(ctx context.Context, arg GetOwnedFinancialGoalParams) (FinancialGoal, error)
 	GetOwnedSuggestion(ctx context.Context, arg GetOwnedSuggestionParams) (FinancialGoalSuggestion, error)
+	// The newest budget before before_day that somebody planned. The first expense
+	// of a month creates its budget with the last salary (0 if there is none) and
+	// only the items of the category Subscriptions, so next to nothing would seem
+	// to be planned. A budget therefore needs a salary, and a planned item outside
+	// that category and outside Future You. The pillar is compared the way
+	// expenses.ParsePillar reads it: letters and digits only, in any case.
+	GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetParams) (GetTypicalBudgetRow, error)
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
 	InsertAllocation(ctx context.Context, arg InsertAllocationParams) error
 	InsertCategoryLink(ctx context.Context, arg InsertCategoryLinkParams) error
+	InsertClosedPlanMonth(ctx context.Context, arg InsertClosedPlanMonthParams) error
 	InsertContribution(ctx context.Context, arg InsertContributionParams) error
 	InsertFinancialGoal(ctx context.Context, arg InsertFinancialGoalParams) error
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) error
 	InsertSuggestion(ctx context.Context, arg InsertSuggestionParams) error
+	InsertYearlyCost(ctx context.Context, arg InsertYearlyCostParams) error
+	LastClosedPlanMonth(ctx context.Context, userID uuid.UUID) (time.Time, error)
 	LatestSnapshots(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListActiveFinancialGoalIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	// overview: owned, status == active, sort(\.$targetDate).
 	ListActiveFinancialGoalsByTargetDate(ctx context.Context, userID uuid.UUID) ([]FinancialGoal, error)
-	// GoalPlanningDailyJob: every active goal, no sort.
+	// GoalPlanningDailyJob: every active goal, the goals of a user together.
 	ListAllActiveFinancialGoals(ctx context.Context) ([]FinancialGoal, error)
 	// allocationModels: no sort.
 	ListAllocationsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalPortfolioAllocation, error)
@@ -47,6 +65,7 @@ type Querier interface {
 	ListAllocationsByUser(ctx context.Context, userID uuid.UUID) ([]FinancialGoalPortfolioAllocation, error)
 	// validateAllocationCapacity: rows on the portfolio with their goal's status.
 	ListAllocationsForPortfolio(ctx context.Context, arg ListAllocationsForPortfolioParams) ([]ListAllocationsForPortfolioRow, error)
+	ListAnsweredSuggestionKinds(ctx context.Context, arg ListAnsweredSuggestionKindsParams) ([]string, error)
 	ListCategoryIDsByGoalRole(ctx context.Context, arg ListCategoryIDsByGoalRoleParams) ([]uuid.UUID, error)
 	ListCategoryLinksByGoalSorted(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalExpenseCategoryLink, error)
 	ListContributionAmountsSince(ctx context.Context, arg ListContributionAmountsSinceParams) ([]float64, error)
@@ -64,8 +83,24 @@ type Querier interface {
 	ListHoldingCategoriesForPortfolios(ctx context.Context, arg ListHoldingCategoriesForPortfoliosParams) ([]string, error)
 	// currentValue: Stock.query.filter(userId).filter(portfolioListId).all().
 	ListHoldingsForPortfolio(ctx context.Context, arg ListHoldingsForPortfolioParams) ([]ListHoldingsForPortfolioRow, error)
+	// What the user spent, own share only, by month and stored pillar, from from_day
+	// up to but not including before_day. month counts as year*12 + month-1. Only
+	// months with an expense have rows. An amount above 1e13, far more than the plan
+	// accepts, makes the sum NaN: added up, two such amounts can cancel out, or
+	// overflow and fail the query.
+	ListMonthlySpending(ctx context.Context, arg ListMonthlySpendingParams) ([]ListMonthlySpendingRow, error)
 	// bulkUpdate: owned, id IN ids, no sort.
 	ListOwnedFinancialGoalsByIDs(ctx context.Context, arg ListOwnedFinancialGoalsByIDsParams) ([]FinancialGoal, error)
+	// Every budget of the user, oldest first.
+	ListPlanBudgets(ctx context.Context, userID uuid.UUID) ([]ListPlanBudgetsRow, error)
+	// The money logged to some of the user's goals, oldest first. It leaves out
+	// what was recorded before a goal started counting: the goal itself has that
+	// already. What was recorded before a debt's balance was last given is here,
+	// because the plan needs it for the open month.
+	ListPlanContributions(ctx context.Context, arg ListPlanContributionsParams) ([]ListPlanContributionsRow, error)
+	// What a budget plans to spend, own share only, by stored pillar. An amount
+	// above 1e13 makes the sum NaN as in ListMonthlySpending.
+	ListPlannedByPillar(ctx context.Context, arg ListPlannedByPillarParams) ([]ListPlannedByPillarRow, error)
 	ListProposedSuggestions(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalSuggestion, error)
 	// The money logged to a goal, optionally only what was recorded from a moment
 	// on: a contribution's date is a day, but a goal changes kind (and a debt's
@@ -73,13 +108,28 @@ type Querier interface {
 	ListRecordedContributions(ctx context.Context, arg ListRecordedContributionsParams) ([]ListRecordedContributionsRow, error)
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
+	ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error)
+	// The goal's currency, which no one else can change, and for which nothing can
+	// be recorded, until the transaction ends.
+	LockGoalCurrency(ctx context.Context, id uuid.UUID) (string, error)
+	// Serializes the transactions that save one user's settings or close a month of
+	// their plan. A lock on the row would not cover the first save, which has no row
+	// yet.
+	LockMoneyPlanSettings(ctx context.Context, userID uuid.UUID) error
+	// Serializes the transactions that add a yearly cost for one user, because each
+	// counts the costs first.
+	LockYearlyCosts(ctx context.Context, userID uuid.UUID) error
+	PlanMonthIsClosed(ctx context.Context, arg PlanMonthIsClosedParams) (bool, error)
 	PortfolioOwned(ctx context.Context, arg PortfolioOwnedParams) (bool, error)
 	PruneDailySnapshots(ctx context.Context, cutoff time.Time) error
 	SnapshotExistsSince(ctx context.Context, arg SnapshotExistsSinceParams) (bool, error)
 	// Fluent save of an updated model: every assigned field plus updated_at.
 	UpdateFinancialGoal(ctx context.Context, arg UpdateFinancialGoalParams) error
 	UpdateFinancialGoalStatus(ctx context.Context, arg UpdateFinancialGoalStatusParams) error
+	UpdateOwnedYearlyCost(ctx context.Context, arg UpdateOwnedYearlyCostParams) (int64, error)
 	UpdateSuggestionStatus(ctx context.Context, arg UpdateSuggestionStatusParams) error
+	// The upsert keeps the original created_at.
+	UpsertMoneyPlanSettings(ctx context.Context, arg UpsertMoneyPlanSettingsParams) error
 }
 
 var _ Querier = (*Queries)(nil)

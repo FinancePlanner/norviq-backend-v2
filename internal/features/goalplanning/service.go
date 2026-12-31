@@ -12,8 +12,10 @@ import (
 	"unicode/utf8"
 
 	"norviq-api/internal/apijson"
+	"norviq-api/internal/features/portfolio"
 	"norviq-api/internal/httpx"
 	"norviq-api/internal/platform/entitlements"
+	"norviq-api/internal/platform/fx"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/goalplanningdb"
@@ -35,10 +37,12 @@ type Resolver interface {
 
 // service is GoalPlanningService.
 type service struct {
-	db     *pgxpool.Pool
-	q      *goalplanningdb.Queries
-	quotes Quoter
-	now    func() time.Time
+	db        *pgxpool.Pool
+	q         *goalplanningdb.Queries
+	quotes    Quoter
+	valuation portfolio.ValuationService // for the plan, which adds Quotes; goalValue asks quotes itself
+	rates     fx.Rates                   // nil: portfolio.RatesFor, new for every plan
+	now       func() time.Time
 }
 
 // Validation failures of FinancialGoalInput.validate(). Vapor threw a plain
@@ -129,18 +133,34 @@ type overrides struct {
 	targetDate           *time.Time
 }
 
-// progress is GoalPlanningService.progress.
-func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, o overrides) (Progress, error) {
+// progress is how a goal stands. The projection of a goal on plan is what the
+// plan does for it, unless the goal is complete today.
+func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, plan *goalPlan) (Progress, error) {
+	p, err := s.progressAlone(ctx, goal, userID, plan, overrides{})
+	if err != nil {
+		return Progress{}, err
+	}
+	if forecast := plan.of(goal); forecast != nil && p.DriftState != driftComplete {
+		forecast.project(&p, goal, s.now())
+	}
+	return p, nil
+}
+
+// progressAlone is GoalPlanningService.progress: a goal that is paid its own
+// monthly contribution, whatever the plan can give it. A what-if compares two of
+// these. For a goal on plan only the number of payments left is that of the plan.
+func (s *service) progressAlone(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, plan *goalPlan, o overrides) (Progress, error) {
+	forecast := plan.of(goal)
 	kind := goalKind(goal.Kind)
 	if kind == kindDebt {
-		return s.debtProgress(ctx, goal, o)
+		return s.debtProgress(ctx, goal, forecast, o)
 	}
 	now := s.now()
 	targetDate := goal.TargetDate
 	if o.targetDate != nil {
 		targetDate = *o.targetDate
 	}
-	monthsRemaining := monthsLeft(goal, now, targetDate)
+	monthsRemaining := forecast.monthsLeft(goal, now, targetDate)
 	value, warnings, err := s.goalValue(ctx, goal, userID)
 	if err != nil {
 		return Progress{}, err
@@ -165,11 +185,7 @@ func (s *service) progress(ctx context.Context, goal *goalplanningdb.FinancialGo
 		annualReturn = *o.expectedAnnualReturn
 	}
 	projected := futureValue(value, trajectoryContribution, annualReturn, monthsRemaining, goal.AnnualContributionGrowth)
-	createdAt := now
-	if goal.CreatedAt != nil {
-		createdAt = *goal.CreatedAt
-	}
-	monthsElapsed := max(0, monthsBetween(createdAt, now))
+	monthsElapsed := max(0, monthsBetween(lineStart(goal, now), now))
 	plannedToday := futureValue(goal.StartingCapital, goal.MonthlyContribution, goal.ExpectedAnnualReturn, monthsElapsed, goal.AnnualContributionGrowth)
 	targetAtDate := inflatedTarget(goal.TargetAmount, goal.InflationAssumption, monthsRemaining)
 	completion := monthsToTarget(value, goal.TargetAmount, trajectoryContribution, annualReturn, goal.AnnualContributionGrowth, goal.InflationAssumption)
@@ -391,14 +407,24 @@ func (s *service) supportsAllocationAdvice(ctx context.Context, goal *goalplanni
 	return true, nil
 }
 
+// lineStart is when the planned line of a goal starts, from its starting
+// capital. That of a converted goal is what the user confirmed on that day.
+func lineStart(goal *goalplanningdb.FinancialGoal, now time.Time) time.Time {
+	switch {
+	case goal.CountingFrom != nil:
+		return *goal.CountingFrom
+	case goal.CreatedAt != nil:
+		return *goal.CreatedAt
+	default:
+		return now
+	}
+}
+
 // makeTrajectory is GoalPlanningService.makeTrajectory.
 func makeTrajectory(goal *goalplanningdb.FinancialGoal, targetDate time.Time, currentValue, monthlyContribution, annualReturn float64,
 	snapshots []goalplanningdb.FinancialGoalProgressSnapshot, now time.Time,
 ) []TrajectoryPoint {
-	start := now
-	if goal.CreatedAt != nil {
-		start = *goal.CreatedAt
-	}
+	start := lineStart(goal, now)
 	totalMonths := max(1, monthsLeft(goal, start, targetDate))
 	elapsed := max(0, monthsBetween(start, now))
 	byMonth := snapshotValues(snapshots)
@@ -428,7 +454,8 @@ func snapshotValues(snapshots []goalplanningdb.FinancialGoalProgressSnapshot) ma
 	return byMonth
 }
 
-// validateInput is FinancialGoalInput.validate().
+// validateInput is FinancialGoalInput.validate(), with an upper limit on the
+// amounts.
 func validateInput(in *goalInput) error {
 	if strings.TrimSpace(in.Name) == "" {
 		return errInvalidName
@@ -436,8 +463,8 @@ func validateInput(in *goalInput) error {
 	if utf8.RuneCountInString(in.BaseCurrency) != 3 {
 		return errInvalidCurrency
 	}
-	if !finite(in.TargetAmount) || !finite(in.StartingCapital) || !finite(in.MonthlyContribution) ||
-		!(in.TargetAmount > 0) || !(in.StartingCapital >= 0) || !(in.MonthlyContribution >= 0) {
+	if !(in.TargetAmount > 0) || !within(in.TargetAmount, 0, maximumAmount) ||
+		!within(in.StartingCapital, 0, maximumAmount) || !within(in.MonthlyContribution, 0, maximumAmount) {
 		return errInvalidAmount
 	}
 	if !finite(in.AnnualContributionGrowth) || !finite(in.InflationAssumption) ||
@@ -603,13 +630,17 @@ func replaceLinks(ctx context.Context, q *goalplanningdb.Queries, goalID, userID
 	return nil
 }
 
-// suggestions is GoalPlanningService.suggestions.
-func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID) ([]Suggestion, error) {
-	progress, err := s.progress(ctx, goal, userID, overrides{})
-	if err != nil {
-		return nil, err
-	}
-	cutoff := s.now().Add(-86400 * time.Second)
+// answeredSuggestionQuiet is how long a kind of suggestion that the user accepted
+// or dismissed is not made again for that goal. It counts from the day it was
+// made, because the day of the answer is not stored.
+const answeredSuggestionQuiet = 7 * 24 * time.Hour
+
+// suggestions is GoalPlanningService.suggestions for a goal with this progress.
+// forecast is nil when the goal is not on the plan. What is proposed stays for a
+// day. On the plan it only does while it is what would be proposed now.
+func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, progress *Progress, forecast *goalForecast) ([]Suggestion, error) {
+	now := s.now()
+	cutoff := now.Add(-86400 * time.Second)
 	if err := s.q.DeleteStaleProposedSuggestions(ctx, goalplanningdb.DeleteStaleProposedSuggestionsParams{GoalID: goal.ID, Cutoff: cutoff}); err != nil {
 		return nil, err
 	}
@@ -617,14 +648,68 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 	if err != nil {
 		return nil, err
 	}
-	if len(existing) > 0 {
-		out := make([]Suggestion, 0, len(existing))
-		for i := range existing {
-			out = append(out, s.suggestionDTO(&existing[i]))
-		}
-		return out, nil
+	if forecast == nil && len(existing) > 0 {
+		return s.suggestionDTOs(existing), nil
 	}
+	suggested, err := s.newSuggestions(ctx, goal, userID, progress, forecast)
+	if err != nil {
+		return nil, err
+	}
+	answered, err := s.q.ListAnsweredSuggestionKinds(ctx, goalplanningdb.ListAnsweredSuggestionKindsParams{GoalID: goal.ID, Since: now.Add(-answeredSuggestionQuiet)})
+	if err != nil {
+		return nil, err
+	}
+	suggested = slices.DeleteFunc(suggested, func(g goalplanningdb.FinancialGoalSuggestion) bool { return slices.Contains(answered, g.Kind) })
 
+	// Delete only what was read above. Another request can have stored and
+	// returned its own since.
+	var outdated []uuid.UUID
+	kept := map[string]*goalplanningdb.FinancialGoalSuggestion{}
+	for i := range existing {
+		e := &existing[i]
+		if slices.ContainsFunc(suggested, func(g goalplanningdb.FinancialGoalSuggestion) bool {
+			return g.Kind == e.Kind && equalPtr(g.EstimatedMonthsChanged, e.EstimatedMonthsChanged)
+		}) {
+			kept[e.Kind] = e
+		} else {
+			outdated = append(outdated, e.ID)
+		}
+	}
+	if len(outdated) > 0 {
+		if err := s.q.DeleteProposedSuggestionsByID(ctx, goalplanningdb.DeleteProposedSuggestionsByIDParams{GoalID: goal.ID, Ids: outdated}); err != nil {
+			return nil, err
+		}
+	}
+	for i := range suggested {
+		g := &suggested[i]
+		if e := kept[g.Kind]; e != nil {
+			*g = *e
+			continue
+		}
+		created := s.now()
+		g.CreatedAt = &created
+		if err := s.q.InsertSuggestion(ctx, goalplanningdb.InsertSuggestionParams{
+			ID: g.ID, GoalID: g.GoalID, UserID: g.UserID, Kind: g.Kind, Title: g.Title, Explanation: g.Explanation,
+			MonthlyAmount: g.MonthlyAmount, AllocationPercentage: g.AllocationPercentage,
+			EstimatedMonthsChanged: g.EstimatedMonthsChanged, Status: g.Status, CreatedAt: g.CreatedAt,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return s.suggestionDTOs(suggested), nil
+}
+
+func equalPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// newSuggestions is what can be proposed for a goal now, at most one of each
+// kind. A plan shares the money that is there whatever a goal's own contribution,
+// so on it there is no advice to pay more or less into one goal.
+func (s *service) newSuggestions(ctx context.Context, goal *goalplanningdb.FinancialGoal, userID uuid.UUID, progress *Progress, forecast *goalForecast) ([]goalplanningdb.FinancialGoalSuggestion, error) {
 	var generated []goalplanningdb.FinancialGoalSuggestion
 	add := func(kind, title, explanation string, monthly, allocationPct *float64, months *int) {
 		var m *int64
@@ -639,24 +724,26 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 	}
 	switch {
 	case progress.DriftState == driftBehind:
-		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
-		required, err := s.requiredMonthly(ctx, goal, &progress, months)
-		if err != nil {
-			return nil, err
-		}
-		paying, effect := progress.ObservedMonthlyContribution, "closes the projected shortfall at the current return assumption."
-		if goalKind(goal.Kind) != kindInvest {
-			paying, effect = progress.PlannedMonthlyContribution, "gets you there by your date."
-		}
-		increase := math.Max(0, required-paying)
-		if increase > 0.5 {
-			var changed *int
-			if progress.DriftMonths != nil {
-				changed = intPtr(-max(0, *progress.DriftMonths))
+		if forecast == nil {
+			months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
+			required, err := s.requiredMonthly(ctx, goal, progress, months)
+			if err != nil {
+				return nil, err
 			}
-			add(kindIncreaseContribution, "Increase monthly contributions",
-				"Adding "+money(increase, goal.BaseCurrency)+" per month "+effect,
-				&increase, nil, changed)
+			paying, effect := progress.ObservedMonthlyContribution, "closes the projected shortfall at the current return assumption."
+			if goalKind(goal.Kind) != kindInvest {
+				paying, effect = progress.PlannedMonthlyContribution, "gets you there by your date."
+			}
+			increase := math.Max(0, required-paying)
+			if increase > 0.5 {
+				var changed *int
+				if progress.DriftMonths != nil {
+					changed = intPtr(-max(0, *progress.DriftMonths))
+				}
+				add(kindIncreaseContribution, "Increase monthly contributions",
+					"Adding "+money(increase, goal.BaseCurrency)+" per month "+effect,
+					&increase, nil, changed)
+			}
 		}
 		reduction, err := s.reductionCandidate(ctx, goal.ID, userID)
 		if err != nil {
@@ -684,9 +771,9 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 		add(kindExtendTargetDate, "Consider a later target date",
 			fmt.Sprintf("Extending the target by %d months preserves the current contribution trajectory.", max(1, extend)),
 			nil, nil, progress.DriftMonths)
-	case progress.DriftState == driftAhead && goal.MonthlyContribution > 0:
+	case progress.DriftState == driftAhead && forecast == nil && goal.MonthlyContribution > 0:
 		months := max(1, monthsLeft(goal, s.now(), goal.TargetDate))
-		required, err := s.requiredMonthly(ctx, goal, &progress, months)
+		required, err := s.requiredMonthly(ctx, goal, progress, months)
 		if err != nil {
 			return nil, err
 		}
@@ -697,28 +784,20 @@ func (s *service) suggestions(ctx context.Context, goal *goalplanningdb.Financia
 				&reduction, nil, nil)
 		}
 	}
-	out := make([]Suggestion, 0, len(generated))
-	for i := range generated {
-		g := &generated[i]
-		now := s.now()
-		g.CreatedAt = &now
-		if err := s.q.InsertSuggestion(ctx, goalplanningdb.InsertSuggestionParams{
-			ID: g.ID, GoalID: g.GoalID, UserID: g.UserID, Kind: g.Kind, Title: g.Title, Explanation: g.Explanation,
-			MonthlyAmount: g.MonthlyAmount, AllocationPercentage: g.AllocationPercentage,
-			EstimatedMonthsChanged: g.EstimatedMonthsChanged, Status: g.Status, CreatedAt: g.CreatedAt,
-		}); err != nil {
-			return nil, err
-		}
-	}
-	for i := range generated {
-		out = append(out, s.suggestionDTO(&generated[i]))
-	}
-	return out, nil
+	return generated, nil
 }
 
 // money is GoalPlanningService.money.
 func money(value float64, currency string) string {
 	return strings.ToUpper(currency) + " " + fmt.Sprintf("%.0f", value)
+}
+
+func (s *service) suggestionDTOs(rows []goalplanningdb.FinancialGoalSuggestion) []Suggestion {
+	out := make([]Suggestion, 0, len(rows))
+	for i := range rows {
+		out = append(out, s.suggestionDTO(&rows[i]))
+	}
+	return out
 }
 
 // suggestionDTO is GoalPlanningService.suggestionDTO.

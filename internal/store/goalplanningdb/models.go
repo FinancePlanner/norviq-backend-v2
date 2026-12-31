@@ -99,3 +99,28 @@ type FinancialGoalSuggestion struct {
 	Status                 string
 	CreatedAt              *time.Time
 }
+
+type MoneyPlanSetting struct {
+	UserID            uuid.UUID
+	Currency          string
+	IncomeMonthly     *float64
+	IncomeConfirmedAt *time.Time
+	SpendingMonthly   *float64
+	GuessMonthly      *float64
+	ExtraMonthly      float64
+	FundingOrder      string
+	FirstMonth        time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type YearlyCost struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	Name      string
+	Amount    float64
+	Currency  string
+	Month     int16
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}

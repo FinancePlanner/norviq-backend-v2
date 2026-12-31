@@ -58,11 +58,16 @@ func newestSession(snap marketdata.LargeCapSnapshot) (s session, ok bool) {
 	return s, snap.FailedChunks == 0 && len(s.rows) >= minRows
 }
 
+// closed reports that these are the day's closing prices.
+func (s session) closed() bool {
+	return !s.fetched.Before(marketbrief.NYSEClose(s.day).Add(settleTime))
+}
+
 // dateLine says which prices these are: a finished session's close, or a time
 // during the session.
 func (s session) dateLine(w words) string {
 	end := marketbrief.NYSEClose(s.day)
-	if !s.fetched.Before(end.Add(settleTime)) {
+	if s.closed() {
 		return w.closeOf(s.day)
 	}
 	line := marketbrief.LongDate(s.day, w.lang) + ", " + s.fetched.Format("15:04") + " " + w.newYork

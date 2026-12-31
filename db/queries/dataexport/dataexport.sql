@@ -59,3 +59,33 @@ FROM research_notes WHERE user_id = @user_id;
 -- name: OnboardingAnswersForExport :many
 SELECT goal, pain_points, holdings_preference, spending_preference, created_at, updated_at
 FROM onboarding_answers WHERE user_id = @user_id;
+
+-- name: FinancialGoalsForExport :many
+SELECT id, name, kind, status, goal_type, risk_profile, target_amount, base_currency, target_date,
+       starting_capital, monthly_contribution, expected_annual_return, inflation_assumption,
+       annual_contribution_growth, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at,
+       created_at, updated_at
+FROM financial_goals WHERE user_id = @user_id
+ORDER BY created_at NULLS FIRST, id;
+
+-- name: GoalContributionsForExport :many
+SELECT c.id, c.goal_id, g.name AS goal_name, c.amount, g.base_currency, c.occurred_at, c.note, c.created_at
+FROM financial_goal_contributions c
+JOIN financial_goals g ON g.id = c.goal_id AND g.user_id = @user_id
+WHERE c.user_id = @user_id
+ORDER BY c.occurred_at, c.created_at NULLS FIRST, c.id;
+
+-- name: MoneyPlanSettingsForExport :many
+SELECT currency, income_monthly, income_confirmed_at, spending_monthly, guess_monthly, extra_monthly,
+       funding_order, first_month, created_at, updated_at
+FROM money_plan_settings WHERE user_id = @user_id;
+
+-- name: YearlyCostsForExport :many
+SELECT id, name, amount, currency, month, created_at, updated_at
+FROM yearly_costs WHERE user_id = @user_id
+ORDER BY month, name, id;
+
+-- name: ClosedPlanMonthsForExport :many
+SELECT month, transfers_done, spending_normal, yearly_costs_known, amount, currency, unallocated, closed_at
+FROM money_plan_months WHERE user_id = @user_id
+ORDER BY month;

@@ -43,7 +43,7 @@ type sec struct {
 }
 
 const tickersFile = `{"0":{"cik_str":1045810,"ticker":"NVDA","title":"NVIDIA CORP"},"1":{"cik_str":19617,"ticker":"JPM","title":"JPM"},
-"2":{"cik_str":7,"ticker":"SPY","title":"A fund"},"3":{"cik_str":19617,"ticker":"JPM-B","title":"JPM"}}`
+"2":{"cik_str":7,"ticker":"SPY","title":"A fund"},"3":{"cik_str":19617,"ticker":"JPM-B","title":"JPM"},"4":{"cik_str":2130357,"ticker":"ANT","title":"Anthropic, PBC"}}`
 
 func newClient(t *testing.T, s *sec) *Client {
 	t.Helper()

@@ -125,6 +125,40 @@ func TestWebhookTransferRevokesPreviousOwner(t *testing.T) {
 	}
 }
 
+func TestWebhookKeepsLifetimeCoupons(t *testing.T) {
+	t.Run("a subscription ends", func(t *testing.T) {
+		app := newApp(t)
+		user := app.user("lifetime-expired")
+		app.redeemLifetime(user)
+		for _, event := range []string{"INITIAL_PURCHASE", "EXPIRATION"} {
+			if s := app.post(makePayload(event, uuid.NewString(), upperID(user), payloadOpts{}), testSecret); s != 200 {
+				t.Fatal(event, s)
+			}
+		}
+		if e := app.entitlementOf(user); e.Level != "pro" || e.SubscriptionID != nil {
+			t.Fatalf("ent=%+v", e)
+		}
+	})
+	t.Run("a subscription moves to another user", func(t *testing.T) {
+		app := newApp(t)
+		first, second := app.user("lifetime-first"), app.user("lifetime-second")
+		app.redeemLifetime(first)
+		txn := "move-" + uuid.NewString()
+		for _, owner := range []uuid.UUID{first, second} {
+			opts := payloadOpts{expirationAtMs: msFromNow(30 * 24 * time.Hour), originalTransactionID: txn}
+			if s := app.post(makePayload("RENEWAL", uuid.NewString(), upperID(owner), opts), testSecret); s != 200 {
+				t.Fatal(s)
+			}
+		}
+		if e := app.entitlementOf(first); e.Level != "pro" || e.SubscriptionID != nil {
+			t.Fatalf("first=%+v", e)
+		}
+		if e := app.entitlementOf(second); e.Level != "pro" || e.SubscriptionID == nil {
+			t.Fatalf("second=%+v", e)
+		}
+	})
+}
+
 func TestWebhookStatusTransitions(t *testing.T) {
 	cases := []struct {
 		typ, status, level string

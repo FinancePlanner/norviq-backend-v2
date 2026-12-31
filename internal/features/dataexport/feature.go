@@ -124,7 +124,10 @@ type handler struct {
 type exportType string
 
 func (exportType) SwiftEnum() (string, []string, bool) {
-	return "ExportType", []string{"portfolio", "transactions", "watchlist", "insights", "onboardingAnswers", "all"}, false
+	return "ExportType", []string{
+		"portfolio", "transactions", "watchlist", "insights", "onboardingAnswers",
+		"financialGoals", "goalContributions", "moneyPlan", "all",
+	}, false
 }
 
 // exportFormat is ExportFormat.

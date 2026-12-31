@@ -265,8 +265,8 @@ func eventResponses(events []insightsdb.InsightEvent) []InsightEventResponse {
 // A step the provider chain does not serve at all (a 501: only the Direct
 // provider answered, which serves per-symbol posts only) counts as nothing
 // synced rather than failing the run. Vapor failed the whole tick there, so
-// with Hermes absent and DeepAPI failing or out of credit, ticker posts
-// never synced either and every tick logged "hermes_sync failed".
+// with Hermes absent, ticker posts never synced either and every tick logged
+// "hermes_sync failed".
 func (s *Service) SyncFromHermes(ctx context.Context) (SyncSummary, error) {
 	if !s.provider.Enabled() {
 		return SyncSummary{}, httpx.Abort(http.StatusServiceUnavailable, "Insights provider is disabled.")

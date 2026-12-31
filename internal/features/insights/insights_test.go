@@ -25,7 +25,7 @@ import (
 
 func testSettings() *Settings {
 	s := LoadSettings()
-	s.HermesBaseURL, s.DeepAPIKey = "", ""
+	s.HermesBaseURL = ""
 	s.PinnedTickers = nil
 	s.SP500Symbols = nil
 	s.FMPAPIKey = nil
@@ -505,20 +505,20 @@ func TestHermesProviderErrors(t *testing.T) {
 	}
 }
 
-// With only the Direct provider answering (staging: no Hermes, DeepAPI out
-// of credit), the Hermes sync used to fail every tick on Direct's 501 for
+// With only the Direct provider answering (no Hermes, or Hermes out of
+// credit), the Hermes sync used to fail every tick on Direct's 501 for
 // events, so ticker posts never synced. The topic steps now count as nothing
 // synced and the run carries on.
 func TestHermesSyncSkipsStepsDirectDoesNotServe(t *testing.T) {
 	srv, _ := stocktwitsRedditStub(t)
 	s := testSettings()
 	s.PinnedTickers = []string{"TSLA"}
-	credits := fixedProvider{label: "DeepAPIInsightsProvider", err: newCreditsExhausted("DeepAPI", "out of credits"), calls: new(int)}
+	credits := fixedProvider{label: "HermesInsightsProvider", err: newCreditsExhausted("Hermes", "out of credits"), calls: new(int)}
 	chain := FallbackProvider{
 		Providers: []Provider{credits, directFor(srv, time.Now())},
 		Logger:    slog.New(slog.DiscardHandler), Cooldowns: NewCooldownRegistry(time.Hour),
 	}
-	chain.Cooldowns.BeginCooldown("DeepAPIInsightsProvider")
+	chain.Cooldowns.BeginCooldown("HermesInsightsProvider")
 	app := testutil.NewApp(t, []server.Feature{Feature{Options: &Options{Settings: s, Provider: chain, Quotes: stubQuotes{}, NoThemes: true}}})
 	admin := app.CreateUser("direct-sync-admin@example.com")
 	app.Deps.Admin.IDs[admin] = struct{}{}

@@ -2,7 +2,7 @@
 // insights reads (summary, topics, sentiment snapshots, net worth, ticker
 // posts), the retail-sentiment aggregates (symbol batch, portfolio,
 // watchlist, trending, history), the admin sync triggers and the Hermes
-// machine endpoint; plus the provider chain (Hermes -> DeepAPI -> Direct)
+// machine endpoint; plus the provider chain (Hermes -> Direct)
 // and the HermesSyncJob, SentimentAggregationJob and SentimentRetentionJob
 // loops.
 //
@@ -42,10 +42,6 @@ import (
 type Settings struct {
 	HermesBaseURL      string
 	HermesAPIToken     string
-	DeepAPIKey         string
-	DeepAPIBaseURL     string
-	DeepAPIMaxCostUSD  string
-	DeepAPISocial      bool
 	StocktwitsDirect   bool // STOCKTWITS_DIRECT_INGEST_ENABLED
 	SentimentXIngest   bool // SENTIMENT_X_INGEST_ENABLED
 	RedditClientID     *string
@@ -115,9 +111,6 @@ func LoadSettings() Settings {
 	s := Settings{
 		HermesBaseURL:       orDefault(envTrimmed("HERMES_BASE_URL"), ""),
 		HermesAPIToken:      orDefault(envTrimmed("HERMES_API_TOKEN"), ""),
-		DeepAPIKey:          orDefault(envTrimmed("DEEPAPI_API_KEY"), ""),
-		DeepAPIBaseURL:      orDefault(envTrimmed("DEEPAPI_API_BASE_URL"), "https://deepapi.co"),
-		DeepAPIMaxCostUSD:   orDefault(envTrimmed("DEEPAPI_MAX_COST_USD"), "0.05"),
 		RedditClientID:      envTrimmed("REDDIT_CLIENT_ID"),
 		RedditClientSecret:  envTrimmed("REDDIT_CLIENT_SECRET"),
 		RedditUserAgent:     orDefault(envTrimmed("REDDIT_USER_AGENT"), "norviq-sentiment/1.0"),
@@ -137,8 +130,6 @@ func LoadSettings() Settings {
 		PostRetentionDays:   envInt("SENTIMENT_POST_RETENTION_DAYS", 90),
 		DailyRetentionDays:  envInt("SENTIMENT_DAILY_RETENTION_DAYS", 730),
 	}
-	// Bool(String): only the exact spellings "true" and "false".
-	s.DeepAPISocial = os.Getenv("DEEPAPI_SOCIAL_SCRAPING_ENABLED") == "true"
 	// Direct's StockTwits fetch is off unless the value parses true.
 	if v, ok := os.LookupEnv("STOCKTWITS_DIRECT_INGEST_ENABLED"); ok {
 		if b, err := strconv.ParseBool(v); err == nil {
@@ -194,8 +185,7 @@ type bundle struct {
 var bundles sync.Map // *server.Deps -> *bundle
 
 // MakeProvider is makeInsightsProvider: Hermes (when HERMES_BASE_URL is
-// set), then DeepAPI (when DEEPAPI_API_KEY is set), then the always-enabled
-// Direct provider. A single link is returned bare, more are wrapped in a
+// set), then the always-enabled Direct provider. A single link is returned bare, more are wrapped in a
 // FallbackProvider sharing cooldowns.
 func MakeProvider(d *server.Deps, s Settings, httpc *http.Client, cooldowns *CooldownRegistry, now func() time.Time) Provider {
 	var chain []Provider
@@ -203,13 +193,6 @@ func MakeProvider(d *server.Deps, s Settings, httpc *http.Client, cooldowns *Coo
 	if s.HermesBaseURL != "" {
 		chain = append(chain, HermesProvider{BaseURL: s.HermesBaseURL, APIToken: s.HermesAPIToken, HTTP: httpc})
 		names = append(names, "hermes")
-	}
-	if s.DeepAPIKey != "" {
-		chain = append(chain, DeepAPIProvider{
-			APIKey: s.DeepAPIKey, BaseURL: s.DeepAPIBaseURL, MaxCostUSD: s.DeepAPIMaxCostUSD,
-			SocialScrapingEnabled: s.DeepAPISocial, HTTP: httpc, Logger: d.Logger, Now: now,
-		})
-		names = append(names, "deepapi")
 	}
 	direct := DirectProvider{
 		StocktwitsBaseURL:  "https://api.stocktwits.com/api/2",
@@ -234,7 +217,7 @@ func MakeProvider(d *server.Deps, s Settings, httpc *http.Client, cooldowns *Coo
 		names = append(names, "direct")
 	}
 	if len(chain) == 0 {
-		d.Logger.Warn("No insights provider configured (set HERMES_BASE_URL or DEEPAPI_API_KEY)")
+		d.Logger.Warn("No insights provider configured (set HERMES_BASE_URL)")
 		return DisabledProvider{}
 	}
 	d.Logger.Info("Insights providers: " + strings.Join(names, " -> "))

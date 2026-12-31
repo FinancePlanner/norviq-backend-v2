@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"norviq-api/internal/server"
 	"norviq-api/internal/testutil"
@@ -42,30 +41,23 @@ func aggregateOne(t *testing.T, provider Provider, xIngest bool) SentimentSyncSu
 	return sum
 }
 
-// Off, the daily run asks nobody for x: not Hermes, and not DeepAPI, which
-// charges for every call. News still arrives.
+// Off, the daily run does not ask Hermes for x. News still arrives.
 func TestAggregationXIngestFlag(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		on   bool
 	}{{"off", false}, {"on", true}} {
 		t.Run(c.name, func(t *testing.T) {
-			var hermesCalls, deepCalls atomic.Int32
+			var hermesCalls atomic.Int32
 			hermes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				hermesCalls.Add(1)
 				_, _ = io.WriteString(w, `{"symbol":"AAPL","count":0,"posts":[]}`)
 			}))
 			defer hermes.Close()
-			deep := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				deepCalls.Add(1)
-				_, _ = io.WriteString(w, `{"requestId":"r1","status":"succeeded","output":{"results":[]}}`)
-			}))
-			defer deep.Close()
 			log := slog.New(slog.DiscardHandler)
 			news := &finnhubStub{}
 			chain := mergeChain(
 				HermesProvider{BaseURL: hermes.URL, HTTP: hermes.Client()},
-				DeepAPIProvider{APIKey: "stub", BaseURL: deep.URL, MaxCostUSD: "0.05", HTTP: deep.Client(), Logger: log, Now: time.Now},
 				DirectProvider{News: newFinnhub(t, news), Logger: log},
 			)
 
@@ -73,8 +65,8 @@ func TestAggregationXIngestFlag(t *testing.T) {
 			if sum.PostsFetched != 1 || sum.SymbolsIngested != 1 || sum.SymbolsFailed != 0 || news.calls() != "AAPL" {
 				t.Fatalf("summary %+v news calls %s", sum, news.calls())
 			}
-			if (hermesCalls.Load() > 0) != c.on || (deepCalls.Load() > 0) != c.on {
-				t.Fatalf("hermes %d deepapi %d", hermesCalls.Load(), deepCalls.Load())
+			if (hermesCalls.Load() > 0) != c.on {
+				t.Fatalf("hermes %d", hermesCalls.Load())
 			}
 		})
 	}

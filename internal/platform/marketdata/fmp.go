@@ -21,6 +21,8 @@ const DefaultFMPBaseURL = "https://financialmodelingprep.com"
 // FMP cache keys shared with Vapor.
 const (
 	FMPRateLimitedKey      = "fmp:rate-limited:v1"
+	fmpRestrictedKeyPrefix = "fmp:restricted:v1:"
+	fmpRestrictedTTL       = 86400
 	fmpClosedRangeTTL      = 7 * 86400
 	fmpEODKeyPrefix        = "fmp:eod:v1:"
 	fmpRequestTimeout      = 30 * time.Second
@@ -33,6 +35,9 @@ const (
 
 // FMP is LiveFMPMarketDataProvider: Financial Modeling Prep's /stable API.
 // Every call goes through Get, so new endpoints (crypto, news) are one method.
+//
+// An endpoint outside the plan is asked for once a day. After an upgrade of
+// the plan, delete the fmp:restricted:v1:* keys or wait a day.
 type FMP struct {
 	BaseURL string
 	APIKey  string
@@ -87,6 +92,11 @@ func (f *FMP) Get(ctx context.Context, path string, query Query, out any) error 
 	if strings.TrimSpace(f.APIKey) == "" {
 		return unavailable(fmpKeyNotConfiguredMsg)
 	}
+	// Before the rate limit: without the endpoint in the plan, waiting won't help.
+	var restricted bool
+	if f.Cache != nil && f.Cache.Get(ctx, fmpRestrictedKeyPrefix+path, &restricted) {
+		return paymentRequired(fmpPaymentReason)
+	}
 	var retryAfter int
 	if f.Cache != nil && f.Cache.Get(ctx, FMPRateLimitedKey, &retryAfter) {
 		return RateLimitedError(retryAfter)
@@ -133,6 +143,12 @@ func (f *FMP) Get(ctx context.Context, path string, query Query, out any) error 
 		return badGateway(fmpRejectedReason)
 	case http.StatusPaymentRequired:
 		f.logger().Warn("FMP coverage/subscription limit", "path", path, "status", resp.status, "response", resp.bodyString())
+		// "Restricted Endpoint" holds for every symbol. The other 402, "Premium
+		// Query Parameter", is about this symbol only and must not be remembered
+		// for the endpoint.
+		if f.Cache != nil && strings.HasPrefix(strings.TrimSpace(resp.bodyString()), "Restricted Endpoint") {
+			f.Cache.Set(ctx, fmpRestrictedKeyPrefix+path, true, fmpRestrictedTTL)
+		}
 		return paymentRequired(fmpPaymentReason)
 	case http.StatusTooManyRequests:
 		retry := 60

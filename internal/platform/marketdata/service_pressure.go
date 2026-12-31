@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -23,7 +22,7 @@ func (s *Service) Pressure(ctx context.Context, rawSymbol string) (MarketPressur
 	if err != nil {
 		return MarketPressureResponse{}, err
 	}
-	key := "market:pressure:v1:" + symbol
+	key := "market:pressure:v2:" + symbol
 	var resp MarketPressureResponse
 	if s.Cache.Get(ctx, key, &resp) {
 		return resp, nil
@@ -113,7 +112,8 @@ func (s *Service) Pressure(ctx context.Context, rawSymbol string) (MarketPressur
 	return resp, nil
 }
 
-// pressureInsider degrades to nil (the section hides) on any failure.
+// pressureInsider is nil (the section hides) on any failure, and when the window
+// holds no purchase or sale: the apps would show zeros as "net buying 0".
 func (s *Service) pressureInsider(ctx context.Context, symbol string, now time.Time) *MarketPressureInsider {
 	trades, err := s.FMP.InsiderTrades(ctx, symbol, 0, pressureInsiderFetchLimit)
 	if err != nil {
@@ -126,17 +126,20 @@ func (s *Service) pressureInsider(ctx context.Context, symbol string, now time.T
 		if t.TransactionDate == nil || *t.TransactionDate < cutoff {
 			continue
 		}
+		// Awards, exercises, gifts and tax shares move stock without a
+		// decision to trade, so only the transaction code counts.
+		side := InsiderKind(t.TransactionType)
+		if side != "buy" && side != "sell" {
+			continue
+		}
 		date := *t.TransactionDate
 		shares := orDefault(t.SecuritiesTransacted, 0)
 		if shares <= 0 {
 			continue
 		}
-		isBuy := pressureIsBuy(t)
-		side := "sell"
-		if isBuy {
+		if side == "buy" {
 			out.BuyCount++
 			out.NetShares += shares
-			side = "buy"
 		} else {
 			out.SellCount++
 			out.NetShares -= shares
@@ -149,6 +152,9 @@ func (s *Service) pressureInsider(ctx context.Context, symbol string, now time.T
 			name = *t.ReportingName
 		}
 		out.Notable = append(out.Notable, MarketPressureInsiderTrade{Name: name, Role: t.TypeOfOwner, Side: side, Shares: shares, Date: date})
+	}
+	if out.BuyCount+out.SellCount == 0 {
+		return nil
 	}
 	sort.SliceStable(out.Notable, func(i, j int) bool { return out.Notable[i].Shares > out.Notable[j].Shares })
 	if len(out.Notable) > pressureNotableLimit {
@@ -215,21 +221,4 @@ func PressureLabel(t float64) string {
 		return "buying"
 	}
 	return "heavy buying"
-}
-
-func pressureIsBuy(t FMPInsiderTrade) bool {
-	if t.AcquisitionOrDisposition != nil {
-		a := strings.ToUpper(*t.AcquisitionOrDisposition)
-		if strings.HasPrefix(a, "A") {
-			return true
-		}
-		if strings.HasPrefix(a, "D") {
-			return false
-		}
-	}
-	typ := ""
-	if t.TransactionType != nil {
-		typ = strings.ToUpper(*t.TransactionType)
-	}
-	return strings.HasPrefix(typ, "P") || strings.Contains(typ, "PURCHASE") || strings.Contains(typ, "BUY")
 }

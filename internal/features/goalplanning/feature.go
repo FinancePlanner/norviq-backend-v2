@@ -387,10 +387,14 @@ func (h *handler) update(c *echo.Context) error {
 		return err
 	}
 	now, previousKind := h.svc.now(), goal.Kind
+	hadBalance := goal.DebtBalance != nil
 	if err := h.svc.applyInput(ctx, goal, &in, p, now); err != nil {
 		return err
 	}
 	err = h.svc.inTx(ctx, func(q *goalplanningdb.Queries) error {
+		if err := allowCurrency(ctx, q, goal, hadBalance); err != nil {
+			return err
+		}
 		// What was proposed for the old kind can make no sense for the new one.
 		if goal.Kind != previousKind {
 			if err := q.DeleteProposedSuggestions(ctx, goal.ID); err != nil {
@@ -419,6 +423,28 @@ func (h *handler) update(c *echo.Context) error {
 		return err
 	}
 	return httpx.OK(c, dto)
+}
+
+// allowCurrency refuses a new currency for the edited goal once it has amounts
+// in the stored one: they would keep their numbers, so 100 euros would become
+// 100 dollars. A debt has its balance from the start.
+func allowCurrency(ctx context.Context, q *goalplanningdb.Queries, goal *goalplanningdb.FinancialGoal, hasBalance bool) error {
+	stored, err := q.LockGoalCurrency(ctx, goal.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ownedGoalNotFound()
+	}
+	if err != nil || strings.EqualFold(goal.BaseCurrency, stored) {
+		return err
+	}
+	history, err := q.FinancialGoalHasHistory(ctx, goal.ID)
+	if err != nil {
+		return err
+	}
+	if history || hasBalance {
+		return httpx.Unprocessable("This goal already has history in " + strings.ToUpper(stored) +
+			", so its currency can't change. Create a new goal for another currency.")
+	}
+	return nil
 }
 
 func (h *handler) delete(c *echo.Context) error {

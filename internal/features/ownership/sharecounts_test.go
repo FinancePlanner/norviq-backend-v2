@@ -152,11 +152,12 @@ func TestFilingCountOneClassless(t *testing.T) {
 	}
 }
 
-// serverError and busy as a file's body make the stub answer 500 and 503, and
-// cutShort makes it break off half way.
+// serverError, busy and forbidden as a file's body make the stub answer 500, 503
+// and 403, and cutShort makes it break off half way.
 const (
 	serverError = "500"
 	busy        = "503"
+	forbidden   = "403"
 	cutShort    = "cut"
 )
 
@@ -177,7 +178,7 @@ func newSECStub(t *testing.T, files map[string]string) *secStub {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.asked = append(s.asked, r.URL.Path)
-		if body := s.files[r.URL.Path]; body == serverError || body == busy {
+		if body := s.files[r.URL.Path]; body == serverError || body == busy || body == forbidden {
 			code, _ := strconv.Atoi(body)
 			w.WriteHeader(code)
 			return

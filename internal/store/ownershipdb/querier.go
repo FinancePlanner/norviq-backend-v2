@@ -6,12 +6,14 @@ package ownershipdb
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
 
 type Querier interface {
 	AddImport(ctx context.Context, arg AddImportParams) error
+	AddInsiderFiling(ctx context.Context, arg AddInsiderFilingParams) (int64, error)
 	ChangesIn(ctx context.Context, arg ChangesInParams) ([]ChangesInRow, error)
 	ClearHolders(ctx context.Context) error
 	ClearManagers(ctx context.Context) error
@@ -24,19 +26,42 @@ type Querier interface {
 	HeldSymbols(ctx context.Context, userID uuid.UUID) ([]string, error)
 	// shares has -1 where the manager reported nothing.
 	HoldersOf(ctx context.Context, symbol string) ([]HoldersOfRow, error)
+	InsiderFilingsOf(ctx context.Context, issuers []int64) ([]OwnInsiderFiling, error)
+	InsiderIssuers(ctx context.Context) ([]int64, error)
+	InsiderIssuersOf(ctx context.Context, accessions []string) ([]int64, error)
+	// The price at each quarter end of every listed class of the companies.
+	InsiderPricesOf(ctx context.Context, issuers []int64) ([]InsiderPricesOfRow, error)
+	// Who Owns?: the import of insider trades.
+	InsiderState(ctx context.Context) (InsiderStateRow, error)
+	InsiderTradesOf(ctx context.Context, issuers []int64) ([]OwnInsiderTrade, error)
+	// Filings with a trade whose several owners were not read from the filing.
+	JointFilingsFromFile(ctx context.Context) ([]JointFilingsFromFileRow, error)
 	// The largest rises (direction 1) or falls (direction -1) in the shares
 	// institutions hold. A company counts once, by its most widely held stock.
 	LargestMoves(ctx context.Context, arg LargestMovesParams) ([]LargestMovesRow, error)
 	LastImport(ctx context.Context) (LastImportRow, error)
 	// Stocks an import matched. One that is not in own_stocks has too few filers.
 	MatchedSymbols(ctx context.Context, symbols []string) ([]string, error)
+	MoveInsiderState(ctx context.Context, arg MoveInsiderStateParams) error
 	// Who Owns?: what the routes read. One request runs its queries in one
 	// snapshot. No query here returns a security code.
 	NewestImport(ctx context.Context) (NewestImportRow, error)
 	QuartersOf(ctx context.Context, symbol string) ([]OwnStockQuarter, error)
 	// Who Owns?: stock matching, share counts and the import.
 	Securities(ctx context.Context, cusips []string) ([]OwnSecurity, error)
+	SetInsiderOwners(ctx context.Context, arg SetInsiderOwnersParams) error
+	SetInsiderVerdicts(ctx context.Context, arg SetInsiderVerdictsParams) error
+	StartInsiderState(ctx context.Context, arg StartInsiderStateParams) error
 	Stocks(ctx context.Context, symbols []string) ([]OwnStock, error)
+	StoredInsiderFilings(ctx context.Context, accessions []string) ([]string, error)
+	// Deletes the filings before a day that have no trades, or none left.
+	TrimInsiderFilings(ctx context.Context, before time.Time) (int64, error)
+	// Deletes the trades of other codes before a day. The rules must say the same
+	// about those that are left. So it keeps the trades of an amendment and of every
+	// filing an amendment can be about, whose rows are compared, and the trades
+	// equal to one of those, which may be the same trade.
+	TrimInsiderTrades(ctx context.Context, before time.Time) (int64, error)
+	UnsettledInsiderIssuers(ctx context.Context) ([]int64, error)
 	UpsertCompany(ctx context.Context, arg UpsertCompanyParams) error
 	UpsertSecurity(ctx context.Context, arg UpsertSecurityParams) error
 	WatchedSymbols(ctx context.Context, userID uuid.UUID) ([]string, error)

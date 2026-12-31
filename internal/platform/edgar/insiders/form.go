@@ -32,6 +32,11 @@ var (
 	amountPattern = regexp.MustCompile(`^(\d{1,40}(\.\d{0,40})?|\.\d{1,40})$`)
 )
 
+// ErrNotServed is in the error for a filing the SEC did not hand over, because
+// it refused, did not have it or could not be reached. An error without it says
+// that the filing itself cannot be read.
+var ErrNotServed = errors.New("not served by the SEC")
+
 // Filing reads one filing as filed. Its trades equal those of the same filing
 // in the quarterly file, and so does the rest, except the titles and roles of
 // a filing for which OwnersUncertain is true: here they are right.
@@ -63,6 +68,8 @@ func (d *Daily) filing(ctx context.Context, ref Ref) (Filing, error) {
 type fetchError struct{ err error }
 
 func (e fetchError) Unwrap() error { return e.err }
+
+func (e fetchError) Is(target error) bool { return target == ErrNotServed }
 
 func (e fetchError) Error() string {
 	var status *edgar.StatusError

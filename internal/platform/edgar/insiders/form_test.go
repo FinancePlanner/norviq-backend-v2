@@ -296,6 +296,9 @@ func TestFilingRefusesBadValues(t *testing.T) {
 	} {
 		f, err := edited(t, edit[0], edit[1]).Filing(t.Context(), RefFor(1, madeUp))
 		refused(t, name, f, err)
+		if errors.Is(err, ErrNotServed) {
+			t.Errorf("%s: %v is ErrNotServed", name, err)
+		}
 	}
 }
 
@@ -305,13 +308,16 @@ func TestFilingNotServed(t *testing.T) {
 		f, err := d.Filing(t.Context(), RefFor(1, madeUp))
 		refused(t, http.StatusText(code), f, err)
 		var status *edgar.StatusError
-		if !errors.As(err, &status) || status.Code != code || errors.Is(err, ErrNotReady) {
+		if !errors.As(err, &status) || status.Code != code || errors.Is(err, ErrNotReady) || !errors.Is(err, ErrNotServed) {
 			t.Errorf("error = %#v, want status %d", err, code)
 		}
 	}
 	d := daily(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
 	f, err := d.Filing(t.Context(), RefFor(1, madeUp))
 	refused(t, "network", f, err)
+	if !errors.Is(err, ErrNotServed) {
+		t.Errorf("network: %#v is not ErrNotServed", err)
+	}
 }
 
 func TestFilingAsksOnlyForAFiling(t *testing.T) {

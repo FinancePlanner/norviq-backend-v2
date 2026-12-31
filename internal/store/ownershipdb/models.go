@@ -5,6 +5,7 @@
 package ownershipdb
 
 import (
+	"encoding/json"
 	"time"
 )
 
@@ -18,6 +19,34 @@ type OwnCompany struct {
 	SplitAfter        float64
 	SplitInQuarter    float64
 	CheckedAt         time.Time
+}
+
+type OwnInsiderFiling struct {
+	Accession       string
+	IssuerCik       int64
+	Form            string
+	FiledOn         time.Time
+	OriginalFiledOn *time.Time
+	Plan10b51       *bool
+	Owners          json.RawMessage
+	OwnersFrom      string
+}
+
+type OwnInsiderTrade struct {
+	Accession   string
+	Line        int32
+	IssuerCik   int64
+	TradedOn    time.Time
+	Code        string
+	Security    string
+	Shares      float64
+	Price       *float64
+	SharesAfter *float64
+	Direct      bool
+	Acquired    bool
+	Status      *string
+	Role        *string
+	ValueOk     *bool
 }
 
 type OwnSecurity struct {

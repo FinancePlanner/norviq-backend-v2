@@ -18,3 +18,17 @@ func TestOwnershipImportChecksItsFlagsFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestInsidersImportChecksItsFlagsFirst(t *testing.T) {
+	for args, want := range map[string]string{
+		"":                              "directory",
+		"--dir /x --insider-quarters 0": "1 to 20",
+		"--dir /x --other-days 29":      "30 or more",
+		"--dir /x --other-days no":      "invalid value",
+	} {
+		err := run(append([]string{"insiders-import"}, strings.Fields(args)...))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", args, err, want)
+		}
+	}
+}

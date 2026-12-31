@@ -34,7 +34,8 @@ const (
 	maxQuarters = 8
 )
 
-// ImportConfig is the environment of the ownership-import command.
+// ImportConfig is the environment of the ownership-import and insiders-import
+// commands. The second needs only the User-Agent.
 type ImportConfig struct {
 	SECUserAgent string `env:"SEC_EDGAR_USER_AGENT"`
 	OpenFIGIKey  string `env:"OPENFIGI_API_KEY"` // optional; matching is far slower without

@@ -414,6 +414,9 @@ func mergeSameTrades(reports []*insiderReport) {
 // lots of a filer who has a trade more than once in a filing are therefore
 // numbered through all filings of the same owners. Those that have the trade only
 // once repeat each other and share a number.
+//
+// Accepted: an exact repeat of a filing that holds equal lots counts twice, and
+// so does an amendment that stands alone and repeats them.
 func sortIntoLots(reports []*insiderReport) map[lot][]*insiderRow {
 	type trade struct {
 		filer string

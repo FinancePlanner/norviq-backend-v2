@@ -5,6 +5,7 @@
 //	norviq-api routes
 //	norviq-api fx-backfill --from YYYY-MM-DD [--to YYYY-MM-DD]
 //	norviq-api ownership-import --dir /work [--quarters 8] [--force]
+//	norviq-api insiders-import --dir /work [--insider-quarters 8] [--other-days 365]
 //
 // The flags mirror the Vapor binary's so the Helm chart's command and the
 // migrate job's `["migrate", "--yes"]` work unchanged.
@@ -72,8 +73,10 @@ func run(args []string) error {
 	fxFrom := fs.String("from", "", "fx-backfill: first day to load, YYYY-MM-DD")
 	fxTo := fs.String("to", "", "fx-backfill: last day to load, YYYY-MM-DD (default today, UTC)")
 	quarters := fs.Int("quarters", 8, "ownership-import: report periods to load, 2 to 8")
-	dir := fs.String("dir", "", "ownership-import: directory for the downloaded files (required)")
+	dir := fs.String("dir", "", "ownership-import, insiders-import: directory for the downloaded files (required)")
 	force := fs.Bool("force", false, "ownership-import: import even when nothing is new")
+	insiderQuarters := fs.Int("insider-quarters", 8, "insiders-import: quarterly files the first run loads, 1 to 20")
+	otherDays := fs.Int("other-days", 365, "insiders-import: days for which the first run keeps trades other than purchases and sales, at least 30")
 	yes := fs.Bool("yes", false, "accepted for Vapor compatibility; migrations never prompt")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -92,6 +95,12 @@ func run(args []string) error {
 	if cmd == "ownership-import" {
 		if err := importOptions.Validate(); err != nil {
 			return fmt.Errorf("ownership-import: %w", err)
+		}
+	}
+	insiderOptions := ownership.InsiderOptions{Quarters: *insiderQuarters, Dir: *dir, OtherDays: *otherDays}
+	if cmd == "insiders-import" {
+		if err := insiderOptions.Validate(); err != nil {
+			return fmt.Errorf("insiders-import: %w", err)
 		}
 	}
 
@@ -132,6 +141,8 @@ func run(args []string) error {
 		return runFxBackfill(ctx, cfg, logger, backfillFrom, backfillTo)
 	case "ownership-import":
 		return runOwnershipImport(ctx, cfg, logger, importOptions)
+	case "insiders-import":
+		return runInsidersImport(ctx, cfg, logger, insiderOptions)
 	}
 	return fmt.Errorf("unknown command %q", cmd)
 }
@@ -458,6 +469,32 @@ func runOwnershipImport(ctx context.Context, cfg config.Base, logger *slog.Logge
 	}).Run(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("ownership-import: %w", err)
+	}
+	return nil
+}
+
+// runInsidersImport loads the quarterly files on its first run, and then reads
+// the days since.
+func runInsidersImport(ctx context.Context, cfg config.Base, logger *slog.Logger, opts ownership.InsiderOptions) error {
+	settings, err := config.Load[ownership.ImportConfig]()
+	if err != nil {
+		return err
+	}
+	pool, err := openDB(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	in := ownership.NewInsiders(pool, ownership.InsidersSettings{SEC: edgar.New(edgar.Settings{UserAgent: settings.SECUserAgent}), Log: logger})
+	if err = in.Backfill(ctx, opts); err == nil {
+		err = in.CatchUp(ctx)
+	}
+	if errors.Is(err, ownership.ErrBusy) {
+		logger.InfoContext(ctx, "insiders-import: skipped, another run holds the lock")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("insiders-import: %w", err)
 	}
 	return nil
 }

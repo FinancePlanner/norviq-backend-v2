@@ -9,18 +9,24 @@ import (
 	"github.com/google/uuid"
 )
 
-// Enabled reports whether CADENCE_ENABLED is true.
-func Enabled() (bool, error) {
+// VisibleTo returns who sees Cadence: nobody unless CADENCE_ENABLED is true,
+// then the users CADENCE_USER_ALLOWLIST admits, as on the routes.
+func VisibleTo() (func(userID uuid.UUID) bool, error) {
 	s, err := config.Load[ZonesJobSettings]()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return config.Bool(s.Enabled, false), nil
+	if !config.Bool(s.Enabled, false) {
+		return func(uuid.UUID) bool { return false }, nil
+	}
+	allowed, _ := parseAllowlist(s.UserAllowlist)
+	return allowed.allows, nil
 }
 
 // CurrentZones maps symbol to the monthly zone the Cadence page shows this
 // user: the forming reading, else the confirmed one, after the guards.
-// Symbols without a reading are left out. Symbols must be upper case.
+// Symbols without a reading, or whose shown zone is insufficient, are left
+// out. Symbols must be upper case. It does not check VisibleTo.
 func CurrentZones(ctx context.Context, q *cadencedb.Queries, userID uuid.UUID, symbols []string) (map[string]string, error) {
 	items, err := userMonthlyZones(ctx, q, userID, symbols)
 	if err != nil {
@@ -28,11 +34,12 @@ func CurrentZones(ctx context.Context, q *cadencedb.Queries, userID uuid.UUID, s
 	}
 	out := make(map[string]string, len(items))
 	for _, item := range items {
-		switch {
-		case item.Forming != nil:
-			out[item.Symbol] = item.Forming.CappedZone
-		case item.Confirmed != nil:
-			out[item.Symbol] = item.Confirmed.CappedZone
+		shown := item.Forming
+		if shown == nil {
+			shown = item.Confirmed
+		}
+		if shown != nil && shown.CappedZone != string(ZoneInsufficient) {
+			out[item.Symbol] = shown.CappedZone
 		}
 	}
 	return out, nil

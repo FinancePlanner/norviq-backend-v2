@@ -79,11 +79,45 @@ func TestCurrentZonesNoSymbols(t *testing.T) {
 	}
 }
 
-func TestEnabled(t *testing.T) {
-	for raw, want := range map[string]bool{"true": true, "": false, "false": false} {
-		t.Setenv("CADENCE_ENABLED", raw)
-		if got, err := cadence.Enabled(); err != nil || got != want {
-			t.Errorf("CADENCE_ENABLED=%q: %v, %v, want %v", raw, got, err, want)
+func TestVisibleTo(t *testing.T) {
+	listed, unlisted := uuid.New(), uuid.New()
+	for _, c := range []struct {
+		name, enabled, list string
+		listed, unlisted    bool
+	}{
+		{"off", "", "", false, false},
+		{"off with a list", "false", listed.String(), false, false},
+		{"on without a list", "true", "", true, true},
+		{"on with a list", "true", "not-an-id, " + listed.String(), true, false},
+		{"on with only invalid entries", "true", "not-an-id", false, false},
+	} {
+		t.Setenv("CADENCE_ENABLED", c.enabled)
+		t.Setenv("CADENCE_USER_ALLOWLIST", c.list)
+		visible, err := cadence.VisibleTo()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
 		}
+		if got, other := visible(listed), visible(unlisted); got != c.listed || other != c.unlisted {
+			t.Errorf("%s: listed %v, unlisted %v, want %v and %v", c.name, got, other, c.listed, c.unlisted)
+		}
+	}
+}
+
+func TestCurrentZonesLeavesOutInsufficient(t *testing.T) {
+	app := routesApp(t, true)
+	me := app.CreateUser(uuid.NewString() + "@example.com")
+	seed(t, app,
+		seedRow{symbol: "AAPL", tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 200, zone: "insufficient", confirmed: true},
+		// An insufficient forming reading does not fall back to the confirmed one.
+		seedRow{symbol: "MSFT", tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 400, zone: "x2", confirmed: true},
+		seedRow{symbol: "MSFT", tf: "M", periodEnd: monthEndOf(2026, time.November), closeV: 390, zone: "insufficient", confirmed: false},
+		seedRow{symbol: "NVDA", tf: "M", periodEnd: monthEndOf(2026, time.October), closeV: 110, zone: "steady", confirmed: true},
+	)
+	got, err := cadence.CurrentZones(context.Background(), cadencedb.New(app.Deps.DB), me, []string{"AAPL", "MSFT", "NVDA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"NVDA": "steady"}; !maps.Equal(got, want) {
+		t.Fatalf("zones = %v, want %v", got, want)
 	}
 }

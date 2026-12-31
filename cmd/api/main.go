@@ -229,6 +229,10 @@ const (
 	poolCloseBudget        = 3 * time.Second
 )
 
+// queueStopBudget is for the River jobs when the server could not listen: the
+// process then ends without the drain.
+const queueStopBudget = 5 * time.Second
+
 func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 	d, cleanup, err := buildDeps(ctx, cfg, logger, true)
 	if err != nil {
@@ -296,6 +300,9 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
+			stopCtx, cancel := context.WithTimeout(context.Background(), queueStopBudget)
+			defer cancel()
+			stopQueue(stopCtx, riverQueue, logger)
 			return err
 		}
 		shutdownStart = time.Now()
@@ -323,14 +330,16 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 		}
 	})
 	drain.Go(func() { jobs.Wait(drainCtx, logger) })
-	drain.Go(func() {
-		if err := riverQueue.Stop(drainCtx); err != nil {
-			logger.Warn("shutdown drain timed out; River jobs still running", "error", err)
-		}
-	})
+	drain.Go(func() { stopQueue(drainCtx, riverQueue, logger) })
 	drain.Go(func() { d.Health.RunShutdownHooks(drainCtx, logger) })
 	drain.Wait()
 	return nil
+}
+
+func stopQueue(ctx context.Context, q *queue.Queue, logger *slog.Logger) {
+	if err := q.Stop(ctx); err != nil {
+		logger.Warn("shutdown: River jobs still running", "error", err)
+	}
 }
 
 // newHTTPServer limits how long a connection may send headers or sit idle

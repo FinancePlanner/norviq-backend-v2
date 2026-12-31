@@ -2,8 +2,10 @@ package queue_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,18 +144,48 @@ func TestJobRuns(t *testing.T) {
 }
 
 // SIGTERM cancels the context the process started with, while requests may
-// still finish for a while. Only Stop ends the queue.
-func TestCanceledStartContextDoesNotEndTheQueue(t *testing.T) {
+// still finish for a while. Only Stop cancels the jobs.
+func TestCanceledStartContextDoesNotEndTheJobs(t *testing.T) {
 	pool := testutil.DB(t)
-	ran := make(chan struct{}, 1)
+	started, release, ended := make(chan struct{}, 1), make(chan struct{}), make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
 	start(t, ctx, pool, &testJob{work: func(ctx context.Context, _ testArgs) error {
-		ran <- struct{}{}
-		return ctx.Err()
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		err := ctx.Err()
+		ended <- err
+		return err
 	}})
 	insert(t, inserter(t, pool))
-	wait(t, "the job to run", ran)
+	wait(t, "the job to start", started)
+	// If the job's context came from ctx, it is canceled once cancel returns.
+	cancel()
+	close(release)
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatalf("the job's context: %v", err)
+		}
+	case <-time.After(patience):
+		t.Fatalf("waited %v for the job to end", patience)
+	}
+}
+
+// A SIGTERM while the database does not answer ends the start.
+func TestStartStopsWaitingForTheDatabase(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	q, err := queue.Start(ctx, testutil.DB(t), slog.New(slog.DiscardHandler), []queue.Job{&testJob{}})
+	if q != nil {
+		stop(t, q)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v, want context canceled", err)
+	}
 }
 
 func TestStopCancelsAndKeepsTheJob(t *testing.T) {
@@ -189,6 +221,37 @@ func TestStopCancelsAndKeepsTheJob(t *testing.T) {
 	stop(t, second)
 	if row := job(t, client, id); row.State != rivertype.JobStateCompleted {
 		t.Fatalf("job is %s after the second run, want completed", row.State)
+	}
+}
+
+// A worker that ignores its context holds Stop only until Stop's deadline.
+func TestStopGivesUpOnAWorkerThatIgnoresIt(t *testing.T) {
+	pool := testutil.DB(t)
+	client := inserter(t, pool)
+	started, block := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(block) })
+	q := start(t, context.Background(), pool, &testJob{work: func(context.Context, testArgs) error {
+		started <- struct{}{}
+		<-block
+		return nil
+	}})
+	t.Cleanup(release) // before the cleanup that stops q
+	id := insert(t, client)
+	wait(t, "the job to start", started)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := q.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stop with a stuck worker: %v, want deadline exceeded", err)
+	}
+	if row := job(t, client, id); row.State != rivertype.JobStateRunning {
+		t.Fatalf("job is %s while its worker is stuck, want running", row.State)
+	}
+
+	release()
+	stop(t, q)
+	if row := job(t, client, id); row.State != rivertype.JobStateCompleted {
+		t.Fatalf("job is %s after its worker returned, want completed", row.State)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,6 +21,9 @@ import (
 // maxWorkers is how many jobs one process works at a time. They share the pool
 // with the requests.
 const maxWorkers = 2
+
+// pingTimeout is how long Start waits for the database to answer.
+const pingTimeout = 5 * time.Second
 
 // Job is one kind of background work: its workers and when it runs.
 //
@@ -46,9 +50,11 @@ type Queue struct {
 	client *river.Client[pgx.Tx]
 }
 
-// Start works the jobs until Stop. The end of ctx does not stop them. River
-// keeps one connection of the pool for itself, to hear of new jobs. Without
-// jobs Start does nothing, and the database is not touched.
+// Start works the jobs until Stop. The end of ctx ends the wait for the
+// database, and after that nothing. To hear of new jobs River takes one
+// connection out of the pool for good: it comes on top of the pool's maximum,
+// and only Stop closes it, not pool.Close. Without jobs Start does nothing, and
+// the database is not touched.
 func Start(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, jobs []Job) (*Queue, error) {
 	if len(jobs) == 0 {
 		return &Queue{}, nil
@@ -69,6 +75,13 @@ func Start(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, jobs []Job
 	})
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
+	}
+	// River's own first ping has no deadline, because the client runs on the
+	// context it starts with.
+	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		return nil, fmt.Errorf("queue: database: %w", err)
 	}
 	// Canceling the start context would cancel the jobs in a way that River
 	// counts as a failed attempt.

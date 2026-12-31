@@ -28,7 +28,7 @@ You need Go 1.27, Docker and golangci-lint. No real API key is needed for any te
 **Traps**
 
 - Migrations have to arrive in the order of their numbers. When one with a lower number arrives after a higher one has run, goose applies nothing, the migrate job fails and the new version does not start. Give the late one the next free number. Gaps are fine.
-- River's client takes one connection of the pool for good, as soon as there is a job.
+- As soon as there is a job, River's client holds one database connection more than the pool's maximum. Only `Stop` closes it, not `pool.Close`. Count it in when you size the pool.
 - A new River version can bring a migration. `TestRiverSchemaMatchesRiver` then fails: put the new SQL and its `river_migration` row in a new goose file.
 
 ## Who Owns?: who holds a US stock (S1, institutions)

@@ -13,6 +13,24 @@ TEST_DATABASE_URL='postgres://pg:pg@127.0.0.1:55499/postgres?sslmode=disable' ma
 
 You need Go 1.27, Docker and golangci-lint. No real API key is needed for any test, and none may be used. Read `README.md`, then `docs/PORTING.md`. Plans, designs and decisions are in the private docs repository, under `superpowers/`.
 
+## River: the job queue
+
+> Written 2026-12-31.
+
+**Goal:** background jobs that survive a restart and are tried again. The loops in `features.AllJobs` stay as they are. New jobs that need this go to River.
+
+- [x] River's tables: migration `00028`, compared with River's own in `internal/migrate/river_test.go`
+- [x] Start and stop in `serve`: `internal/platform/queue`
+- [ ] The first job. Until there is one, `serve` starts no River client and touches none of the tables
+
+**To add a job:** implement `queue.Job` (its comments say what a worker and a schedule must do) and list it in `features.QueueJobs`. It starts only when `V2_JOBS` names it or is `all`.
+
+**Traps**
+
+- Migrations have to arrive in the order of their numbers. When one with a lower number arrives after a higher one has run, goose applies nothing, the migrate job fails and the new version does not start. Give the late one the next free number. Gaps are fine.
+- River's client takes one connection of the pool for good, as soon as there is a job.
+- A new River version can bring a migration. `TestRiverSchemaMatchesRiver` then fails: put the new SQL and its `river_migration` row in a new goose file.
+
 ## Who Owns?: who holds a US stock (S1, institutions)
 
 > Written 2026-12-29. Updated 2026-12-30. Merged with PR #101 and on staging. Check `git log` for what changed since.

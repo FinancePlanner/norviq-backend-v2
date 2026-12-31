@@ -39,6 +39,7 @@ import (
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/platform/metrics"
 	"norviq-api/internal/platform/pprof"
+	"norviq-api/internal/platform/queue"
 	"norviq-api/internal/platform/realtime"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store"
@@ -270,6 +271,10 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 			CanceledAcquireCount: s.CanceledAcquireCount(),
 		}
 	})
+	riverQueue, err := queue.Start(ctx, d.DB, logger, features.QueueJobs(d))
+	if err != nil {
+		return err
+	}
 	jobs := features.StartJobs(ctx, d)
 	pprof.Start(ctx, cfg.PprofAddr, logger)
 
@@ -303,10 +308,11 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 			logger.Error("shutdown", "error", err)
 		}
 	}
-	// Jobs (ctx) and detached work (lifetime) are both canceled now, and
-	// TelegramTurnDrain cancels the bot turns. They share one deadline to
-	// return before the pool closes; the shutdown hooks also refuse new
-	// detached work from handlers that outlived Shutdown.
+	// Jobs (ctx) and detached work (lifetime) are both canceled now,
+	// TelegramTurnDrain cancels the bot turns and riverQueue.Stop the River
+	// jobs. They share one deadline to return before the pool closes; the
+	// shutdown hooks also refuse new detached work from handlers that outlived
+	// Shutdown.
 	endLifetime()
 	drainCtx, cancelDrain := context.WithDeadline(context.Background(), shutdownStart.Add(drainDeadline))
 	defer cancelDrain()
@@ -317,6 +323,11 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 		}
 	})
 	drain.Go(func() { jobs.Wait(drainCtx, logger) })
+	drain.Go(func() {
+		if err := riverQueue.Stop(drainCtx); err != nil {
+			logger.Warn("shutdown drain timed out; River jobs still running", "error", err)
+		}
+	})
 	drain.Go(func() { d.Health.RunShutdownHooks(drainCtx, logger) })
 	drain.Wait()
 	return nil

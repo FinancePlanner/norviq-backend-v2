@@ -13,6 +13,7 @@ import (
 
 	"norviq-api/internal/auth"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/csvsafe"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/store/watchlistdb"
 
@@ -115,7 +116,7 @@ func parseCSV(raw string) ([]csvRow, []csvPreviewError, error) {
 			errs = append(errs, csvPreviewError{Line: lineNo, Message: "Missing symbol."})
 			continue
 		}
-		rows = append(rows, csvRow{line: lineNo, symbol: symbol, notes: emptyToNil(strPtr(field(fields, notesIdx)))})
+		rows = append(rows, csvRow{line: lineNo, symbol: symbol, notes: emptyToNil(strPtr(csvsafe.UnescapeFormulaCell(field(fields, notesIdx))))})
 	}
 	return rows, errs, nil
 }

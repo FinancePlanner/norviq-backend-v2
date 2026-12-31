@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/text/encoding/charmap"
 
+	"norviq-api/internal/platform/csvsafe"
 	dec "norviq-api/internal/platform/nsdecimal"
 	"norviq-api/internal/store/taxdb"
 
@@ -131,10 +132,19 @@ func (s *service) generateReportOnce(ctx context.Context, reportID uuid.UUID, st
 
 func csvEscape(v string) string { return "\"" + strings.ReplaceAll(v, "\"", "\"\"") + "\"" }
 
+// textCell keeps a cell from running as a formula: a symbol can be any text the
+// user typed. A number keeps its sign.
+func textCell(v string) string {
+	if _, err := strconv.ParseFloat(v, 64); err == nil {
+		return v
+	}
+	return csvsafe.EscapeFormulaCell(v)
+}
+
 func csvJoin(fields ...string) string {
 	out := make([]string, len(fields))
 	for i, f := range fields {
-		out[i] = csvEscape(f)
+		out[i] = csvEscape(textCell(f))
 	}
 	return strings.Join(out, ",")
 }

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"norviq-api/internal/auth"
+	"norviq-api/internal/config"
 	"norviq-api/internal/httpx"
 
 	"github.com/google/uuid"
@@ -15,6 +16,13 @@ import (
 type allowlist struct {
 	everyone bool
 	ids      map[uuid.UUID]bool
+}
+
+// release reports whether Cadence is on and, if it is, who sees it. invalid
+// counts the allowlist entries that are not IDs.
+func (s ZonesJobSettings) release() (enabled bool, allowed allowlist, invalid int) {
+	allowed, invalid = parseAllowlist(s.UserAllowlist)
+	return config.Bool(s.Enabled, false), allowed, invalid
 }
 
 // parseAllowlist reads a comma-separated list of user IDs. A blank value

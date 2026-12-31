@@ -101,7 +101,8 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if err != nil {
 		return err
 	}
-	if !config.Bool(s.Enabled, false) {
+	enabled, allowed, invalid := s.release()
+	if !enabled {
 		return nil
 	}
 	// The zones job warns about an unknown lens.
@@ -122,7 +123,6 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if err := f.shareSources(d, h); err != nil {
 		return err
 	}
-	allowed, invalid := parseAllowlist(s.UserAllowlist)
 	if invalid > 0 {
 		d.Logger.Warn("cadence allowlist has invalid entries", "count", invalid)
 	}
@@ -240,7 +240,7 @@ func (h *handlers) detail(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	highs, err := h.bullHighs(c, s.UserID, []string{symbol})
+	highs, err := bullHighs(ctx, h.q, s.UserID, []string{symbol})
 	if err != nil {
 		return err
 	}
@@ -296,11 +296,6 @@ func (h *handlers) isPro(ctx context.Context, userID uuid.UUID) (bool, error) {
 		return false, nil
 	}
 	return false, err
-}
-
-// bullHighs is the package's bullHighs for the request.
-func (h *handlers) bullHighs(c *echo.Context, userID uuid.UUID, symbols []string) (map[string]*float64, error) {
-	return bullHighs(c.Request().Context(), h.q, userID, symbols)
 }
 
 // pathSymbol reads the :symbol parameter, upper-cased. It applies the rule

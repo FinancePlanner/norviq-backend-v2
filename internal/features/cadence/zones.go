@@ -16,10 +16,10 @@ func VisibleTo() (func(userID uuid.UUID) bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !config.Bool(s.Enabled, false) {
+	enabled, allowed, _ := s.release()
+	if !enabled {
 		return func(uuid.UUID) bool { return false }, nil
 	}
-	allowed, _ := parseAllowlist(s.UserAllowlist)
 	return allowed.allows, nil
 }
 

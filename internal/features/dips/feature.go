@@ -133,16 +133,10 @@ func (h *handlers) load(ctx context.Context, userID uuid.UUID, scope string, sym
 		stockIDs: map[string]uuid.UUID{},
 	}
 	to := marketdata.StartOfDay(today)
-	closes, err := h.q.ClosesForSymbols(ctx, dipsdb.ClosesForSymbolsParams{
-		Symbols: symbols, FromDate: to.AddDate(0, 0, -marketdata.DipLookbackDays), ToDate: to,
-	})
-	if err != nil {
-		return out, err
-	}
-	for _, r := range closes {
-		out.bars[r.InstrumentKey] = append(out.bars[r.InstrumentKey],
-			marketdatadb.MarketPriceBarClosesRow{Date: r.Date, AdjustedClose: r.AdjustedClose})
-	}
+	from := to.AddDate(0, 0, -marketdata.DipLookbackDays)
+	// Anchors before closes: a day the nightly job adds between the two reads is
+	// then after the anchor and ignored, instead of leaving the symbol without
+	// the anchor's bar and so waiting.
 	anchors, err := h.q.AnchorsForSymbols(ctx, symbols)
 	if err != nil {
 		return out, err
@@ -150,7 +144,15 @@ func (h *handlers) load(ctx context.Context, userID uuid.UUID, scope string, sym
 	for _, r := range anchors {
 		out.anchors[r.InstrumentKey] = &marketdatadb.MarketHistoryAnchorRow{AnchorDate: r.AnchorDate, AnchorClose: r.AnchorClose}
 	}
-	sources, err := h.q.BarSourcesForSymbols(ctx, symbols)
+	closes, err := h.q.ClosesForSymbols(ctx, dipsdb.ClosesForSymbolsParams{Symbols: symbols, FromDate: from, ToDate: to})
+	if err != nil {
+		return out, err
+	}
+	for _, r := range closes {
+		out.bars[r.InstrumentKey] = append(out.bars[r.InstrumentKey],
+			marketdatadb.MarketPriceBarClosesRow{Date: r.Date, AdjustedClose: r.AdjustedClose})
+	}
+	sources, err := h.q.BarSourcesForSymbols(ctx, dipsdb.BarSourcesForSymbolsParams{Symbols: symbols, FromDate: from, ToDate: to})
 	if err != nil {
 		return out, err
 	}
@@ -194,8 +196,8 @@ func (s storedData) item(symbol string, today time.Time) ItemDTO {
 		v := apijson.FormatUUID(id)
 		item.StockID = &v
 	}
-	if name := s.profiles[symbol].Name; name != nil && *name != "" {
-		item.Name = name
+	if name := s.profiles[symbol].Name; name != "" {
+		item.Name = &name
 	}
 	if zone, ok := s.zones[symbol]; ok {
 		item.CadenceZone = &zone
@@ -219,8 +221,8 @@ func (s storedData) currency(symbol string) *string {
 	if b := s.sources[symbol]; b.Provider == marketdata.ProviderYahoo && b.Currency != "" {
 		return &b.Currency
 	}
-	if p := s.profiles[symbol].Currency; p != nil && *p != "" {
-		return p
+	if p := s.profiles[symbol].Currency; p != "" {
+		return &p
 	}
 	return nil
 }

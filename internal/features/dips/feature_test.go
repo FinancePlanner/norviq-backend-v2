@@ -177,11 +177,16 @@ func TestDipsHoldings(t *testing.T) {
 	if deref(out.AsOf) != lastDay || deref(item.AsOf) != lastDay {
 		t.Errorf("asOf %q and %q, want %s", deref(out.AsOf), deref(item.AsOf), lastDay)
 	}
-	sum := 0.0
-	for _, c := range closes[60:] {
-		sum += c
+	// below is the distance from the mean of the last n closes.
+	below := func(n int) float64 {
+		sum := 0.0
+		for _, c := range closes[len(closes)-n:] {
+			sum += c
+		}
+		return 110/(sum/float64(n)) - 1
 	}
-	if !near(item.Distances.SMA200, 110/(sum/200)-1) || !near(item.Distances.D1, 110/closes[258]-1) {
+	if !near(item.Distances.SMA200, below(200)) || !near(item.Distances.SMA100, below(100)) ||
+		!near(item.Distances.SMA50, below(50)) || !near(item.Distances.D1, 110/closes[258]-1) {
 		t.Errorf("distances %s", r.Body)
 	}
 	if len(item.Trend) != 42 || item.Trend[41] != 110 {
@@ -227,6 +232,8 @@ func TestDipsStockID(t *testing.T) {
 	holdIn(t, app, me, "MSFT", 3, false, now)
 	oldest := holdIn(t, app, me, "MSFT", 3, false, now.AddDate(-1, 0, 0))
 	watch(t, app, me, "AAPL")
+	// Another user's larger holding of the same symbol.
+	holdIn(t, app, newUser(app), "AAPL", 100, false, now)
 
 	out, r := get(t, app, app.Token(me), "")
 	if !slices.Equal(symbols(out), []string{"AAPL", "MSFT"}) {
@@ -350,6 +357,8 @@ func TestDipsCurrency(t *testing.T) {
 	me := newUser(app)
 	for _, c := range []struct{ symbol, provider, currency string }{
 		{"BMW.DE", "fmp", "USD"},
+		{"MC.PA", "fmp", "USD"},
+		{"OR.PA", "fmp", "USD"},
 		{"SAP.DE", "fmp", "USD"},
 		{"TSM", "yahoo", "TWD"},
 		{"VOD.L", "yahoo", "GBP"},
@@ -363,18 +372,27 @@ func TestDipsCurrency(t *testing.T) {
 	profile(t, app, "old", "SAP.DE", "Old Name", "CHF", now.AddDate(0, -2, 0))
 	profile(t, app, "finnhub", "SAP.DE", "SAP", "EUR", now.AddDate(0, -1, 0))
 	profile(t, app, "empty", "SAP.DE", "", "", now)
+	// A newer row that lacks one of the two does not hide the older one's.
+	profile(t, app, "old", "MC.PA", "Old Name", "EUR", now.AddDate(0, -1, 0))
+	profile(t, app, "finnhub", "MC.PA", "LVMH", "", now)
+	profile(t, app, "old", "OR.PA", "L'Oreal", "CHF", now.AddDate(0, -1, 0))
+	profile(t, app, "finnhub", "OR.PA", "", "EUR", now)
 
 	out, r := get(t, app, app.Token(me), "")
-	got := map[string]string{}
-	for _, item := range out.Items {
-		got[item.Symbol] = deref(item.Currency)
+	currencies, names := map[string]string{}, map[string]string{}
+	for i := range out.Items {
+		item := &out.Items[i]
+		currencies[item.Symbol], names[item.Symbol] = deref(item.Currency), deref(item.Name)
 	}
-	want := map[string]string{"BMW.DE": "<absent>", "SAP.DE": "EUR", "TSM": "USD", "VOD.L": "GBP"}
-	if !maps.Equal(got, want) {
-		t.Errorf("currencies %v, want %v: %s", got, want, r.Body)
+	want := map[string]string{"BMW.DE": "<absent>", "MC.PA": "EUR", "OR.PA": "EUR", "SAP.DE": "EUR", "TSM": "USD", "VOD.L": "GBP"}
+	if !maps.Equal(currencies, want) {
+		t.Errorf("currencies %v, want %v: %s", currencies, want, r.Body)
 	}
-	if len(out.Items) != 4 || deref(out.Items[1].Name) != "SAP" || out.Items[0].Name != nil {
-		t.Errorf("names %s", r.Body)
+	want = map[string]string{
+		"BMW.DE": "<absent>", "MC.PA": "LVMH", "OR.PA": "L'Oreal", "SAP.DE": "SAP", "TSM": "Taiwan Semiconductor", "VOD.L": "Vodafone",
+	}
+	if !maps.Equal(names, want) {
+		t.Errorf("names %v, want %v", names, want)
 	}
 }
 

@@ -49,10 +49,17 @@ FROM unnest($1::text[]) AS k(instrument_key)
 CROSS JOIN LATERAL (
     SELECT provider, currency FROM market_price_bars
     WHERE market_price_bars.instrument_key = k.instrument_key
+      AND date BETWEEN $2::date AND $3::date
     ORDER BY date DESC
     LIMIT 1
 ) b
 `
+
+type BarSourcesForSymbolsParams struct {
+	Symbols  []string
+	FromDate time.Time
+	ToDate   time.Time
+}
 
 type BarSourcesForSymbolsRow struct {
 	InstrumentKey string
@@ -60,10 +67,10 @@ type BarSourcesForSymbolsRow struct {
 	Currency      string
 }
 
-// The newest bar of each key. One index lookup per key: a key can hold decades
-// of bars.
-func (q *Queries) BarSourcesForSymbols(ctx context.Context, symbols []string) ([]BarSourcesForSymbolsRow, error) {
-	rows, err := q.db.Query(ctx, barSourcesForSymbols, symbols)
+// The newest bar of each key within the dates of ClosesForSymbols: one index
+// lookup per key, on the yearly partitions of those dates only.
+func (q *Queries) BarSourcesForSymbols(ctx context.Context, arg BarSourcesForSymbolsParams) ([]BarSourcesForSymbolsRow, error) {
+	rows, err := q.db.Query(ctx, barSourcesForSymbols, arg.Symbols, arg.FromDate, arg.ToDate)
 	if err != nil {
 		return nil, err
 	}
@@ -160,20 +167,24 @@ func (q *Queries) HoldingIDs(ctx context.Context, userID uuid.UUID) ([]HoldingID
 }
 
 const profilesForSymbols = `-- name: ProfilesForSymbols :many
-SELECT DISTINCT ON (symbol) symbol, name, currency
+SELECT symbol,
+    COALESCE((array_agg(name ORDER BY COALESCE(updated_at, created_at) DESC NULLS LAST)
+        FILTER (WHERE name <> ''))[1], '')::text AS name,
+    COALESCE((array_agg(currency ORDER BY COALESCE(updated_at, created_at) DESC NULLS LAST)
+        FILTER (WHERE currency <> ''))[1], '')::text AS currency
 FROM profile_cache
 WHERE symbol = ANY($1::text[])
-  AND (COALESCE(name, '') <> '' OR COALESCE(currency, '') <> '')
-ORDER BY symbol, COALESCE(updated_at, created_at) DESC NULLS LAST
+GROUP BY symbol
 `
 
 type ProfilesForSymbolsRow struct {
 	Symbol   string
-	Name     *string
-	Currency *string
+	Name     string
+	Currency string
 }
 
-// The newest profile of each symbol that has a name or a currency.
+// The newest name and the newest currency of each symbol, each from whichever
+// profile has one; empty when none does.
 func (q *Queries) ProfilesForSymbols(ctx context.Context, symbols []string) ([]ProfilesForSymbolsRow, error) {
 	rows, err := q.db.Query(ctx, profilesForSymbols, symbols)
 	if err != nil {

@@ -12183,7 +12183,7 @@ components:
           type: string
           format: uuid
           description: Holdings only. The caller's holding of this symbol with the most shares.
-        name: { type: string, description: Company name, when known }
+        name: { type: string, description: "Company name, when known" }
         status:
           type: string
           description: >

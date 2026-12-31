@@ -12,15 +12,16 @@ import (
 
 type Querier interface {
 	AnchorsForSymbols(ctx context.Context, symbols []string) ([]AnchorsForSymbolsRow, error)
-	// The newest bar of each key. One index lookup per key: a key can hold decades
-	// of bars.
-	BarSourcesForSymbols(ctx context.Context, symbols []string) ([]BarSourcesForSymbolsRow, error)
+	// The newest bar of each key within the dates of ClosesForSymbols: one index
+	// lookup per key, on the yearly partitions of those dates only.
+	BarSourcesForSymbols(ctx context.Context, arg BarSourcesForSymbolsParams) ([]BarSourcesForSymbolsRow, error)
 	// The dips list: each query covers all the caller's symbols at once.
 	ClosesForSymbols(ctx context.Context, arg ClosesForSymbolsParams) ([]ClosesForSymbolsRow, error)
 	// One row per symbol among those UserHoldingSymbols (cadence) counts: the most
 	// shares, then the oldest.
 	HoldingIDs(ctx context.Context, userID uuid.UUID) ([]HoldingIDsRow, error)
-	// The newest profile of each symbol that has a name or a currency.
+	// The newest name and the newest currency of each symbol, each from whichever
+	// profile has one; empty when none does.
 	ProfilesForSymbols(ctx context.Context, symbols []string) ([]ProfilesForSymbolsRow, error)
 }
 

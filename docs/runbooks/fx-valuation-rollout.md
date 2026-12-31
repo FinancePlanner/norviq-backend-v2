@@ -494,15 +494,22 @@ read-only checks above are recorded.
    their current values: for example rebalancing and goal planning. Choose: flip
    together with Plan B, or accept both and document them.
 4. Provider quote currency. The quote currency from the provider drives the flag-on rules.
-   When Finnhub's profile fetch fails it reports the default currency (`USD`), but a
-   defaulted currency no longer overwrites a known one: `quote_cache` and
-   `market_price_bars` keep the stored currency, and new bar dates written with a defaulted currency inherit the instrument's stored bar
-   currency (the default is used only when none is stored). The remaining exposure is a
-   symbol whose profile has never succeeded, which is stored as the default currency. The
-   listing guard catches a mismatch for holdings with `stocks.currency` set and is blind
-   only for those where it is NULL; check (5) alone cannot detect it. Before the flip, run
-   check (5) for London listings and confirm what currency the provider reports for LSE
-   pence quotes (GBp or GBX against GBP).
+   A US listing (a symbol without an exchange suffix; a share class `.A` or `.B` is one) is
+   USD without asking the profile, which names the currency of the company's reports. For
+   every other symbol Finnhub takes the profile's currency, and when that fetch fails it
+   reports the default currency (`USD`), but a defaulted currency does not overwrite a known
+   one: `quote_cache` and `market_price_bars` keep the stored currency, and new bar dates
+   written with a defaulted currency inherit the instrument's stored bar currency (the
+   default is used only when none is stored). The remaining exposure is such a symbol whose
+   profile has never succeeded, which is stored as the default currency. The listing guard
+   catches a mismatch for holdings with `stocks.currency` set and is blind only for those
+   where it is NULL; check (5) alone cannot detect it. Before the flip, run check (5) for
+   London listings and confirm what currency the provider reports for LSE pence quotes (GBp
+   or GBX against GBP).
+   After rolling out migration `00027_us_listing_currency`: the old version may write old
+   labels until it stops. Once it has, count the rows of `quote_cache` and
+   `market_price_bars` that match the two `WHERE` clauses of that migration, and if there
+   are any, run its two `UPDATE`s once more.
 5. Deploy with the flag off, confirm `fx_daily_rates` has rows for every supported currency and every currency in use,
    then flip (below).
 6. Plan B: run `fx-backfill` (step 1) from the oldest snapshot day, so net-worth history and

@@ -27,10 +27,15 @@ type Finnhub struct {
 
 func (f *Finnhub) Name() string { return "finnhub" }
 
-// profileCurrency is the symbol's currency from /stock/profile2. Known is
-// false when the profile failed or carried no currency; the returned currency
-// is then the default, which the cache must not write over a stored one.
-func (f *Finnhub) profileCurrency(ctx context.Context, symbol string) (string, bool) {
+// quoteCurrency is the currency symbol's prices are in. A US listing trades
+// in dollars, and profile2's currency is the one the company reports in, so it
+// is not asked. Other symbols take the profile's currency. Known is false when
+// that profile failed or carried no currency; the returned currency is then
+// the default, which the cache must not write over a stored one.
+func (f *Finnhub) quoteCurrency(ctx context.Context, symbol string) (string, bool) {
+	if IsUSListing(symbol) {
+		return usCurrency, true
+	}
 	profile, err := f.fetchCompanyProfile(ctx, symbol)
 	if err != nil || profile == nil || profile.Currency == nil {
 		return f.DefaultCurrency, false
@@ -50,7 +55,7 @@ func (f *Finnhub) Quote(ctx context.Context, rawSymbol string) (Quote, error) {
 	if err := f.fetchJSON(ctx, "/quote", [][2]string{{"symbol", symbol}}, &payload); err != nil {
 		return Quote{}, err
 	}
-	currency, currencyKnown := f.profileCurrency(ctx, symbol)
+	currency, currencyKnown := f.quoteCurrency(ctx, symbol)
 	price := payload.CurrentPrice
 	if price == nil {
 		price = payload.PreviousClose
@@ -97,7 +102,7 @@ func (f *Finnhub) History(ctx context.Context, rawSymbol string, from, to *time.
 		{"from", strconv.FormatInt(effectiveFrom.Unix(), 10)},
 		{"to", strconv.FormatInt(effectiveTo.Unix(), 10)},
 	}, &payload)
-	currency, currencyKnown := f.profileCurrency(ctx, symbol)
+	currency, currencyKnown := f.quoteCurrency(ctx, symbol)
 	if fetchErr != nil {
 		f.logger().Warn("Finnhub history request failed. Falling back to empty history array.", "symbol", symbol, "error", fetchErr)
 		return History{Symbol: symbol, Currency: currency, CurrencyKnown: currencyKnown, Bars: []PriceBar{}}, nil

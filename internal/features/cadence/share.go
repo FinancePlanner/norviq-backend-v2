@@ -393,8 +393,8 @@ func (h *handlers) nameCompanies(ctx context.Context, readings []shareReading) {
 }
 
 // closeCurrency is the currency of a stock's stored closes. They carry it, but
-// also a plain "USD" when the provider named none, so for a ticker with an
-// exchange suffix that one counts only when the company profile says the same.
+// also a plain "USD" when the provider named none, so outside US listings that
+// one counts only when the company profile says the same.
 // The profile alone is no source: it can name the currency of the accounts.
 func closeCurrency(symbol, stored, listed string) string {
 	if guessedUSD(symbol, stored) && listed != "USD" {
@@ -405,7 +405,7 @@ func closeCurrency(symbol, stored, listed string) string {
 
 // guessedUSD reports a "USD" that may only be a provider default.
 func guessedUSD(symbol, currency string) bool {
-	return currency == "USD" && strings.Contains(symbol, ".")
+	return currency == "USD" && !marketdata.IsUSListing(symbol)
 }
 
 // quotedInMinor reports a currency whose exchange quotes in its hundredth

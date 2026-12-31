@@ -32,6 +32,8 @@ tags:
   - name: MarketData
   - name: Cadence
     description: How far a security's price sits from its own long-term trend, as a contribution zone. Gated by `CADENCE_ENABLED`; every route returns 404 when it is off.
+  - name: Dips
+    description: How far each held or watched stock's last close is below its averages, its high and earlier closes.
   - name: Finnhub
     description: Direct Finnhub reference endpoints used by the backend market-data provider and Bruno collection examples. Backend Finnhub configuration uses `FINNHUB_API_KEY`, `FINNHUB_WEBHOOK_URL`, and `FINNHUB_WEBHOOK_SECRET`.
   - name: FMP
@@ -11717,6 +11719,42 @@ paths:
                 $ref: '#/components/schemas/DigestUnsubscribeResponse'
         '400':
           description: Missing token
+  /v1/dips:
+    get:
+      operationId: listDips
+      tags: [Dips]
+      summary: How far each held or watched stock is below its averages, high and earlier closes
+      description: >
+        One item per symbol of the caller's holdings or watchlists (de-duplicated, sorted by
+        symbol). Reads stored daily closes only, and is open to every plan. Closes are
+        split-adjusted and do not include dividends. A day's close is used once it is final,
+        so the newest one can be a day old; show `asOf`. Requires `portfolio:read` for
+        `holdings` and `watchlist:read` for `watchlist`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [holdings, watchlist]
+            default: holdings
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DipList'
+        '400':
+          description: Unknown scope
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the required scope
+        '429':
+          description: Too many requests
   /v1/cadence/status:
     get:
       operationId: getCadenceStatus
@@ -12123,6 +12161,74 @@ components:
             properties:
               symbol: { type: string }
               reason: { type: string, enum: [pending, unranked], description: "pending: not read yet. unranked: not enough history." }
+    DipList:
+      type: object
+      required: [asOf, items]
+      properties:
+        asOf:
+          type: string
+          format: date
+          nullable: true
+          description: Newest `asOf` among the ready items; null without one. A calendar day, not an instant.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DipItem'
+    DipItem:
+      type: object
+      required: [symbol, status, sessions, distances, trend]
+      properties:
+        symbol: { type: string }
+        stockId:
+          type: string
+          format: uuid
+          description: Holdings only. The caller's holding of this symbol with the most shares.
+        name: { type: string, description: "Company name, when known" }
+        status:
+          type: string
+          description: >
+            `ready` has a close and its distances. `stale` has a close that is more than 7 days
+            old: its distances are null and its trend empty, and it should not be ranked. `waiting` has
+            no trusted history yet: no close, and the same nulls. More values may be added; show an
+            item with an unknown status as waiting.
+        asOf: { type: string, format: date, description: "Calendar day of the close, not an instant. Absent when waiting." }
+        close: { type: number, format: double, description: Absent when waiting. }
+        currency:
+          type: string
+          description: >
+            Currency of the close. Sent for a US listing (USD), and elsewhere only when the source
+            of the stored close names it. Otherwise absent, as when waiting; then show a plain number.
+        sessions: { type: integer, description: "Number of closes read, from about the last 13 months; 0 when waiting" }
+        distances:
+          $ref: '#/components/schemas/DipDistances'
+        trend:
+          type: array
+          description: Up to 42 closes, oldest first, every third of the last 126 sessions and ending on `close`. Empty unless ready.
+          items: { type: number, format: double }
+        cadenceZone:
+          type: string
+          description: >
+            The monthly zone the caller's Cadence list shows for this symbol, the forming reading
+            before the confirmed one. Absent when the caller has no access to Cadence or there is
+            no zone to show.
+    DipDistances:
+      type: object
+      description: >
+        Each value is close / reference - 1 as a fraction: -0.156 is 15.6% below the reference.
+        Every key is present; a value is null when the history is not long enough.
+      required: [sma200, sma100, sma50, sma10, high52w, d1, w1, m1, m3, m6, y1]
+      properties:
+        sma200: { type: number, format: double, nullable: true, description: Against the mean of the last 200 closes }
+        sma100: { type: number, format: double, nullable: true, description: Against the mean of the last 100 closes }
+        sma50: { type: number, format: double, nullable: true, description: Against the mean of the last 50 closes }
+        sma10: { type: number, format: double, nullable: true, description: Against the mean of the last 10 closes }
+        high52w: { type: number, format: double, nullable: true, description: "Against the highest close (not intraday high) of the last year" }
+        d1: { type: number, format: double, nullable: true, description: Against the close of the session before }
+        w1: { type: number, format: double, nullable: true, description: Against the close a week earlier }
+        m1: { type: number, format: double, nullable: true, description: Against the close a month earlier }
+        m3: { type: number, format: double, nullable: true, description: Against the close three months earlier }
+        m6: { type: number, format: double, nullable: true, description: Against the close six months earlier }
+        y1: { type: number, format: double, nullable: true, description: Against the close a year earlier }
     CadenceZoneListItem:
       type: object
       required: [symbol, status, confirmed, forming]

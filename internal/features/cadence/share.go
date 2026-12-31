@@ -322,7 +322,7 @@ func (h *handlers) shareReadings(c *echo.Context, userID uuid.UUID, symbols []st
 	for i := range rows {
 		bySymbol[rows[i].Symbol] = append(bySymbol[rows[i].Symbol], rows[i])
 	}
-	highs, err := h.bullHighs(c, userID, symbols)
+	highs, err := bullHighs(ctx, h.q, userID, symbols)
 	if err != nil {
 		return nil, nil, err
 	}

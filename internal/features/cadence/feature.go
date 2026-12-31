@@ -101,7 +101,8 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if err != nil {
 		return err
 	}
-	if !config.Bool(s.Enabled, false) {
+	enabled, allowed, invalid := s.release()
+	if !enabled {
 		return nil
 	}
 	// The zones job warns about an unknown lens.
@@ -122,7 +123,6 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if err := f.shareSources(d, h); err != nil {
 		return err
 	}
-	allowed, invalid := parseAllowlist(s.UserAllowlist)
 	if invalid > 0 {
 		d.Logger.Warn("cadence allowlist has invalid entries", "count", invalid)
 	}
@@ -208,34 +208,9 @@ func (h *handlers) list(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	items := make([]ListItemDTO, 0, len(symbols))
-	if len(symbols) == 0 {
-		return httpx.OK(c, items)
-	}
-	rows, err := h.q.LatestZonesForSymbols(ctx, cadencedb.LatestZonesForSymbolsParams{Timeframe: string(TimeframeMonth), Symbols: symbols})
+	items, err := userMonthlyZones(ctx, h.q, s.UserID, symbols)
 	if err != nil {
 		return err
-	}
-	bySymbol := map[string][]cadencedb.CadenceZone{}
-	for i := range rows {
-		bySymbol[rows[i].Symbol] = append(bySymbol[rows[i].Symbol], rows[i])
-	}
-	highs, err := h.bullHighs(c, s.UserID, symbols)
-	if err != nil {
-		return err
-	}
-	for _, sym := range symbols {
-		item := ListItemDTO{Symbol: sym, Status: "pending"}
-		if confirmed, forming := newestPair(bySymbol[sym]); confirmed != nil || forming != nil {
-			item.Status = "ready"
-			if confirmed != nil {
-				item.Confirmed = zoneDTO(*confirmed, highs[sym])
-			}
-			if forming != nil {
-				item.Forming = zoneDTO(*forming, highs[sym])
-			}
-		}
-		items = append(items, item)
 	}
 	return httpx.OK(c, items)
 }
@@ -265,7 +240,7 @@ func (h *handlers) detail(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	highs, err := h.bullHighs(c, s.UserID, []string{symbol})
+	highs, err := bullHighs(ctx, h.q, s.UserID, []string{symbol})
 	if err != nil {
 		return err
 	}
@@ -321,21 +296,6 @@ func (h *handlers) isPro(ctx context.Context, userID uuid.UUID) (bool, error) {
 		return false, nil
 	}
 	return false, err
-}
-
-// bullHighs maps symbol to the user's bull range high, for symbols with a
-// valuation.
-func (h *handlers) bullHighs(c *echo.Context, userID uuid.UUID, symbols []string) (map[string]*float64, error) {
-	rows, err := h.q.UserBullHighs(c.Request().Context(), cadencedb.UserBullHighsParams{UserID: userID, Symbols: symbols})
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]*float64, len(rows))
-	for _, r := range rows {
-		v := r.BullHigh
-		out[r.Symbol] = &v
-	}
-	return out, nil
 }
 
 // pathSymbol reads the :symbol parameter, upper-cased. It applies the rule

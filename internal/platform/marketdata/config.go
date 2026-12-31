@@ -3,6 +3,8 @@ package marketdata
 import (
 	"strconv"
 	"strings"
+
+	"norviq-api/internal/config"
 )
 
 // Settings are the environment variables configure.swift and the market
@@ -18,6 +20,9 @@ type Settings struct {
 	// YahooBaseURL is the Yahoo chart base the spark URL is derived from;
 	// blank means yahoochart.DefaultBaseURL (test stubs set it).
 	YahooBaseURL string `env:"YAHOO_CHART_BASE_URL"`
+	// ChartYahooCloses lets the price chart use stored closes that came from
+	// Yahoo; off by default.
+	ChartYahooCloses string `env:"MARKET_CHART_YAHOO_CLOSES"`
 
 	TTLQuote           string `env:"MARKET_TTL_QUOTE_SECONDS"`
 	TTLHistory         string `env:"MARKET_TTL_HISTORY_SECONDS"`
@@ -66,6 +71,8 @@ type CacheConfig struct {
 	PressureTTL   int
 	TechnicalsTTL int
 	EODTTL        int
+
+	ChartYahooCloses bool
 }
 
 // CacheConfig is MarketDataCacheConfig.fromEnvironment().
@@ -90,6 +97,8 @@ func (s Settings) CacheConfig() CacheConfig {
 		PressureTTL:   envInt(s.PressureTTL, 300),
 		TechnicalsTTL: max(60, envInt(s.TTLTechnicals, 3600)),
 		EODTTL:        max(60, envInt(s.TTLEOD, 3600)),
+
+		ChartYahooCloses: config.Bool(s.ChartYahooCloses, false),
 	}
 }
 

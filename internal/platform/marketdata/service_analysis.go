@@ -2,11 +2,15 @@ package marketdata
 
 import (
 	"context"
+	"errors"
 	"math"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"norviq-api/internal/httpx"
 )
 
 // AnalysisParams are the DCF query overrides analysis read off the request
@@ -343,30 +347,27 @@ func (s *Service) PriceChart(ctx context.Context, rawSymbol, rawRange string) (P
 	if !priceChartRanges[rng] {
 		return PriceChartSeries{}, badRequest("Invalid range '" + rawRange + "'. Allowed: 1H, 1D, 1W, 1M, 3M, 1Y, 5Y.")
 	}
+	now := s.now().UTC()
+	var interval string
+	var from time.Time
+	switch rng {
+	case "1H":
+		interval, from = "1min", now.Add(-time.Hour)
+	case "1D":
+		interval, from = "5min", now.AddDate(0, 0, -1)
+	case "1W":
+		interval, from = "1hour", now.AddDate(0, 0, -7)
+	default:
+		return s.dailyChart(ctx, symbol, rng, now)
+	}
 	fmp, err := s.RequireFMP()
 	if err != nil {
 		return PriceChartSeries{}, err
 	}
-	now := s.now().UTC()
 	var series PriceChartSeries
-	switch rng {
-	case "1H", "1D", "1W":
-		interval, from := "1hour", now
-		switch rng {
-		case "1H":
-			interval, from = "1min", now.Add(-time.Hour)
-		case "1D":
-			interval, from = "5min", now.AddDate(0, 0, -1)
-		case "1W":
-			interval, from = "1hour", now.AddDate(0, 0, -7)
-		}
-		var points []CryptoHistoricalPoint
-		points, err = fmp.StockIntraday(ctx, interval, symbol, ptr(formatISODateTime(from)), ptr(formatISODateTime(now)))
-		if err == nil {
-			series = s.intradayChart(symbol, rng, points)
-		}
-	default:
-		series, err = s.eodChart(ctx, fmp, symbol, rng, rng, now)
+	points, err := fmp.StockIntraday(ctx, interval, symbol, ptr(formatISODateTime(from)), ptr(formatISODateTime(now)))
+	if err == nil {
+		series = s.intradayChart(symbol, rng, points)
 	}
 	if err != nil && Status(err) == 402 {
 		s.logger().Info("market.price-chart intraday fallback to EOD", "symbol", symbol, "range", rng)
@@ -379,22 +380,61 @@ func (s *Service) PriceChart(ctx context.Context, rawSymbol, rawRange string) (P
 	return series, err
 }
 
-func (s *Service) eodChart(ctx context.Context, fmp *FMP, symbol, rng, chartRange string, now time.Time) (PriceChartSeries, error) {
-	var from time.Time
-	switch chartRange {
-	case "1H", "1D":
-		from = now.AddDate(0, 0, -1)
-	case "1W":
-		from = now.AddDate(0, 0, -7)
-	case "1M":
-		from = addMonths(now, -1)
-	case "3M":
-		from = addMonths(now, -3)
-	case "1Y":
-		from = addYears(now, -1)
-	default:
-		from = addYears(now, -5)
+// dailyChart answers a daily range from the cache, else from the stored closes,
+// else from FMP. That FMP does not cover the symbol is cached like an answer;
+// other errors are not.
+func (s *Service) dailyChart(ctx context.Context, symbol, rng string, now time.Time) (PriceChartSeries, error) {
+	key := "market:price-chart:" + symbol + ":" + rng
+	if s.Config.ChartYahooCloses {
+		// Deployments can share a cache and differ in this switch.
+		key += ":yahoo"
 	}
+	var hot cachedChart
+	if s.Cache.Get(ctx, key, &hot) {
+		if hot.NotCovered {
+			return PriceChartSeries{}, paymentRequired(hot.Reason)
+		}
+		return hot.Series, nil
+	}
+	series, ok := s.storedChart(ctx, symbol, rng, chartStart(rng, now), now)
+	if !ok {
+		fmp, err := s.RequireFMP()
+		if err != nil {
+			return PriceChartSeries{}, err
+		}
+		series, err = s.eodChart(ctx, fmp, symbol, rng, rng, now)
+		var apiErr *httpx.Error
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusPaymentRequired {
+			s.Cache.Set(ctx, key, cachedChart{NotCovered: true, Reason: apiErr.Reason}, s.Config.TechnicalsTTL)
+		}
+		if err != nil {
+			return PriceChartSeries{}, err
+		}
+	}
+	s.Cache.Set(ctx, key, cachedChart{Series: series}, s.Config.TechnicalsTTL)
+	return series, nil
+}
+
+// chartStart is the first day of a range ending at now.
+func chartStart(rng string, now time.Time) time.Time {
+	switch rng {
+	case "1H", "1D":
+		return now.AddDate(0, 0, -1)
+	case "1W":
+		return now.AddDate(0, 0, -7)
+	case "1M":
+		return addMonths(now, -1)
+	case "3M":
+		return addMonths(now, -3)
+	case "1Y":
+		return addYears(now, -1)
+	default:
+		return addYears(now, -5)
+	}
+}
+
+func (s *Service) eodChart(ctx context.Context, fmp *FMP, symbol, rng, chartRange string, now time.Time) (PriceChartSeries, error) {
+	from := chartStart(chartRange, now)
 	points, err := fmp.StockHistoricalEOD(ctx, symbol, ptr(FormatDateOnly(from)), ptr(FormatDateOnly(now)))
 	if err != nil {
 		return PriceChartSeries{}, err

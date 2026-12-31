@@ -4536,6 +4536,131 @@ paths:
           description: Unauthorized
         '503':
           description: Market data provider unavailable or misconfigured
+  /v1/market/price-chart/compare:
+    get:
+      operationId: compareMarketPriceCharts
+      tags: [MarketData]
+      summary: Price charts of several symbols
+      description: >-
+        One series per symbol for the same range, each as
+        `/v1/market/price-chart/{symbol}` returns it, in the order asked. A
+        symbol that fails for any reason is left out of `series` without an
+        error entry, so `series` can be shorter than the list asked for, or
+        empty. An unknown `range` is not refused here: every symbol fails and
+        the answer is 200 with an empty `series`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: symbols
+          in: query
+          required: true
+          description: >-
+            1 to 5 symbols, comma separated. Each is trimmed and upper-cased,
+            empty items are ignored and duplicates count once.
+          schema:
+            type: string
+            example: AAPL,MSFT
+        - name: range
+          in: query
+          required: false
+          description: >-
+            `1H`, `1D`, `1W`, `1M`, `3M`, `1Y` or `5Y`, in any letter case.
+          schema:
+            type: string
+            default: 1D
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PriceChartComparisonResponse'
+        '400':
+          description: >-
+            `symbols` is missing or lists no symbol, has more than 5 different
+            symbols, or has an item that is only spaces
+        '401':
+          description: Unauthorized
+        '403':
+          description: Token lacks the market:read scope
+        '429':
+          description: Rate limit exceeded
+        '503':
+          description: Rate limiting is unavailable
+  /v1/market/price-chart/{symbol}:
+    parameters:
+      - name: symbol
+        in: path
+        required: true
+        description: Trimmed and upper-cased.
+        schema:
+          type: string
+    get:
+      operationId: getMarketPriceChart
+      tags: [MarketData]
+      summary: Price chart of a symbol
+      description: >-
+        Points are oldest first. The daily ranges (`1M`, `3M`, `1Y`, `5Y`) are
+        answered from the closes the server has stored when that history is
+        usable, and otherwise from the market data provider; they have no open,
+        high or low when they come from stored closes or from the provider's
+        daily history. A series from stored closes ends on the last completed
+        day the server has verified, which can be a few days ago. The short
+        ranges (`1H`, `1D`, `1W`) use intraday prices,
+        with open, high and low only when the source has them. When intraday
+        prices are not available for the symbol, they fall back to daily closes
+        (`1H` then covers the same days as `1D`) and `range` still says what was
+        asked. The series can start later than the range asked for, and
+        `points` can be empty. Daily ranges are cached for an hour by default
+        (`MARKET_TTL_TECHNICALS_SECONDS`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: range
+          in: query
+          required: false
+          description: >-
+            `1H`, `1D`, `1W`, `1M`, `3M`, `1Y` or `5Y`, in any letter case. An
+            empty value is refused.
+          schema:
+            type: string
+            default: 1D
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PriceChartSeries'
+        '400':
+          description: Missing symbol or invalid range
+        '401':
+          description: Unauthorized
+        '402':
+          description: >-
+            No chart data for this symbol: the market data provider does not
+            cover it and, for a daily range, there are no usable stored closes.
+            The reason reads "Chart data isn’t available for this symbol right
+            now. Try another symbol or check back later." For a daily range this
+            answer is cached like a series.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIErrorEnvelope'
+        '403':
+          description: Token lacks the market:read scope
+        '404':
+          description: No market data found for the symbol
+        '429':
+          description: Rate limit exceeded
+        '500':
+          description: The market data provider could not be reached
+        '502':
+          description: The market data provider refused the request or gave an unusable answer
+        '503':
+          description: >-
+            Market data provider not configured or rate limited, or rate
+            limiting is unavailable
   /v1/market/chart-builder/metrics:
     get:
       operationId: getChartBuilderMetrics
@@ -19821,6 +19946,69 @@ components:
           type: number
           format: double
       required: [date, sector, exchange, averageChange]
+    PriceChartPoint:
+      type: object
+      required: [date, close]
+      properties:
+        date:
+          type: string
+          description: >-
+            `yyyy-MM-dd` for a daily close. An intraday point carries the date
+            and time as the data source writes them.
+        close:
+          type: number
+          format: double
+        open:
+          type: number
+          format: double
+          description: Present only when the source has it.
+        high:
+          type: number
+          format: double
+          description: Present only when the source has it.
+        low:
+          type: number
+          format: double
+          description: Present only when the source has it.
+        volume:
+          type: integer
+          format: int64
+          description: Present only when the source has it.
+    PriceChartSeries:
+      type: object
+      required: [symbol, currency, range, points]
+      properties:
+        symbol:
+          type: string
+        currency:
+          type: string
+          description: >-
+            For a series from stored closes, the currency of the newest close.
+            Otherwise the server's default currency
+            (`MARKET_DEFAULT_CURRENCY`, USD when unset), whatever currency the
+            symbol trades in.
+          example: USD
+        range:
+          type: string
+          enum: [1H, 1D, 1W, 1M, 3M, 1Y, 5Y]
+        points:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: '#/components/schemas/PriceChartPoint'
+    PriceChartComparisonResponse:
+      type: object
+      required: [series, range]
+      properties:
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/PriceChartSeries'
+        range:
+          type: string
+          description: >-
+            The `range` parameter exactly as sent, `1D` when it was absent. The
+            `range` of each series is upper-cased.
     FxRateResponse:
       type: object
       properties:

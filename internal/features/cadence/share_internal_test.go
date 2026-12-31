@@ -111,6 +111,7 @@ func TestCloseCurrency(t *testing.T) {
 		{"SAP.DE", "USD", "EUR", ""}, // a default, not a fact
 		{"SAP.DE", "USD", "", ""},
 		{"BRK.B", "USD", "USD", "USD"},
+		{"HEI.A", "USD", "EUR", "USD"}, // a share class is a US listing
 		{"AAPL", "", "USD", ""},
 	} {
 		if got := closeCurrency(tc.symbol, tc.stored, tc.listed); got != tc.want {

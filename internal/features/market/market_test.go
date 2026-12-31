@@ -1015,9 +1015,25 @@ func TestSweepFMPFallbackBarsCarryKnownPrimaryCurrency(t *testing.T) {
 
 func TestSweepFMPFallbackFirstDefaultedHistoryStoresDefault(t *testing.T) {
 	app, svc := fmpFallbackApp(t, 429, `rate limited`)
-	addWatchlistSymbol(t, app, "NEWCO")
+	addWatchlistSymbol(t, app, "NEWCO.L")
 	market.Sweep(context.Background(), app.Deps, svc)
-	got := barCurrencies(t, app, "NEWCO")
+	got := barCurrencies(t, app, "NEWCO.L")
+	if len(got) != 2 || got["2024-06-06"] != "USD" || got["2024-06-07"] != "USD" {
+		t.Fatalf("bar currencies %v, want both USD", got)
+	}
+}
+
+// The FMP fallback takes its label from the primary provider, so a US listing
+// is stored in dollars over an older wrong label.
+func TestSweepFMPFallbackBarsOfUSListingAreDollars(t *testing.T) {
+	app, svc := fmpFallbackApp(t, 200, `{"currency":"TWD"}`)
+	addWatchlistSymbol(t, app, "TSM")
+	if err := svc.UpsertMarketPriceBars(context.Background(), "TSM", "TWD", "fmp", true,
+		[]marketdata.PriceBarResponse{{Date: "2024-06-06", Open: 1, High: 1, Low: 1, Close: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	market.Sweep(context.Background(), app.Deps, svc)
+	got := barCurrencies(t, app, "TSM")
 	if len(got) != 2 || got["2024-06-06"] != "USD" || got["2024-06-07"] != "USD" {
 		t.Fatalf("bar currencies %v, want both USD", got)
 	}

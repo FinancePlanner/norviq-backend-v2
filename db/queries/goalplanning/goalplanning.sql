@@ -30,6 +30,17 @@ LIMIT 1;
 SELECT * FROM financial_goals
 WHERE user_id = $1 AND id = ANY(sqlc.arg(ids)::uuid[]);
 
+-- name: LockGoalCurrency :one
+-- The goal's currency, which no one else can change, and for which nothing can
+-- be recorded, until the transaction ends.
+SELECT base_currency FROM financial_goals WHERE id = $1 FOR UPDATE;
+
+-- name: FinancialGoalHasHistory :one
+-- Whether money was logged or progress was recorded: amounts in the goal's
+-- currency that don't say so.
+SELECT (EXISTS (SELECT 1 FROM financial_goal_contributions c WHERE c.goal_id = $1)
+    OR EXISTS (SELECT 1 FROM financial_goal_progress_snapshots s WHERE s.goal_id = $1))::boolean AS has_history;
+
 -- name: CountActiveFinancialGoals :one
 -- enforceActiveLimit: owned, status == active, optionally id != excluded.
 SELECT count(*) FROM financial_goals

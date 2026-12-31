@@ -167,6 +167,20 @@ func (q *Queries) FallbackPortfolioID(ctx context.Context, userID uuid.UUID) (uu
 	return id, err
 }
 
+const financialGoalHasHistory = `-- name: FinancialGoalHasHistory :one
+SELECT (EXISTS (SELECT 1 FROM financial_goal_contributions c WHERE c.goal_id = $1)
+    OR EXISTS (SELECT 1 FROM financial_goal_progress_snapshots s WHERE s.goal_id = $1))::boolean AS has_history
+`
+
+// Whether money was logged or progress was recorded: amounts in the goal's
+// currency that don't say so.
+func (q *Queries) FinancialGoalHasHistory(ctx context.Context, goalID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, financialGoalHasHistory, goalID)
+	var has_history bool
+	err := row.Scan(&has_history)
+	return has_history, err
+}
+
 const getOwnedFinancialGoal = `-- name: GetOwnedFinancialGoal :one
 SELECT id, user_id, portfolio_list_id, name, target_amount, target_date, base_currency, monthly_contribution, annual_contribution_growth, inflation_assumption, created_at, updated_at, goal_type, starting_capital, risk_profile, expected_annual_return, status, kind, debt_annual_rate, debt_minimum_payment, debt_balance, debt_balance_at, counting_from FROM financial_goals
 WHERE user_id = $1 AND id = $2
@@ -1335,6 +1349,19 @@ func (q *Queries) ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggesti
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockGoalCurrency = `-- name: LockGoalCurrency :one
+SELECT base_currency FROM financial_goals WHERE id = $1 FOR UPDATE
+`
+
+// The goal's currency, which no one else can change, and for which nothing can
+// be recorded, until the transaction ends.
+func (q *Queries) LockGoalCurrency(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, lockGoalCurrency, id)
+	var base_currency string
+	err := row.Scan(&base_currency)
+	return base_currency, err
 }
 
 const portfolioOwned = `-- name: PortfolioOwned :one

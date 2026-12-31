@@ -10070,7 +10070,9 @@ paths:
       tags: [GoalPlanning]
       security: [{ bearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/FinancialGoalInput' } } } }
-      responses: { '200': { description: Updated goal, content: { application/json: { schema: { $ref: '#/components/schemas/FinancialGoal' } } } } }
+      responses:
+        '200': { description: Updated goal, content: { application/json: { schema: { $ref: '#/components/schemas/FinancialGoal' } } } }
+        '422': { description: 'The goal is not valid, or its currency changed although it already has logged money, recorded progress or a debt balance' }
     delete:
       operationId: deleteFinancialGoal
       tags: [GoalPlanning]

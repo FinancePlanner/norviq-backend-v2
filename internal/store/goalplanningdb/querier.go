@@ -28,6 +28,9 @@ type Querier interface {
 	ExpenseCategoryOwned(ctx context.Context, arg ExpenseCategoryOwnedParams) (bool, error)
 	// PortfolioList.query.filter(userId).sort(\.$isDefault, .descending).first().
 	FallbackPortfolioID(ctx context.Context, userID uuid.UUID) (uuid.UUID, error)
+	// Whether money was logged or progress was recorded: amounts in the goal's
+	// currency that don't say so.
+	FinancialGoalHasHistory(ctx context.Context, goalID uuid.UUID) (bool, error)
 	GetMoneyPlanSettings(ctx context.Context, userID uuid.UUID) (MoneyPlanSetting, error)
 	GetOwnedFinancialGoal(ctx context.Context, arg GetOwnedFinancialGoalParams) (FinancialGoal, error)
 	GetOwnedSuggestion(ctx context.Context, arg GetOwnedSuggestionParams) (FinancialGoalSuggestion, error)
@@ -106,6 +109,9 @@ type Querier interface {
 	ListSnapshotsByGoal(ctx context.Context, goalID uuid.UUID) ([]FinancialGoalProgressSnapshot, error)
 	ListSuggestionIDsForGoal(ctx context.Context, arg ListSuggestionIDsForGoalParams) ([]uuid.UUID, error)
 	ListYearlyCosts(ctx context.Context, userID uuid.UUID) ([]YearlyCost, error)
+	// The goal's currency, which no one else can change, and for which nothing can
+	// be recorded, until the transaction ends.
+	LockGoalCurrency(ctx context.Context, id uuid.UUID) (string, error)
 	// Serializes the transactions that save one user's settings or close a month of
 	// their plan. A lock on the row would not cover the first save, which has no row
 	// yet.

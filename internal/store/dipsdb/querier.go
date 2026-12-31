@@ -20,9 +20,8 @@ type Querier interface {
 	// One row per symbol among those UserHoldingSymbols (cadence) counts: the most
 	// shares, then the oldest.
 	HoldingIDs(ctx context.Context, userID uuid.UUID) ([]HoldingIDsRow, error)
-	// The newest name and the newest currency of each symbol, each from whichever
-	// profile has one; empty when none does.
-	ProfilesForSymbols(ctx context.Context, symbols []string) ([]ProfilesForSymbolsRow, error)
+	// The newest company name of each symbol that has one.
+	NamesForSymbols(ctx context.Context, symbols []string) ([]NamesForSymbolsRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

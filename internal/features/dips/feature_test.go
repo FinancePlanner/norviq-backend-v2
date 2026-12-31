@@ -360,6 +360,8 @@ func TestDipsCurrency(t *testing.T) {
 		{"MC.PA", "fmp", "USD"},
 		{"OR.PA", "fmp", "USD"},
 		{"SAP.DE", "fmp", "USD"},
+		// Pence as another provider sends them, under a profile that says pounds.
+		{"SHEL.L", "fmp", "USD"},
 		{"TSM", "yahoo", "TWD"},
 		{"VOD.L", "yahoo", "GBP"},
 	} {
@@ -368,11 +370,12 @@ func TestDipsCurrency(t *testing.T) {
 	}
 	profile(t, app, "finnhub", "TSM", "Taiwan Semiconductor", "TWD", now)
 	profile(t, app, "finnhub", "VOD.L", "Vodafone", "EUR", now)
-	// The newest row that says anything.
+	profile(t, app, "finnhub", "SHEL.L", "Shell", "GBP", now)
+	// The newest row with a name.
 	profile(t, app, "old", "SAP.DE", "Old Name", "CHF", now.AddDate(0, -2, 0))
 	profile(t, app, "finnhub", "SAP.DE", "SAP", "EUR", now.AddDate(0, -1, 0))
 	profile(t, app, "empty", "SAP.DE", "", "", now)
-	// A newer row that lacks one of the two does not hide the older one's.
+	// A newer row without a name does not hide an older one's.
 	profile(t, app, "old", "MC.PA", "Old Name", "EUR", now.AddDate(0, -1, 0))
 	profile(t, app, "finnhub", "MC.PA", "LVMH", "", now)
 	profile(t, app, "old", "OR.PA", "L'Oreal", "CHF", now.AddDate(0, -1, 0))
@@ -384,12 +387,17 @@ func TestDipsCurrency(t *testing.T) {
 		item := &out.Items[i]
 		currencies[item.Symbol], names[item.Symbol] = deref(item.Currency), deref(item.Name)
 	}
-	want := map[string]string{"BMW.DE": "<absent>", "MC.PA": "EUR", "OR.PA": "EUR", "SAP.DE": "EUR", "TSM": "USD", "VOD.L": "GBP"}
+	// A profile's currency is never used.
+	want := map[string]string{
+		"BMW.DE": "<absent>", "MC.PA": "<absent>", "OR.PA": "<absent>", "SAP.DE": "<absent>", "SHEL.L": "<absent>",
+		"TSM": "USD", "VOD.L": "GBP",
+	}
 	if !maps.Equal(currencies, want) {
 		t.Errorf("currencies %v, want %v: %s", currencies, want, r.Body)
 	}
 	want = map[string]string{
-		"BMW.DE": "<absent>", "MC.PA": "LVMH", "OR.PA": "L'Oreal", "SAP.DE": "SAP", "TSM": "Taiwan Semiconductor", "VOD.L": "Vodafone",
+		"BMW.DE": "<absent>", "MC.PA": "LVMH", "OR.PA": "L'Oreal", "SAP.DE": "SAP", "SHEL.L": "Shell",
+		"TSM": "Taiwan Semiconductor", "VOD.L": "Vodafone",
 	}
 	if !maps.Equal(names, want) {
 		t.Errorf("names %v, want %v", names, want)

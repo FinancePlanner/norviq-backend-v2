@@ -166,35 +166,29 @@ func (q *Queries) HoldingIDs(ctx context.Context, userID uuid.UUID) ([]HoldingID
 	return items, nil
 }
 
-const profilesForSymbols = `-- name: ProfilesForSymbols :many
-SELECT symbol,
-    COALESCE((array_agg(name ORDER BY COALESCE(updated_at, created_at) DESC NULLS LAST)
-        FILTER (WHERE name <> ''))[1], '')::text AS name,
-    COALESCE((array_agg(currency ORDER BY COALESCE(updated_at, created_at) DESC NULLS LAST)
-        FILTER (WHERE currency <> ''))[1], '')::text AS currency
+const namesForSymbols = `-- name: NamesForSymbols :many
+SELECT DISTINCT ON (symbol) symbol, name::text AS name
 FROM profile_cache
-WHERE symbol = ANY($1::text[])
-GROUP BY symbol
+WHERE symbol = ANY($1::text[]) AND name <> ''
+ORDER BY symbol, COALESCE(updated_at, created_at) DESC NULLS LAST
 `
 
-type ProfilesForSymbolsRow struct {
-	Symbol   string
-	Name     string
-	Currency string
+type NamesForSymbolsRow struct {
+	Symbol string
+	Name   string
 }
 
-// The newest name and the newest currency of each symbol, each from whichever
-// profile has one; empty when none does.
-func (q *Queries) ProfilesForSymbols(ctx context.Context, symbols []string) ([]ProfilesForSymbolsRow, error) {
-	rows, err := q.db.Query(ctx, profilesForSymbols, symbols)
+// The newest company name of each symbol that has one.
+func (q *Queries) NamesForSymbols(ctx context.Context, symbols []string) ([]NamesForSymbolsRow, error) {
+	rows, err := q.db.Query(ctx, namesForSymbols, symbols)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ProfilesForSymbolsRow{}
+	items := []NamesForSymbolsRow{}
 	for rows.Next() {
-		var i ProfilesForSymbolsRow
-		if err := rows.Scan(&i.Symbol, &i.Name, &i.Currency); err != nil {
+		var i NamesForSymbolsRow
+		if err := rows.Scan(&i.Symbol, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

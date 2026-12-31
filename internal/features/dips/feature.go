@@ -118,7 +118,7 @@ type storedData struct {
 	bars     map[string][]marketdatadb.MarketPriceBarClosesRow
 	anchors  map[string]*marketdatadb.MarketHistoryAnchorRow
 	sources  map[string]dipsdb.BarSourcesForSymbolsRow
-	profiles map[string]dipsdb.ProfilesForSymbolsRow
+	names    map[string]string
 	stockIDs map[string]uuid.UUID
 	zones    map[string]string
 }
@@ -129,7 +129,7 @@ func (h *handlers) load(ctx context.Context, userID uuid.UUID, scope string, sym
 		bars:     map[string][]marketdatadb.MarketPriceBarClosesRow{},
 		anchors:  map[string]*marketdatadb.MarketHistoryAnchorRow{},
 		sources:  map[string]dipsdb.BarSourcesForSymbolsRow{},
-		profiles: map[string]dipsdb.ProfilesForSymbolsRow{},
+		names:    map[string]string{},
 		stockIDs: map[string]uuid.UUID{},
 	}
 	to := marketdata.StartOfDay(today)
@@ -159,12 +159,12 @@ func (h *handlers) load(ctx context.Context, userID uuid.UUID, scope string, sym
 	for _, r := range sources {
 		out.sources[r.InstrumentKey] = r
 	}
-	profiles, err := h.q.ProfilesForSymbols(ctx, symbols)
+	names, err := h.q.NamesForSymbols(ctx, symbols)
 	if err != nil {
 		return out, err
 	}
-	for _, r := range profiles {
-		out.profiles[r.Symbol] = r
+	for _, r := range names {
+		out.names[r.Symbol] = r.Name
 	}
 	if scope == scopeHoldings {
 		ids, err := h.q.HoldingIDs(ctx, userID)
@@ -196,7 +196,7 @@ func (s storedData) item(symbol string, today time.Time) ItemDTO {
 		v := apijson.FormatUUID(id)
 		item.StockID = &v
 	}
-	if name := s.profiles[symbol].Name; name != "" {
+	if name, ok := s.names[symbol]; ok {
 		item.Name = &name
 	}
 	if zone, ok := s.zones[symbol]; ok {
@@ -209,10 +209,11 @@ func (s storedData) item(symbol string, today time.Time) ItemDTO {
 	return item
 }
 
-// currency is the currency of symbol's stored closes, or nil when unknown. A
-// US listing trades in dollars whatever its profile names, which is the
-// currency the company reports in. Elsewhere only Yahoo's bars are sure to
-// carry their own currency; other providers' can hold a default.
+// currency is the currency of symbol's stored closes, or nil when it is not
+// certain. A US listing trades in dollars. Elsewhere only Yahoo's bars are sure
+// to carry their own currency: other providers' closes are stored as sent, in
+// pence for London, say. A profile's currency is never used, as it names the
+// one the company reports in.
 func (s storedData) currency(symbol string) *string {
 	if marketdata.IsUSListing(symbol) {
 		v := currencyUSD
@@ -220,9 +221,6 @@ func (s storedData) currency(symbol string) *string {
 	}
 	if b := s.sources[symbol]; b.Provider == marketdata.ProviderYahoo && b.Currency != "" {
 		return &b.Currency
-	}
-	if p := s.profiles[symbol].Currency; p != "" {
-		return &p
 	}
 	return nil
 }

@@ -12169,7 +12169,7 @@ components:
           type: string
           format: date
           nullable: true
-          description: Newest `asOf` among the ready items; null without one
+          description: Newest `asOf` among the ready items; null without one. A calendar day, not an instant.
         items:
           type: array
           items:
@@ -12191,11 +12191,13 @@ components:
             old: its distances are null and its trend empty, and it should not be ranked. `waiting` has
             no trusted history yet: no close, and the same nulls. More values may be added; show an
             item with an unknown status as waiting.
-        asOf: { type: string, format: date, description: Day of the close. Absent when waiting. }
+        asOf: { type: string, format: date, description: "Calendar day of the close, not an instant. Absent when waiting." }
         close: { type: number, format: double, description: Absent when waiting. }
         currency:
           type: string
-          description: Currency of the close. Absent when waiting or unknown; then show a plain number.
+          description: >
+            Currency of the close. Sent for a US listing (USD), and elsewhere only when the source
+            of the stored close names it. Otherwise absent, as when waiting; then show a plain number.
         sessions: { type: integer, description: "Number of closes read, from about the last 13 months; 0 when waiting" }
         distances:
           $ref: '#/components/schemas/DipDistances'

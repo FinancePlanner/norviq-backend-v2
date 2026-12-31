@@ -213,60 +213,6 @@ func TestFallbackNotImplementedDoesNotHideRealError(t *testing.T) {
 	}
 }
 
-func TestDeepAPIPollingAndCredits(t *testing.T) {
-	var mu sync.Mutex
-	var auth []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		auth = append(auth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
-		mu.Unlock()
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/search/web":
-			body, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(body), `"maxResults":10`) {
-				t.Errorf("body %s", body)
-			}
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = io.WriteString(w, `{"requestId":"r1","status":"running","next":{"method":"GET","path":"/v1/requests/r1","afterSecs":0}}`)
-		case r.URL.Path == "/v1/requests/r1":
-			_, _ = io.WriteString(w, `{"requestId":"r1","status":"succeeded","output":{"results":[
-				{"title":"Stocks rally on strong earnings beat","url":"https://n.test/1","snippet":"bullish surge"},
-				{"title":"Quiet day","url":"https://n.test/2","snippet":"nothing"}]}}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	var slept []time.Duration
-	d := DeepAPIProvider{
-		APIKey: "test-key", BaseURL: srv.URL, MaxCostUSD: "0.05", HTTP: srv.Client(), Logger: slog.New(slog.DiscardHandler),
-		Now:   func() time.Time { return time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC) },
-		Sleep: func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil },
-	}
-	resp, err := d.FetchEvents(context.Background(), 7, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(*resp.Events) != 1 || *(*resp.Events)[0].Topic != "earnings" || len(slept) != 1 || slept[0] != time.Second {
-		t.Fatalf("events %+v slept %v", resp, slept)
-	}
-	if len(auth) != 2 || !strings.HasSuffix(auth[1], "Bearer test-key") {
-		t.Fatalf("calls %v", auth)
-	}
-
-	credits := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusPaymentRequired)
-		_, _ = io.WriteString(w, `{"status":"failed","error":{"code":"INSUFFICIENT_CREDITS","message":"balance is zero"}}`)
-	}))
-	defer credits.Close()
-	d.BaseURL, d.HTTP = credits.URL, credits.Client()
-	_, err = d.FetchEvents(context.Background(), 7, 10)
-	var ce *creditsExhaustedError
-	if !errors.As(err, &ce) || ce.err.Status != http.StatusBadGateway {
-		t.Fatalf("credits %v", err)
-	}
-}
-
 // srcStub is a provider with its own sources and canned symbol posts, so the
 // merge can be observed per (symbol, source).
 type srcStub struct {

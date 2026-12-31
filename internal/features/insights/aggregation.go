@@ -31,7 +31,7 @@ type Aggregator struct {
 	postsPerSymbol  int
 	maxThemeSymbols int
 	// xIngest is SENTIMENT_X_INGEST_ENABLED: off, the run never asks for x,
-	// so neither Hermes nor DeepAPI is called.
+	// so Hermes is not called.
 	xIngest bool
 	logger  *slog.Logger
 	now     func() time.Time

@@ -403,7 +403,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func itoa(n int) string { return fmt.Sprintf("%d", n) }
 
 // creditsExhaustedError is InsightsProviderError.creditsExhausted: a 502
-// that also puts the provider in cooldown.
+// that also puts the provider in cooldown. Neither Hermes nor Direct returns
+// it, so for now no cooldown starts; a provider that is paid for would use it.
 type creditsExhaustedError struct{ err *httpx.Error }
 
 func newCreditsExhausted(provider, detail string) *creditsExhaustedError {

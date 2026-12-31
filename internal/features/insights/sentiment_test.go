@@ -172,15 +172,15 @@ func TestCooldownRegistry(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	r := NewCooldownRegistry(time.Minute)
 	r.now = func() time.Time { return now }
-	if r.IsCoolingDown("DeepAPIInsightsProvider") {
+	if r.IsCoolingDown("HermesInsightsProvider") {
 		t.Fatal("fresh registry cools")
 	}
-	r.BeginCooldown("DeepAPIInsightsProvider")
-	if !r.IsCoolingDown("DeepAPIInsightsProvider") || !reflect.DeepEqual(r.ActiveCooldowns(), []string{"DeepAPIInsightsProvider"}) {
+	r.BeginCooldown("HermesInsightsProvider")
+	if !r.IsCoolingDown("HermesInsightsProvider") || !reflect.DeepEqual(r.ActiveCooldowns(), []string{"HermesInsightsProvider"}) {
 		t.Fatal("cooldown not active")
 	}
 	now = now.Add(2 * time.Minute)
-	if r.IsCoolingDown("DeepAPIInsightsProvider") {
+	if r.IsCoolingDown("HermesInsightsProvider") {
 		t.Fatal("cooldown did not expire")
 	}
 	r.BeginCooldown("X")

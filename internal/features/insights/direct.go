@@ -19,7 +19,7 @@ import (
 	"norviq-api/internal/httpx"
 )
 
-// equitySubreddits is DeepAPIInsightsProvider.equitySubreddits.
+// equitySubreddits are the subreddits searched for posts about a stock.
 var equitySubreddits = []string{
 	"wallstreetbets", "stocks", "investing", "SecurityAnalysis", "ValueInvesting", "StockMarket", "options",
 }

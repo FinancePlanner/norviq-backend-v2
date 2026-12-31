@@ -61,6 +61,44 @@ func TestFMPSymbolOutsideThePlanBlocksNoOtherSymbol(t *testing.T) {
 	}
 }
 
+// Stocks and crypto share the intraday endpoint; the plan may treat them apart.
+func TestFMPRestrictedStockChartDoesNotBlockCrypto(t *testing.T) {
+	const path = "/stable/historical-chart/5min"
+	s := newStub(t)
+	s.routes[path] = func(r *http.Request) (int, any) {
+		if r.URL.Query().Get("symbol") == "AAPL" {
+			return http.StatusPaymentRequired, fmpRestrictedBody
+		}
+		return http.StatusOK, []any{}
+	}
+	f := restrictedClient(s)
+	ctx := context.Background()
+	var out []any
+
+	if err := f.Get(ctx, path, Query{Q("symbol", "AAPL")}, &out); Status(err) != http.StatusPaymentRequired {
+		t.Fatalf("AAPL: %v, want 402", err)
+	}
+	if err := f.Get(ctx, path, Query{Q("symbol", "BTCUSD")}, &out); err != nil {
+		t.Errorf("BTCUSD after AAPL was refused: %v", err)
+	}
+}
+
+func TestFMPRestrictedEndpointStays402DuringARateLimit(t *testing.T) {
+	s := newStub(t)
+	s.on("/stable/senate-trades", http.StatusPaymentRequired, fmpRestrictedBody)
+	f := restrictedClient(s)
+	ctx := context.Background()
+
+	_, _ = f.SenateTrades(ctx, "AAPL")
+	f.Cache.Set(ctx, FMPRateLimitedKey, 60, 60)
+	if _, err := f.SenateTrades(ctx, "MSFT"); Status(err) != http.StatusPaymentRequired {
+		t.Errorf("restricted endpoint during a rate limit: %v, want 402", err)
+	}
+	if _, err := f.HouseTrades(ctx, "MSFT"); Status(err) == http.StatusPaymentRequired || err == nil {
+		t.Errorf("another endpoint during a rate limit: %v, want the rate limit error", err)
+	}
+}
+
 // The stock page asks for these for every company, and robots read many pages.
 func TestOwnershipOutsideThePlanCostsOneCallPerEndpoint(t *testing.T) {
 	s := newStub(t)

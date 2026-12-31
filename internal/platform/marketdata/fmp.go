@@ -23,6 +23,7 @@ const (
 	FMPRateLimitedKey      = "fmp:rate-limited:v1"
 	fmpRestrictedKeyPrefix = "fmp:restricted:v1:"
 	fmpRestrictedTTL       = 86400
+	fmpIntradayPathPrefix  = "/stable/historical-chart/"
 	fmpClosedRangeTTL      = 7 * 86400
 	fmpEODKeyPrefix        = "fmp:eod:v1:"
 	fmpRequestTimeout      = 30 * time.Second
@@ -145,8 +146,10 @@ func (f *FMP) Get(ctx context.Context, path string, query Query, out any) error 
 		f.logger().Warn("FMP coverage/subscription limit", "path", path, "status", resp.status, "response", resp.bodyString())
 		// "Restricted Endpoint" holds for every symbol. The other 402, "Premium
 		// Query Parameter", is about this symbol only and must not be remembered
-		// for the endpoint.
-		if f.Cache != nil && strings.HasPrefix(strings.TrimSpace(resp.bodyString()), "Restricted Endpoint") {
+		// for the endpoint. Neither is the intraday chart: stocks and crypto share
+		// that path, and the plan may cover only one of them.
+		if f.Cache != nil && !strings.HasPrefix(path, fmpIntradayPathPrefix) &&
+			strings.HasPrefix(strings.TrimSpace(resp.bodyString()), "Restricted Endpoint") {
 			f.Cache.Set(ctx, fmpRestrictedKeyPrefix+path, true, fmpRestrictedTTL)
 		}
 		return paymentRequired(fmpPaymentReason)

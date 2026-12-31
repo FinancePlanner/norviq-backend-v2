@@ -538,6 +538,51 @@ var sameTradeCases = map[string]insiderCase{
 		},
 		[]string{"001.1 counted ten_percent", "001.2 counted ten_percent", "002.1 duplicate ten_percent", "002.2 duplicate ten_percent"},
 	},
+	// A long report goes on in a second filing. The owners are the same, in any
+	// order.
+	"one report over two filings": {
+		[]insiders.Filing{
+			form4(1, filing1, by(tenPercent(1), tenPercent(2)), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0)),
+			form4(2, filing1, by(tenPercent(2), tenPercent(1)), sold(traded, 100, 10, 0)),
+		},
+		[]string{"001.1 counted ten_percent", "001.2 counted ten_percent", "002.1 counted ten_percent"},
+	},
+	"one report over two filings, the lots in the second": {
+		[]insiders.Filing{
+			form4(1, filing1, by(officer(1)), sold(traded, 100, 10, 0)),
+			form4(2, filing1, by(officer(1)), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0)),
+		},
+		[]string{"001.1 counted insider", "002.1 counted insider", "002.2 counted insider"},
+	},
+	"one filer reports a trade twice": {
+		[]insiders.Filing{
+			form4(1, filing1, by(tenPercent(1), tenPercent(2)), sold(traded, 100, 10, 900), sold(traded, 50, 11, 850)),
+			form4(2, filing1, by(tenPercent(2), tenPercent(1)), sold(traded, 100, 10, 900)),
+		},
+		[]string{"001.1 counted ten_percent", "001.2 counted ten_percent", "002.1 duplicate ten_percent"},
+	},
+	// The filings that have the trade once repeat each other.
+	"one report over filings, and a repeat": {
+		[]insiders.Filing{
+			form4(1, filing1, by(officer(1)), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0)),
+			form4(2, filing1, by(officer(1)), sold(traded, 100, 10, 0)),
+			form4(3, filing1, by(officer(1)), sold(traded, 100, 10, 0)),
+		},
+		[]string{"001.1 counted insider", "001.2 counted insider", "002.1 counted insider", "003.1 duplicate insider"},
+	},
+	// Another filer has all lots. They must not link those of the first two.
+	"one report over two filings, and another filer": {
+		[]insiders.Filing{
+			form4(1, filing1, by(officer(1)), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0)),
+			form4(2, filing1, by(officer(1)), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0)),
+			form4(3, filing1, by(tenPercent(2)), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0), sold(traded, 100, 10, 0)),
+			form4(4, filing1, by(tenPercent(2)), sold(traded, 100, 10, 0)),
+		},
+		[]string{
+			"001.1 counted ten_percent", "001.2 counted ten_percent", "002.1 counted ten_percent", "002.2 counted ten_percent",
+			"003.1 duplicate ten_percent", "003.2 duplicate ten_percent", "003.3 duplicate ten_percent", "004.1 duplicate ten_percent",
+		},
+	},
 	"two equal lots and one": {
 		[]insiders.Filing{
 			form4(1, filing1, by(tenPercent(1)), sold(traded, 100, 10, 0)),
@@ -563,14 +608,15 @@ var sameTradeCases = map[string]insiderCase{
 		},
 		[]string{"001.1 replaced ten_percent", "002.1 counted ten_percent", "003.1 duplicate ten_percent"},
 	},
-	// The second filing still has the amounts that the first one corrected.
+	// The second filing still has the amounts that the first one corrected, and
+	// counts beside them.
 	"one amended, the trade changed": {
 		[]insiders.Filing{
 			form4(1, filing1, by(tenPercent(1)), sold(traded, 100, 10, 900)),
 			form4(2, filing1, by(tenPercent(2)), sold(traded, 100, 10, 900)),
 			form4A(3, filing2, filing1, by(tenPercent(1)), sold(traded, 100, 12, 900)),
 		},
-		[]string{"001.1 replaced ten_percent", "002.1 duplicate ten_percent", "003.1 counted ten_percent"},
+		[]string{"001.1 replaced ten_percent", "002.1 counted ten_percent", "003.1 counted ten_percent"},
 	},
 	"one amended, another person's equal trade": {
 		[]insiders.Filing{
@@ -650,6 +696,23 @@ var realCases = map[string]insiderCase{
 		[]insiders.Filing{
 			form4(1, "2026-09-15", by(tenPercent(1), tenPercent(2)), sold("2026-09-14", 82412, 47.69, 6906314.93)),
 			form4(2, "2026-09-15", by(tenPercent(3), tenPercent(4)), sold("2026-09-14", 82412, 47.69, 6906314.93)),
+		},
+		[]string{"001.1 counted ten_percent", "002.1 duplicate ten_percent"},
+	},
+	// Shares from three option grants, each sold at once. The third is in a
+	// second filing.
+	"WSBC": {
+		[]insiders.Filing{
+			form4(1, "2026-08-12", by(officer(1)), sold("2026-08-11", 1000, 42.06, 17361.44), sold("2026-08-11", 1000, 42.06, 17361.44)),
+			form4(2, "2026-08-12", by(officer(1)), sold("2026-08-11", 1000, 42.06, 17361.44), sold("2026-08-11", 787, 42.05, 17574.44)),
+		},
+		[]string{"001.1 counted insider", "001.2 counted insider", "002.1 counted insider", "002.2 counted insider"},
+	},
+	// The same two funds reported the same sale twice.
+	"FANG": {
+		[]insiders.Filing{
+			form4(1, "2026-09-17", by(tenPercent(1), tenPercent(2)), sold("2026-09-16", 9079675, 205.26, 64957047)),
+			form4(2, "2026-09-17", by(tenPercent(1), tenPercent(2)), sold("2026-09-16", 9079675, 205.26, 64957047)),
 		},
 		[]string{"001.1 counted ten_percent", "002.1 duplicate ten_percent"},
 	},
@@ -815,13 +878,16 @@ func TestSettleValue(t *testing.T) {
 		trade  insiders.Trade
 		want   bool
 	}{
-		"near":              {falling, sold(traded, 10, 90, 0), true},
-		"20 times":          {falling, sold(traded, 10, 2000, 0), true},
-		"over 20 times":     {falling, sold(traded, 10, 2000.01, 0), false},
-		"a 20th":            {falling, sold(traded, 10, 5, 0), true},
-		"under a 20th":      {falling, sold(traded, 10, 4.99, 0), false},
-		"zero":              {falling, sold(traded, 10, 0, 0), false},
-		"no price":          {falling, changed(sold(traded, 10, 0, 0), func(t *insiders.Trade) { t.Price = nil }), false},
+		"near":          {falling, sold(traded, 10, 90, 0), true},
+		"20 times":      {falling, sold(traded, 10, 2000, 0), true},
+		"over 20 times": {falling, sold(traded, 10, 2000.01, 0), false},
+		"a 20th":        {falling, sold(traded, 10, 5, 0), true},
+		"under a 20th":  {falling, sold(traded, 10, 4.99, 0), false},
+		"zero":          {falling, sold(traded, 10, 0, 0), false},
+		"no price":      {falling, changed(sold(traded, 10, 0, 0), func(t *insiders.Trade) { t.Price = nil }), false},
+		// 20 times 0.09 is a little under 1.80 in binary, and 2.20/20 over 0.11.
+		"20 times, rounded": {[]quarterPrice{q("2026-06-30", 0.09)}, sold(traded, 10, 1.80, 0), true},
+		"a 20th, rounded":   {[]quarterPrice{q("2026-06-30", 2.20)}, sold(traded, 10, 0.11, 0), true},
 		"quarter before":    {falling, sold("2026-09-29", 10, 1000, 0), true},
 		"on the last day":   {falling, sold("2026-09-30", 10, 1000, 0), false},
 		"before all":        {falling, sold("2025-01-15", 10, 1000, 0), true},
@@ -847,7 +913,7 @@ func TestSettleValue(t *testing.T) {
 }
 
 // TestSettleOrder puts the filings of all cases together, as those of one
-// company, and shuffles them and their trades.
+// company, and shuffles them with their owners and trades.
 func TestSettleOrder(t *testing.T) {
 	var filings []insiders.Filing
 	people := int64(0)
@@ -872,7 +938,7 @@ func TestSettleOrder(t *testing.T) {
 	// One filing comes twice, and the copies differ, as when the quarterly file
 	// has the roles wrong.
 	again := filings[0]
-	again.Owners = by(outsider(1))
+	again.Owners = by(outsider(1), outsider(99999))
 	filings = append(filings, again)
 	prices := []quarterPrice{{day("2026-06-30"), 100}, {day("2026-06-30"), 9000}, {day("2026-09-30"), 0.5}}
 
@@ -898,15 +964,19 @@ func TestSettleOrder(t *testing.T) {
 		r.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
 		for i := range shuffled {
 			f := &shuffled[i]
-			f.Trades = slices.Clone(f.Trades)
+			f.Owners, f.Trades = slices.Clone(f.Owners), slices.Clone(f.Trades)
+			r.Shuffle(len(f.Owners), func(i, j int) { f.Owners[i], f.Owners[j] = f.Owners[j], f.Owners[i] })
 			r.Shuffle(len(f.Trades), func(i, j int) { f.Trades[i], f.Trades[j] = f.Trades[j], f.Trades[i] })
 		}
 		before := slices.Clone(shuffled)
+		for i := range before {
+			before[i].Owners, before[i].Trades = slices.Clone(before[i].Owners), slices.Clone(before[i].Trades)
+		}
 		if got := settle(shuffled, prices); !slices.Equal(got, want) {
 			t.Fatal("another order gives other verdicts")
 		}
 		for i := range shuffled {
-			if shuffled[i].Accession != before[i].Accession || !slices.Equal(shuffled[i].Trades, before[i].Trades) {
+			if shuffled[i].Accession != before[i].Accession || !slices.Equal(shuffled[i].Owners, before[i].Owners) || !slices.Equal(shuffled[i].Trades, before[i].Trades) {
 				t.Fatal("the filings were changed")
 			}
 		}

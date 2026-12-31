@@ -38,8 +38,9 @@ const (
 )
 
 // maxPriceTimes is how far a trade's price may be from the stock's, either way.
-// Beyond that it is a mistake, such as the total in the place of the price.
-const maxPriceTimes = 20
+// Beyond that it is a mistake, such as the total in the place of the price. The
+// bit more lets in a price of exactly 20 times, which binary numbers can miss.
+const maxPriceTimes = 20 * (1 + 1e-9)
 
 // quarterPrice is the price of a stock at the end of a quarter. A company with
 // several classes has one for each.
@@ -79,8 +80,8 @@ type insiderReport struct {
 	filedOn time.Time
 	// alsoNamed are other days by which an amendment can mean this report.
 	alsoNamed []time.Time
-	// rows are the trades as they are now, and outdated what they replaced.
-	rows, outdated []*insiderRow
+	// rows are the trades as they are now.
+	rows []*insiderRow
 }
 
 // settle decides for every trade in the filings of one company whether it
@@ -117,9 +118,9 @@ func eachFilingOnce(filings []insiders.Filing) []*insiderFiling {
 	}
 	sorted := slices.Clone(filings)
 	for i := range sorted {
-		sorted[i].Trades = slices.SortedStableFunc(slices.Values(sorted[i].Trades), func(a, b insiders.Trade) int {
-			return cmp.Compare(a.Line, b.Line)
-		})
+		f := &sorted[i]
+		f.Trades = slices.SortedStableFunc(slices.Values(f.Trades), func(a, b insiders.Trade) int { return cmp.Compare(a.Line, b.Line) })
+		f.Owners = slices.SortedStableFunc(slices.Values(f.Owners), func(a, b insiders.Owner) int { return cmp.Compare(a.CIK, b.CIK) })
 	}
 	slices.SortFunc(sorted, func(a, b insiders.Filing) int {
 		if c := cmp.Compare(a.Accession, b.Accession); c != 0 {
@@ -195,8 +196,9 @@ func applyAmendments(filings []*insiderFiling) []*insiderReport {
 // second amendment goes if the first one did not fit the original. Otherwise the
 // corrected trade would count beside the wrong one.
 //
-// A known error: an amendment that corrects both the day and the number of
-// shares counts beside its original.
+// Two known errors, where the old trades count beside the corrected ones: an
+// amendment that corrects both the day and the number of shares, and one that
+// fits two originals equally well, which replaces neither.
 func amendedReport(a *insiderFiling, reports []*insiderReport) *insiderReport {
 	if a.OriginalFiledOn == nil {
 		return nil
@@ -291,21 +293,24 @@ func ownerInCommon(a, b []insiders.Owner) bool {
 }
 
 func (rep *insiderReport) replaceAll(rows []*insiderRow) {
-	for i := range rep.rows {
-		rep.retire(i)
+	for _, old := range rep.rows {
+		old.status = statusReplaced
 	}
 	rep.rows = rows
 }
 
 // replaceSome puts each row in the place of one of the same security. Day and
 // code are equal, or else one of the two, the shares and the shares held
-// afterwards, because then the other was corrected. The closest pairs are made first, so that a row with new shares
-// does not take the place of a trade that another row repeats as it was.
+// afterwards, because then the other was corrected. The closest pairs are made
+// first, so that a row with new shares does not take the place of a trade that
+// another row repeats as it was.
 func (rep *insiderReport) replaceSome(rows []*insiderRow) {
 	now := slices.Clone(rep.rows)
 	taken := make([]bool, len(rep.rows))
 	for _, alike := range []func(a, b insiders.Trade) bool{
-		func(a, b insiders.Trade) bool { return equalDayAndCode(a, b) && equalShares(a, b) && equalPrice(a, b) },
+		func(a, b insiders.Trade) bool {
+			return equalDayAndCode(a, b) && equalShares(a, b) && equalPrice(a, b)
+		},
 		func(a, b insiders.Trade) bool { return equalDayAndCode(a, b) && equalShares(a, b) },
 		func(a, b insiders.Trade) bool { return equalDayAndCode(a, b) && equalPrice(a, b) },
 		equalDayAndCode,
@@ -327,7 +332,7 @@ func (rep *insiderReport) replaceSome(rows []*insiderRow) {
 				continue
 			}
 			taken[place], now[place] = true, r
-			rep.retire(place)
+			rep.rows[place].status = statusReplaced
 		}
 		rows = left
 	}
@@ -335,12 +340,6 @@ func (rep *insiderReport) replaceSome(rows []*insiderRow) {
 		r.status = statusUnclear
 	}
 	rep.rows = now
-}
-
-// retire marks a row as replaced. It leaves the row in its place.
-func (rep *insiderReport) retire(i int) {
-	rep.rows[i].status = statusReplaced
-	rep.outdated = append(rep.outdated, rep.rows[i])
 }
 
 var (
@@ -376,58 +375,90 @@ func keyOf(t insiders.Trade) (tradeKey, bool) {
 	return tradeKey{dayOf(t), t.Code, t.Acquired, printed(t.Shares), printed(*t.Price), printed(*t.After)}, true
 }
 
-// mergeSameTrades makes trades that stand in several reports count once, in the
-// filing with the lowest accession number. Equal trades of one report are
-// separate lots: the first is compared with the first of another report, the
-// second with the second.
-//
-// A trade can also stand in two filings of which only one is amended. The other
-// then still has the old amounts, and is a duplicate of the corrected trade.
-func mergeSameTrades(reports []*insiderReport) {
-	type lot struct {
-		tradeKey
-		status string
-		nth    int
-	}
-	lots := map[lot][]*insiderRow{}
-	corrected := map[tradeKey][]*insiderRow{}
-	for _, rep := range reports {
-		seen := map[lot]int{}
-		current := map[tradeKey]bool{}
-		for _, r := range rep.rows {
-			key, ok := keyOf(r.Trade)
-			if !ok || r.status == statusContradictory {
-				continue
-			}
-			current[key] = true
-			l := lot{tradeKey: key, status: r.status}
-			seen[l]++
-			l.nth = seen[l]
-			lots[l] = append(lots[l], r)
-		}
-		for _, r := range rep.outdated {
-			if key, ok := keyOf(r.Trade); ok && !current[key] {
-				corrected[key] = append(corrected[key], r)
-			}
-		}
-	}
+// lot is one of the trades that have equal amounts. Those that count are kept
+// apart from those that are not common.
+type lot struct {
+	tradeKey
+	status string
+	nth    int
+}
 
-	for l, rows := range lots {
+// mergeSameTrades makes trades that stand in several reports count once, in the
+// filing with the lowest accession number.
+//
+// If only one of two such filings is amended, the other still has the old
+// amounts. They count beside the corrected ones.
+func mergeSameTrades(reports []*insiderReport) {
+	for _, rows := range sortIntoLots(reports) {
 		for _, trade := range linkedRows(rows) {
 			var owners []insiders.Owner
 			for _, r := range trade {
 				owners = append(owners, r.owners...)
 			}
 			first := slices.MinFunc(trade, func(a, b *insiderRow) int { return cmp.Compare(a.accession, b.accession) })
-			outdated := slices.ContainsFunc(corrected[l.tradeKey], func(old *insiderRow) bool { return linksTo(old, trade) })
 			for _, r := range trade {
 				r.role = roleOf(owners)
-				if r != first || outdated {
+				if r != first {
 					r.status = statusDuplicate
 				}
 			}
 		}
 	}
+}
+
+// sortIntoLots puts rows together that can be the same trade. Equal rows of one
+// report are separate lots: the first is compared with the first of another
+// filer, the second with the second.
+//
+// A form has at most 30 rows, so a long report goes on in a second filing. The
+// lots of a filer who has a trade more than once in a filing are therefore
+// numbered through all filings of the same owners. Those that have the trade only
+// once repeat each other and share a number.
+func sortIntoLots(reports []*insiderReport) map[lot][]*insiderRow {
+	type trade struct {
+		filer string
+		lot
+	}
+	lots := map[lot][]*insiderRow{}
+	last, shared := map[trade]int{}, map[trade]int{}
+	for _, rep := range reports {
+		filer := filerOf(rep.owners)
+		equal := map[lot][]*insiderRow{}
+		for _, r := range rep.rows {
+			if key, ok := keyOf(r.Trade); ok && r.status != statusContradictory {
+				l := lot{tradeKey: key, status: r.status}
+				equal[l] = append(equal[l], r)
+			}
+		}
+		for l, rows := range equal {
+			t := trade{filer, l}
+			if len(rows) == 1 {
+				if shared[t] == 0 {
+					last[t]++
+					shared[t] = last[t]
+				}
+				l.nth = shared[t]
+				lots[l] = append(lots[l], rows[0])
+				continue
+			}
+			for _, r := range rows {
+				last[t]++
+				l.nth = last[t]
+				lots[l] = append(lots[l], r)
+			}
+		}
+	}
+	return lots
+}
+
+// filerOf names the owners of a filing together. They are in the order of their
+// numbers.
+func filerOf(owners []insiders.Owner) string {
+	var b strings.Builder
+	for _, o := range owners {
+		b.WriteString(strconv.FormatInt(o.CIK, 10) + " ")
+	}
+	return b.String()
 }
 
 // linkedRows splits rows with equal amounts into trades. Two rows that are not

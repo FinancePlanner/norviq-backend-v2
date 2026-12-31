@@ -5,15 +5,15 @@ package thirteenf
 
 import (
 	"archive/zip"
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"strconv"
 	"strings"
 	"time"
+
+	"norviq-api/internal/platform/edgar/tsv"
 )
 
 const (
@@ -22,7 +22,6 @@ const (
 	infoTable       = "INFOTABLE.tsv"
 
 	dateLayout = "02-Jan-2006"
-	maxLine    = 1 << 20
 )
 
 // Filing is one 13F submission. A file holds filings for many report periods.
@@ -97,15 +96,15 @@ func (f *File) Filings() ([]Filing, error) {
 			}
 			c, ok := covers[filing.Accession]
 			if !ok {
-				return badLine(submissionTable, line, "no cover page")
+				return tsv.BadLine(submissionTable, line, "no cover page")
 			}
 			filing.Amendment, filing.Manager = c.amendment, c.manager
 			var err error
 			if filing.Filed, err = time.Parse(dateLayout, string(v[1])); err != nil {
-				return badLine(submissionTable, line, "bad FILING_DATE")
+				return tsv.BadLine(submissionTable, line, "bad FILING_DATE")
 			}
 			if filing.Period, err = time.Parse(dateLayout, string(v[4])); err != nil {
-				return badLine(submissionTable, line, "bad PERIODOFREPORT")
+				return tsv.BadLine(submissionTable, line, "bad PERIODOFREPORT")
 			}
 			filings = append(filings, filing)
 			return nil
@@ -138,11 +137,11 @@ func (f *File) Rows(keep func(accession string) bool, fn func(Row) error) error 
 		// a CUSIP, so they are not passed on.
 		value, err := strconv.ParseInt(string(v[2]), 10, 64)
 		if err != nil {
-			return badLine(infoTable, line, "bad VALUE")
+			return tsv.BadLine(infoTable, line, "bad VALUE")
 		}
 		shares, err := strconv.ParseInt(string(v[3]), 10, 64)
 		if err != nil {
-			return badLine(infoTable, line, "bad SSHPRNAMT")
+			return tsv.BadLine(infoTable, line, "bad SSHPRNAMT")
 		}
 		return fn(Row{
 			CUSIP:  strings.ToUpper(trimmed(v[1])),
@@ -152,117 +151,9 @@ func (f *File) Rows(keep func(accession string) bool, fn func(Row) error) error 
 	})
 }
 
-// read streams a table and calls fn with the named columns of every line, in
-// the order asked. The values are only valid during the call. Lines are split
-// on tabs by hand: quotes are literal in these files.
-func (f *File) read(table string, columns []string, fn func(line int, values [][]byte) error) (err error) {
-	r, err := f.tables[table].Open()
-	if err != nil {
-		return fmt.Errorf("%s: %w", table, err)
-	}
-	// Closing a broken entry repeats its read error, so the first one counts.
-	defer func() {
-		if closeErr := r.Close(); err == nil && closeErr != nil {
-			err = fmt.Errorf("%s: %w", table, closeErr)
-		}
-	}()
-
-	src := &source{r: r}
-	lines := bufio.NewScanner(src)
-	lines.Buffer(make([]byte, 64<<10), maxLine)
-	lines.Split(src.lines)
-
-	var fields [][]byte
-	var at []int
-	values := make([][]byte, len(columns))
-	width, line := 0, 0
-	for lines.Scan() {
-		line++
-		if len(lines.Bytes()) == 0 {
-			continue
-		}
-		fields = split(fields[:0], lines.Bytes())
-		if at == nil {
-			width = len(fields)
-			if at, err = positions(fields, columns); err != nil {
-				return fmt.Errorf("%s: %w", table, err)
-			}
-			continue
-		}
-		if len(fields) != width {
-			return badLine(table, line, fmt.Sprintf("%d columns, want %d", len(fields), width))
-		}
-		for i, p := range at {
-			values[i] = fields[p]
-		}
-		if err := fn(line, values); err != nil {
-			return err
-		}
-	}
-	if err := lines.Err(); err != nil {
-		return fmt.Errorf("%s line %d: %w", table, line+1, err)
-	}
-	if at == nil {
-		return fmt.Errorf("%s: empty", table)
-	}
-	return nil
-}
-
-// source remembers that reading an entry failed.
-type source struct {
-	r      io.Reader
-	failed bool
-}
-
-func (s *source) Read(p []byte) (int, error) {
-	n, err := s.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		s.failed = true
-	}
-	return n, err //nolint:wrapcheck // a Reader hands io.EOF on as it is.
-}
-
-// lines is bufio.ScanLines, which takes off both \n and \r\n, except that it
-// drops the line a failed read cut short, so that the scanner reports the
-// failure and not what is wrong with half a line.
-func (s *source) lines(data []byte, atEOF bool) (int, []byte, error) {
-	if atEOF && s.failed && bytes.IndexByte(data, '\n') < 0 {
-		return 0, nil, nil
-	}
-	return bufio.ScanLines(data, atEOF)
-}
-
-// positions finds each column in the header line.
-func positions(header [][]byte, columns []string) ([]int, error) {
-	at := make([]int, len(columns))
-	for i, column := range columns {
-		at[i] = -1
-		for p, name := range header {
-			if string(name) == column {
-				at[i] = p
-				break
-			}
-		}
-		if at[i] < 0 {
-			return nil, fmt.Errorf("no column %s", column)
-		}
-	}
-	return at, nil
-}
-
-func split(fields [][]byte, line []byte) [][]byte {
-	for {
-		field, rest, more := bytes.Cut(line, []byte{'\t'})
-		fields = append(fields, field)
-		if !more {
-			return fields
-		}
-		line = rest
-	}
+// read streams one of the tables; see tsv.Read.
+func (f *File) read(table string, columns []string, fn func(line int, values [][]byte) error) error {
+	return tsv.Read(f.tables[table], columns, nil, fn)
 }
 
 func trimmed(b []byte) string { return string(bytes.TrimSpace(b)) }
-
-func badLine(table string, line int, what string) error {
-	return fmt.Errorf("%s line %d: %s", table, line, what)
-}

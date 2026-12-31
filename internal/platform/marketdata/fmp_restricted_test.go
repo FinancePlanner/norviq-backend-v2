@@ -133,3 +133,23 @@ func TestOwnershipOutsideThePlanCostsOneCallPerEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestInsiderActivitySaysWhenTheProviderGaveNothing(t *testing.T) {
+	const path = "/stable/insider-trading/search"
+	s := newStub(t)
+	svc := NewFromSettings(Settings{FMPBaseURL: s.srv.URL, FMPAPIKey: "test"}, nil, nil, s.srv.Client(), slog.New(slog.DiscardHandler))
+	svc.Cache = cache.NewMemory()
+	svc.FMP.Cache = cache.NewMemory()
+	ctx := context.Background()
+
+	s.on(path, http.StatusPaymentRequired, fmpPremiumSymbolBody)
+	if resp, err := svc.InsiderActivity(ctx, "AAPL", 180); err != nil || !resp.Degraded {
+		t.Errorf("refused: degraded=%v err=%v, want degraded", resp.Degraded, err)
+	}
+	s.on(path, http.StatusOK, []any{})
+	for _, from := range []string{"provider", "cache"} {
+		if resp, err := svc.InsiderActivity(ctx, "AAPL", 180); err != nil || resp.Degraded {
+			t.Errorf("no trades, from the %s: degraded=%v err=%v, want a complete answer", from, resp.Degraded, err)
+		}
+	}
+}

@@ -483,6 +483,9 @@ type InsiderActivityResponse struct {
 	Trades     []InsiderTrade         `json:"trades"`
 	Summary    InsiderActivitySummary `json:"summary"`
 	ClusterBuy *ClusterBuySignal      `json:"clusterBuy,omitempty"`
+	// Degraded means the provider did not give all rows, so few or no trades is
+	// not a finding. For callers in this process only; never cached.
+	Degraded bool `json:"-"`
 }
 
 // CongressTrade is one congressional disclosure. Chamber is senate|house;

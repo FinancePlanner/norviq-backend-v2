@@ -208,34 +208,9 @@ func (h *handlers) list(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	items := make([]ListItemDTO, 0, len(symbols))
-	if len(symbols) == 0 {
-		return httpx.OK(c, items)
-	}
-	rows, err := h.q.LatestZonesForSymbols(ctx, cadencedb.LatestZonesForSymbolsParams{Timeframe: string(TimeframeMonth), Symbols: symbols})
+	items, err := userMonthlyZones(ctx, h.q, s.UserID, symbols)
 	if err != nil {
 		return err
-	}
-	bySymbol := map[string][]cadencedb.CadenceZone{}
-	for i := range rows {
-		bySymbol[rows[i].Symbol] = append(bySymbol[rows[i].Symbol], rows[i])
-	}
-	highs, err := h.bullHighs(c, s.UserID, symbols)
-	if err != nil {
-		return err
-	}
-	for _, sym := range symbols {
-		item := ListItemDTO{Symbol: sym, Status: "pending"}
-		if confirmed, forming := newestPair(bySymbol[sym]); confirmed != nil || forming != nil {
-			item.Status = "ready"
-			if confirmed != nil {
-				item.Confirmed = zoneDTO(*confirmed, highs[sym])
-			}
-			if forming != nil {
-				item.Forming = zoneDTO(*forming, highs[sym])
-			}
-		}
-		items = append(items, item)
 	}
 	return httpx.OK(c, items)
 }
@@ -323,19 +298,9 @@ func (h *handlers) isPro(ctx context.Context, userID uuid.UUID) (bool, error) {
 	return false, err
 }
 
-// bullHighs maps symbol to the user's bull range high, for symbols with a
-// valuation.
+// bullHighs is the package's bullHighs for the request.
 func (h *handlers) bullHighs(c *echo.Context, userID uuid.UUID, symbols []string) (map[string]*float64, error) {
-	rows, err := h.q.UserBullHighs(c.Request().Context(), cadencedb.UserBullHighsParams{UserID: userID, Symbols: symbols})
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]*float64, len(rows))
-	for _, r := range rows {
-		v := r.BullHigh
-		out[r.Symbol] = &v
-	}
-	return out, nil
+	return bullHighs(c.Request().Context(), h.q, userID, symbols)
 }
 
 // pathSymbol reads the :symbol parameter, upper-cased. It applies the rule

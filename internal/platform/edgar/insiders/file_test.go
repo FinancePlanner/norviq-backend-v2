@@ -87,49 +87,50 @@ func show(f Filing) string {
 	return string(b)
 }
 
-// TestReadFile reads rows of 2026q3.
+// TestReadFile reads rows of 2026q3. Their accession numbers are in no order,
+// since filings must come in that of the file.
 func TestReadFile(t *testing.T) {
 	path := writeZip(t, tables(
 		subHeader+
-			"9000000001-26-000011\t31-JUL-2026\t27-JUL-2026\t\t3\t0001880661\tTPG Inc.\t\t\t\n"+
-			"9000000001-26-000012\t31-JUL-2026\t29-JUL-2026\t\t4\t0001496443\tPaysign, Inc.\t\t\t1\n"+
-			"9000000001-26-000013\t31-JUL-2026\t27-JUL-2026\t28-JUL-2026\t4/A\t0000785557\tDLH Holdings Corp.\t\t\t0\n"+
-			"9000000001-26-000014\t31-AUG-2026\t30-JUL-2026\t03-AUG-2026\t4/A\t0002088281\tMidera Food Processing, Inc.\t\t\tfalse\n"+
-			"9000000001-26-000015\t28-JUL-2026\t27-JUL-2026\t\t4\t0001172052\tSAFETY INSURANCE GROUP INC\t\t\t0\n"+
-			"9000000001-26-000016\t20-AUG-2026\t18-AUG-2026\t\t4\t0001088856\tCORCEPT THERAPEUTICS INC\t\t\ttrue\n"+
-			"9000000001-26-000017\t07-AUG-2026\t05-AUG-2026\t\t4\t0000319201\tKLA CORP\t\t\tfalse\n",
+			"9000000001-26-000014\t31-JUL-2026\t27-JUL-2026\t\t3\t0001880661\tTPG Inc.\t\t\t\n"+
+			"9000000001-26-000016\t31-JUL-2026\t29-JUL-2026\t\t4\t0001496443\tPaysign, Inc.\t\t\t1\n"+
+			"9000000001-26-000012\t31-JUL-2026\t27-JUL-2026\t28-JUL-2026\t4/A\t0000785557\tDLH Holdings Corp.\t\t\t0\n"+
+			"9000000001-26-000017\t31-AUG-2026\t30-JUL-2026\t03-AUG-2026\t4/A\t0002088281\tMidera Food Processing, Inc.\t\t\tfalse\n"+
+			"9000000001-26-000011\t28-JUL-2026\t27-JUL-2026\t\t4\t0001172052\tSAFETY INSURANCE GROUP INC\t\t\t0\n"+
+			"9000000001-26-000015\t20-AUG-2026\t18-AUG-2026\t\t4\t0001088856\tCORCEPT THERAPEUTICS INC\t\t\ttrue\n"+
+			"9000000001-26-000013\t07-AUG-2026\t05-AUG-2026\t\t4\t0000319201\tKLA CORP\t\t\tfalse\n",
 		ownerHeader+
 			// The owner table has its own order.
-			"9000000001-26-000014\t9000000001\tExample Dana\tDirector\t\t\t\n"+
-			"9000000001-26-000016\t9000000002\tExample Grace\tDirector\t\t\t\n"+
-			"9000000001-26-000017\t9000000003\tExample Erin\tOfficer\tEVP, Sales & Service\t\t\n"+
-			"9000000001-26-000012\t9000000004\tExample Frank\tDirector,Officer,TenPercentOwner\tTreasurer\t\t\n"+
-			"9000000001-26-000013\t9000000005\tExample Carol\tTenPercentOwner\t\t\t\n"+
-			"9000000001-26-000011\t9000000006\tExample Alice\tOfficer\tTreasurer\t\t\n"+
-			"9000000001-26-000015\t9000000007\tExample Partners LP\tTenPercentOwner\t\t\t\n"+
-			"9000000001-26-000015\t9000000008\tExample Holdings LLC\tTenPercentOwner\t\t\t\n",
+			"9000000001-26-000017\t9000000001\tExample Dana\tDirector\t\t\t\n"+
+			"9000000001-26-000015\t9000000002\tExample Grace\tDirector\t\t\t\n"+
+			"9000000001-26-000013\t9000000003\tExample Erin\tOfficer\tEVP, Sales & Service\t\t\n"+
+			"9000000001-26-000016\t9000000004\tExample Frank\tDirector,Officer,TenPercentOwner\tTreasurer\t\t\n"+
+			"9000000001-26-000012\t9000000005\tExample Carol\tTenPercentOwner\t\t\t\n"+
+			"9000000001-26-000014\t9000000006\tExample Alice\tOfficer\tTreasurer\t\t\n"+
+			"9000000001-26-000011\t9000000007\tExample Partners LP\tTenPercentOwner\t\t\t\n"+
+			"9000000001-26-000011\t9000000008\tExample Holdings LLC\tTenPercentOwner\t\t\t\n",
 		transHeader+
-			"9000000001-26-000014\t15\tCommon Stock\t\t30-JUL-2026\tA\t3802.0\t\tA\t15391.0\tD\t\n"+
-			"9000000001-26-000014\t14\tCommon Stock\t\t30-JUL-2026\tA\t1870.0\t\tA\t11589.0\tD\t\n"+
-			"9000000001-26-000016\t11\tCommon Stock\t\t18-AUG-2026\tS\t91167.0\t118.24\tD\t1140994.0\tI\t\n"+
-			"9000000001-26-000016\t13\tCommon Stock\t\t18-AUG-2026\tS\t400.0\t119.64\tD\t1133539.0\tI\t\n"+
-			"9000000001-26-000016\t12\tCommon Stock\t\t18-AUG-2026\tS\t7055.0\t118.88\tD\t1133939.0\tI\t\n"+
-			"9000000001-26-000016\t10\tCommon Stock\t\t18-AUG-2026\tS\t4984.0\t117.47\tD\t1232161.0\tI\t\n"+
-			"9000000001-26-000017\t7\tCommon Stock\t\t06-AUG-2026\tF\t21671.42\t192.8\tD\t244256.36\tD\t\n"+
-			"9000000001-26-000017\t6\tCommon Stock\t\t06-AUG-2026\tA\t87420.0\t0.0\tA\t265927.77\tD\t\n"+
-			"9000000001-26-000017\t5\tCommon Stock\t\t05-AUG-2026\tA\t24410.85\t0.0\tA\t178507.77\tD\t\n"+
-			"9000000001-26-000017\t8\tCommon Stock\t\t06-AUG-2026\tA\t62475.7\t0.0\tA\t306732.06\tD\t\n"+
-			"9000000001-26-000017\t9\tCommon Stock\t\t06-AUG-2026\tF\t30975.45\t192.8\tD\t275756.6\tD\t\n"+
-			"9000000001-26-000012\t4\tCommon Stock\t\t29-JUL-2026\tS\t50000.0\t9.38\tD\t9222027.0\tD\t\n"+
-			"9000000001-26-000013\t1\t\"Common Stock, par value $0.001 per share (\"\"Common Stock\"\")\"\t\t27-JUL-2026\tP\t10.0\t5.09\tA\t2158780.0\tI\t\n"+
-			"9000000001-26-000015\t3\tCommon Stock\t\t27-JUL-2026\tS\t774177.0\t103.05\tD\t473387.0\tI\t\n"+
-			"9000000001-26-000015\t2\tCommon Stock\t\t27-JUL-2026\tS\t466175.0\t103.09\tD\t1247564.0\tI\t\n",
+			"9000000001-26-000017\t15\tCommon Stock\t\t30-JUL-2026\tA\t3802.0\t\tA\t15391.0\tD\t\n"+
+			"9000000001-26-000017\t14\tCommon Stock\t\t30-JUL-2026\tA\t1870.0\t\tA\t11589.0\tD\t\n"+
+			"9000000001-26-000015\t11\tCommon Stock\t\t18-AUG-2026\tS\t91167.0\t118.24\tD\t1140994.0\tI\t\n"+
+			"9000000001-26-000015\t13\tCommon Stock\t\t18-AUG-2026\tS\t400.0\t119.64\tD\t1133539.0\tI\t\n"+
+			"9000000001-26-000015\t12\tCommon Stock\t\t18-AUG-2026\tS\t7055.0\t118.88\tD\t1133939.0\tI\t\n"+
+			"9000000001-26-000015\t10\tCommon Stock\t\t18-AUG-2026\tS\t4984.0\t117.47\tD\t1232161.0\tI\t\n"+
+			"9000000001-26-000013\t7\tCommon Stock\t\t06-AUG-2026\tF\t21671.42\t192.8\tD\t244256.36\tD\t\n"+
+			"9000000001-26-000013\t6\tCommon Stock\t\t06-AUG-2026\tA\t87420.0\t0.0\tA\t265927.77\tD\t\n"+
+			"9000000001-26-000013\t5\tCommon Stock\t\t05-AUG-2026\tA\t24410.85\t0.0\tA\t178507.77\tD\t\n"+
+			"9000000001-26-000013\t8\tCommon Stock\t\t06-AUG-2026\tA\t62475.7\t0.0\tA\t306732.06\tD\t\n"+
+			"9000000001-26-000013\t9\tCommon Stock\t\t06-AUG-2026\tF\t30975.45\t192.8\tD\t275756.6\tD\t\n"+
+			"9000000001-26-000016\t4\tCommon Stock\t\t29-JUL-2026\tS\t50000.0\t9.38\tD\t9222027.0\tD\t\n"+
+			"9000000001-26-000012\t1\t\"Common Stock, par value $0.001 per share (\"\"Common Stock\"\")\"\t\t27-JUL-2026\tP\t10.0\t5.09\tA\t2158780.0\tI\t\n"+
+			"9000000001-26-000011\t3\tCommon Stock\t\t27-JUL-2026\tS\t774177.0\t103.05\tD\t473387.0\tI\t\n"+
+			"9000000001-26-000011\t2\tCommon Stock\t\t27-JUL-2026\tS\t466175.0\t103.09\tD\t1247564.0\tI\t\n",
 	))
 
 	const common = "Common Stock"
 	compare(t, readAll(t, path), []Filing{
 		{
-			Accession: "9000000001-26-000012", Form: "4", IssuerCIK: 1496443, FiledOn: date(2026, 7, 31),
+			Accession: "9000000001-26-000016", Form: "4", IssuerCIK: 1496443, FiledOn: date(2026, 7, 31),
 			Plan10b51: new(true),
 			Owners:    []Owner{{CIK: 9000000004, Name: "Example Frank", Title: "Treasurer", Officer: true, Director: true, TenPercent: true}},
 			Trades: []Trade{
@@ -137,7 +138,7 @@ func TestReadFile(t *testing.T) {
 			},
 		},
 		{
-			Accession: "9000000001-26-000013", Form: "4/A", IssuerCIK: 785557, FiledOn: date(2026, 7, 31),
+			Accession: "9000000001-26-000012", Form: "4/A", IssuerCIK: 785557, FiledOn: date(2026, 7, 31),
 			OriginalFiledOn: new(date(2026, 7, 28)), Plan10b51: new(false),
 			Owners: []Owner{{CIK: 9000000005, Name: "Example Carol", TenPercent: true}},
 			Trades: []Trade{
@@ -145,7 +146,7 @@ func TestReadFile(t *testing.T) {
 			},
 		},
 		{
-			Accession: "9000000001-26-000014", Form: "4/A", IssuerCIK: 2088281, FiledOn: date(2026, 8, 31),
+			Accession: "9000000001-26-000017", Form: "4/A", IssuerCIK: 2088281, FiledOn: date(2026, 8, 31),
 			OriginalFiledOn: new(date(2026, 8, 3)), Plan10b51: new(false),
 			Owners: []Owner{{CIK: 9000000001, Name: "Example Dana", Director: true}},
 			Trades: []Trade{
@@ -154,7 +155,7 @@ func TestReadFile(t *testing.T) {
 			},
 		},
 		{
-			Accession: "9000000001-26-000015", Form: "4", IssuerCIK: 1172052, FiledOn: date(2026, 7, 28),
+			Accession: "9000000001-26-000011", Form: "4", IssuerCIK: 1172052, FiledOn: date(2026, 7, 28),
 			Plan10b51: new(false),
 			Owners: []Owner{
 				{CIK: 9000000007, Name: "Example Partners LP", TenPercent: true},
@@ -166,7 +167,7 @@ func TestReadFile(t *testing.T) {
 			},
 		},
 		{
-			Accession: "9000000001-26-000016", Form: "4", IssuerCIK: 1088856, FiledOn: date(2026, 8, 20),
+			Accession: "9000000001-26-000015", Form: "4", IssuerCIK: 1088856, FiledOn: date(2026, 8, 20),
 			Plan10b51: new(true),
 			Owners:    []Owner{{CIK: 9000000002, Name: "Example Grace", Director: true}},
 			Trades: []Trade{
@@ -177,7 +178,7 @@ func TestReadFile(t *testing.T) {
 			},
 		},
 		{
-			Accession: "9000000001-26-000017", Form: "4", IssuerCIK: 319201, FiledOn: date(2026, 8, 7),
+			Accession: "9000000001-26-000013", Form: "4", IssuerCIK: 319201, FiledOn: date(2026, 8, 7),
 			Plan10b51: new(false),
 			Owners:    []Owner{{CIK: 9000000003, Name: "Example Erin", Title: "EVP, Sales & Service", Officer: true}},
 			Trades: []Trade{

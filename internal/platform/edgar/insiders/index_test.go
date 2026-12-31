@@ -180,14 +180,26 @@ func TestRefHidesItsPath(t *testing.T) {
 			t.Errorf("%s prints %q", format, got)
 		}
 	}
-	if got := fmt.Sprint([]Ref{ref}); strings.Contains(got, "9000000006") {
-		t.Errorf("a list prints %q", got)
-	}
-	// The API logs as JSON, which does not ask for String.
-	var log strings.Builder
-	slog.New(slog.NewJSONHandler(&log, nil)).Info("filing", "ref", ref)
-	if !strings.Contains(log.String(), `"ref":"9000000001-26-000001"`) {
-		t.Errorf("the log has %s", log.String())
+	for name, value := range map[string]any{
+		"alone":      ref,
+		"pointer":    &ref,
+		"list":       []Ref{ref},
+		"struct":     struct{ Ref Ref }{ref},
+		"in a value": map[string][]Ref{"refs": {ref}},
+		"key":        map[Ref]int{ref: 1},
+	} {
+		var asJSON, asText strings.Builder
+		slog.New(slog.NewJSONHandler(&asJSON, nil)).Info("filing", "ref", value)
+		slog.New(slog.NewTextHandler(&asText, nil)).Info("filing", "ref", value)
+		for how, got := range map[string]string{
+			"JSON log": asJSON.String(),
+			"text log": asText.String(),
+			"%#v":      fmt.Sprintf("%#v", value),
+		} {
+			if strings.Contains(got, "9000000006") || !strings.Contains(got, ref.Accession) {
+				t.Errorf("%s, %s: %s", name, how, got)
+			}
+		}
 	}
 }
 
@@ -207,7 +219,11 @@ func TestAccessionsOnce(t *testing.T) {
 		{"9000000001-26-000106", "edgar/data/9000000006/9000000001-26-000106.txt"},
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("filings = %#v, want %#v", got, want)
+		// A Ref prints without its path.
+		for _, ref := range got {
+			t.Logf("%s at %s", ref, ref.Path)
+		}
+		t.Fatalf("filings = %v, want %v", got, want)
 	}
 }
 

@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
 	"norviq-api/internal/platform/edgar"
@@ -55,11 +55,14 @@ type Ref struct {
 }
 
 // String is the accession number, so that printing a Ref does not show an
-// owner's number.
+// owner's number. Printing cannot use it for a Ref in an unexported field.
 func (r Ref) String() string { return r.Accession }
 
-// LogValue does the same for a log in JSON, which does not use String.
-func (r Ref) LogValue() slog.Value { return slog.StringValue(r.Accession) }
+// GoString does the same for %#v.
+func (r Ref) GoString() string { return strconv.Quote(r.Accession) }
+
+// MarshalText does it for JSON and the logs, also inside a list or a struct.
+func (r Ref) MarshalText() ([]byte, error) { return []byte(r.Accession), nil }
 
 // RefFor is the Ref of a filing about an issuer. The SEC keeps a filing under
 // the issuer and under every owner alike.

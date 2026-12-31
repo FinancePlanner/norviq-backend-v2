@@ -81,6 +81,7 @@ import (
 	"norviq-api/internal/platform/achievementhooks"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/marketdata"
+	"norviq-api/internal/platform/queue"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store/cryptodb"
 
@@ -704,15 +705,10 @@ func (j *Jobs) Wait(ctx context.Context, logger *slog.Logger) {
 // "all". The opt-in dates from the migration, when Vapor ran its own copies
 // of these loops and a job in both processes would have sent everything twice.
 func StartJobs(ctx context.Context, d *server.Deps) *Jobs {
-	enabled := map[string]bool{}
-	for _, n := range strings.Split(os.Getenv("V2_JOBS"), ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			enabled[n] = true
-		}
-	}
+	enabled := jobsEnabled()
 	j := &Jobs{running: map[string]struct{}{}}
 	for _, job := range AllJobs() {
-		if !enabled["all"] && !enabled[job.Name()] {
+		if !enabled(job.Name()) {
 			continue
 		}
 		d.Logger.Info("job starting", "job", job.Name())
@@ -730,4 +726,26 @@ func StartJobs(ctx context.Context, d *server.Deps) *Jobs {
 		})
 	}
 	return j
+}
+
+// QueueJobs returns the River jobs that V2_JOBS names, for queue.Start. There
+// are none yet.
+func QueueJobs(_ *server.Deps) []queue.Job {
+	return enabledQueueJobs([]queue.Job{})
+}
+
+func enabledQueueJobs(jobs []queue.Job) []queue.Job {
+	enabled := jobsEnabled()
+	return slices.DeleteFunc(jobs, func(job queue.Job) bool { return !enabled(job.Name()) })
+}
+
+// jobsEnabled reads V2_JOBS and returns whether it names a job.
+func jobsEnabled() func(name string) bool {
+	names := map[string]bool{}
+	for _, n := range strings.Split(os.Getenv("V2_JOBS"), ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			names[n] = true
+		}
+	}
+	return func(name string) bool { return names["all"] || names[name] }
 }

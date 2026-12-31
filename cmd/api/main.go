@@ -39,6 +39,7 @@ import (
 	"norviq-api/internal/platform/joblock"
 	"norviq-api/internal/platform/metrics"
 	"norviq-api/internal/platform/pprof"
+	"norviq-api/internal/platform/queue"
 	"norviq-api/internal/platform/realtime"
 	"norviq-api/internal/server"
 	"norviq-api/internal/store"
@@ -228,6 +229,10 @@ const (
 	poolCloseBudget        = 3 * time.Second
 )
 
+// queueStopBudget is for the River jobs when the server could not listen: the
+// process then ends without the drain.
+const queueStopBudget = 5 * time.Second
+
 func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 	d, cleanup, err := buildDeps(ctx, cfg, logger, true)
 	if err != nil {
@@ -270,6 +275,10 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 			CanceledAcquireCount: s.CanceledAcquireCount(),
 		}
 	})
+	riverQueue, err := queue.Start(ctx, d.DB, logger, features.QueueJobs(d))
+	if err != nil {
+		return err
+	}
 	jobs := features.StartJobs(ctx, d)
 	pprof.Start(ctx, cfg.PprofAddr, logger)
 
@@ -291,6 +300,9 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
+			stopCtx, cancel := context.WithTimeout(context.Background(), queueStopBudget)
+			defer cancel()
+			stopQueue(stopCtx, riverQueue, logger)
 			return err
 		}
 		shutdownStart = time.Now()
@@ -303,10 +315,11 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 			logger.Error("shutdown", "error", err)
 		}
 	}
-	// Jobs (ctx) and detached work (lifetime) are both canceled now, and
-	// TelegramTurnDrain cancels the bot turns. They share one deadline to
-	// return before the pool closes; the shutdown hooks also refuse new
-	// detached work from handlers that outlived Shutdown.
+	// Jobs (ctx) and detached work (lifetime) are both canceled now,
+	// TelegramTurnDrain cancels the bot turns and riverQueue.Stop the River
+	// jobs. They share one deadline to return before the pool closes; the
+	// shutdown hooks also refuse new detached work from handlers that outlived
+	// Shutdown.
 	endLifetime()
 	drainCtx, cancelDrain := context.WithDeadline(context.Background(), shutdownStart.Add(drainDeadline))
 	defer cancelDrain()
@@ -317,9 +330,16 @@ func serve(ctx context.Context, cfg config.Base, logger *slog.Logger) error {
 		}
 	})
 	drain.Go(func() { jobs.Wait(drainCtx, logger) })
+	drain.Go(func() { stopQueue(drainCtx, riverQueue, logger) })
 	drain.Go(func() { d.Health.RunShutdownHooks(drainCtx, logger) })
 	drain.Wait()
 	return nil
+}
+
+func stopQueue(ctx context.Context, q *queue.Queue, logger *slog.Logger) {
+	if err := q.Stop(ctx); err != nil {
+		logger.Warn("shutdown: River jobs still running", "error", err)
+	}
 }
 
 // newHTTPServer limits how long a connection may send headers or sit idle

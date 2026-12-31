@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"norviq-api/internal/features/achievements"
 	"norviq-api/internal/features/dataexport"
 	"norviq-api/internal/features/groups"
+	"norviq-api/internal/platform/queue"
 )
 
 // A job that outlives the deadline is named in the log, and Wait does not
@@ -52,6 +54,36 @@ func TestAllPassesTheProcessContextToDetachedWork(t *testing.T) {
 	for _, name := range []string{"achievements", "dataexport", "groups"} {
 		if !seen[name] {
 			t.Errorf("%s is not bound to the process context", name)
+		}
+	}
+}
+
+type namedQueueJob struct {
+	queue.Job
+	name string
+}
+
+func (j namedQueueJob) Name() string { return j.name }
+
+// V2_JOBS picks the queue's jobs as it picks those of StartJobs: none unless
+// they are named.
+func TestQueueJobsRunOnlyWhenNamed(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want []string
+	}{
+		{"", nil},
+		{"other", nil},
+		{" a, c ,", []string{"a", "c"}},
+		{"all", []string{"a", "b", "c"}},
+	} {
+		t.Setenv("V2_JOBS", tc.env)
+		var got []string
+		for _, job := range enabledQueueJobs([]queue.Job{namedQueueJob{name: "a"}, namedQueueJob{name: "b"}, namedQueueJob{name: "c"}}) {
+			got = append(got, job.Name())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("V2_JOBS=%q starts %v, want %v", tc.env, got, tc.want)
 		}
 	}
 }

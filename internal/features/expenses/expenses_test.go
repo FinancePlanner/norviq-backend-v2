@@ -513,6 +513,32 @@ func TestCSVExport(t *testing.T) {
 	}
 }
 
+// A title can't run as a formula, and the file still imports as it was.
+func TestCSVExportGuardsTitles(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.user()
+	csv := "title,amount,pillar,occurred_on\n=1+1,5,fun,2026-07-05\n-50% shoes,6,fun,2026-07-06\n\"@home, 'quoted'\",7,fun,2026-07-07\n'n Sync,8,fun,2026-07-08"
+	if res := e.importCSV(token, "dry_run=false", csv); res.Imported != 4 {
+		t.Fatalf("import %+v", res)
+	}
+	exported := string(e.do(http.MethodGet, "/v1/expenses/export.csv", token, nil, http.StatusOK).Body)
+	for _, want := range []string{"\n'=1+1,5", "\n'-50% shoes,6", "\n\"'@home, 'quoted'\",7", "\n'n Sync,8"} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("export has no %q: %q", want, exported)
+		}
+	}
+	if res := e.importCSV(token, "dry_run=false", exported); res.Imported != 0 || res.Skipped != 4 {
+		t.Errorf("importing the export again: %+v", res)
+	}
+	other, _ := e.user()
+	if res := e.importCSV(other, "dry_run=false", exported); res.Imported != 4 {
+		t.Fatalf("import elsewhere %+v", res)
+	}
+	if again := string(e.do(http.MethodGet, "/v1/expenses/export.csv", other, nil, http.StatusOK).Body); again != exported {
+		t.Errorf("export changed from %q to %q", exported, again)
+	}
+}
+
 func TestCSVPartialFailure(t *testing.T) {
 	e := newEnv(t)
 	token, _ := e.user()

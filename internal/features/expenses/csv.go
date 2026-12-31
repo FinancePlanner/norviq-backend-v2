@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/csvsafe"
 	"norviq-api/internal/platform/marketdata"
 	"norviq-api/internal/store/expensesdb"
 
@@ -164,7 +165,7 @@ func (c CSVService) ExportCSV(ctx context.Context, db expensesdb.DBTX, userID uu
 			cat = *e.CategoryID
 		}
 		b.WriteString(strings.Join([]string{
-			csvEscape(e.Title), marketdata.SwiftDoubleString(e.Amount), string(e.Pillar), cat, e.OccurredOn,
+			csvEscape(csvsafe.EscapeFormulaCell(e.Title)), marketdata.SwiftDoubleString(e.Amount), string(e.Pillar), cat, e.OccurredOn,
 		}, ","))
 		b.WriteString("\n")
 	}
@@ -184,9 +185,10 @@ func trimSpaces(s string) string {
 
 // ParseCSV is ExpenseCsvService.parse: a minimal RFC 4180 parser keyed by
 // lowercased header. Swift iterated Characters, so "\r\n" is one record
-// break and a lone "\r" outside quotes is dropped.
+// break and a lone "\r" outside quotes is dropped. A byte order mark, which
+// ExportCSV and Excel write, is not part of the first header.
 func ParseCSV(csv string) ([]map[string]string, error) {
-	records := splitRecords(csv)
+	records := splitRecords(strings.TrimPrefix(csv, "\ufeff"))
 	if len(records) == 0 {
 		return []map[string]string{}, nil
 	}
@@ -293,7 +295,7 @@ func parseSwiftDouble(s string) (float64, bool) {
 }
 
 func buildCSVRequest(fields map[string]string, categoriesByName map[string]string) (ExpenseRequest, error) {
-	title := fields["title"]
+	title := csvsafe.UnescapeFormulaCell(fields["title"])
 	if title == "" {
 		return ExpenseRequest{}, httpx.BadRequest("missing title")
 	}

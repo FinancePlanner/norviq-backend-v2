@@ -117,6 +117,10 @@ func csvLine(cells ...string) string {
 // quoteEscaped is `.replacingOccurrences(of: "\"", with: "\"\"")`.
 func quoteEscaped(s string) string { return strings.ReplaceAll(s, `"`, `""`) }
 
+// textCell is the CSV cell of text that a user typed or another system sent:
+// it can't run as a formula.
+func textCell(s string) string { return quoteEscaped(csvsafe.EscapeFormulaCell(s)) }
+
 func deref(p *string) string {
 	if p == nil {
 		return ""
@@ -130,8 +134,8 @@ func idString(id uuid.UUID) string { return apijson.FormatUUID(id) }
 func portfolioRow(s *dataexportdb.StocksForExportRow) row {
 	return row{
 		header: "id,symbol,shares,buyPrice,buyDate,notes,category,portfolioListId,createdAt",
-		csv: quoted(idString(s.ID)) + "," + quoted(s.Symbol) + "," + swiftDescription(s.Shares) + "," +
-			swiftDescription(s.BuyPrice) + "," + csvLine(iso8601(s.BuyDate), quoteEscaped(deref(s.Notes)), s.Category,
+		csv: quoted(idString(s.ID)) + "," + quoted(textCell(s.Symbol)) + "," + swiftDescription(s.Shares) + "," +
+			swiftDescription(s.BuyPrice) + "," + csvLine(iso8601(s.BuyDate), textCell(deref(s.Notes)), textCell(s.Category),
 			idString(s.PortfolioListID), iso8601(s.CreatedAt)),
 		fields: optStr([]jsonField{
 			str("id", idString(s.ID)),
@@ -179,8 +183,8 @@ func transactionRow(t *dataexportdb.TransactionsForExportRow) row {
 	fs = optNum(fs, "fees", t.Fees)
 	return row{
 		header: "id,accountId,instrumentId,externalId,type,quantity,price,currency,tradeDate,settleDate,fees",
-		csv: csvLine(idString(t.ID), idString(t.AccountID), idString(t.InstrumentID), deref(t.ExternalID), t.Type,
-			optDescription(t.Quantity), optDescription(t.Price), t.Currency, iso8601(t.TradeDate), settle, optDescription(t.Fees)),
+		csv: csvLine(idString(t.ID), idString(t.AccountID), idString(t.InstrumentID), textCell(deref(t.ExternalID)), textCell(t.Type),
+			optDescription(t.Quantity), optDescription(t.Price), textCell(t.Currency), iso8601(t.TradeDate), settle, optDescription(t.Fees)),
 		fields: fs,
 	}
 }
@@ -202,7 +206,7 @@ func watchlistRow(w dataexportdb.WatchlistItemsForExportRow) row {
 	fs = append(fs, str("createdAt", iso8601(w.CreatedAt)))
 	return row{
 		header: "id,symbol,note,status,watchlistListId,lastReviewedAt,nextReviewAt,createdAt",
-		csv: csvLine(idString(w.ID), w.Symbol, quoteEscaped(deref(w.Note)), w.Status, idString(w.WatchlistListID),
+		csv: csvLine(idString(w.ID), textCell(w.Symbol), textCell(deref(w.Note)), textCell(w.Status), idString(w.WatchlistListID),
 			lastRev, nextRev, iso8601(w.CreatedAt)),
 		fields: fs,
 	}
@@ -219,8 +223,8 @@ func insightRow(n dataexportdb.ResearchNotesForExportRow) row {
 	fs = append(fs, str("createdAt", iso8601(n.CreatedAt)))
 	return row{
 		header: "id,symbol,title,thesis,risks,catalysts,referenceLinks,createdAt",
-		csv: csvLine(idString(n.ID), n.Symbol, quoteEscaped(deref(n.Title)), quoteEscaped(n.Thesis),
-			quoteEscaped(deref(n.Risks)), quoteEscaped(deref(n.Catalysts)), quoteEscaped(deref(n.ReferenceLinks)),
+		csv: csvLine(idString(n.ID), textCell(n.Symbol), textCell(deref(n.Title)), textCell(n.Thesis),
+			textCell(deref(n.Risks)), textCell(deref(n.Catalysts)), textCell(deref(n.ReferenceLinks)),
 			iso8601(n.CreatedAt)),
 		fields: fs,
 	}
@@ -366,8 +370,8 @@ func onboardingAnswersRow(a *dataexportdb.OnboardingAnswersForExportRow) row {
 		str("createdAt", iso8601(a.CreatedAt)), str("updatedAt", iso8601(a.UpdatedAt)))
 	return row{
 		header: "goal,painPoints,holdingsPreference,spendingPreference,createdAt,updatedAt",
-		csv: csvLine(deref(a.Goal), strings.Join(a.PainPoints, ";"), strings.Join(a.HoldingsPreference, ";"),
-			strings.Join(a.SpendingPreference, ";"), iso8601(a.CreatedAt), iso8601(a.UpdatedAt)),
+		csv: csvLine(textCell(deref(a.Goal)), textCell(strings.Join(a.PainPoints, ";")), textCell(strings.Join(a.HoldingsPreference, ";")),
+			textCell(strings.Join(a.SpendingPreference, ";")), iso8601(a.CreatedAt), iso8601(a.UpdatedAt)),
 		fields: fs,
 	}
 }
@@ -394,7 +398,7 @@ type column struct {
 // textColumn is text the user typed or chose. Only the CSV cell is guarded
 // against running as a formula; the JSON keeps the text as stored.
 func textColumn(v string) column {
-	return column{quoteEscaped(csvsafe.EscapeFormulaCell(v)), jsonString(v)}
+	return column{textCell(v), jsonString(v)}
 }
 
 // plainColumn is text the server makes: ids, record names, months.

@@ -555,6 +555,7 @@ func sortedKeys(m map[string]dec.Decimal) []string {
 func filingCSVRow(fields ...string) string {
 	out := make([]string, len(fields))
 	for i, f := range fields {
+		f = textCell(f)
 		if strings.ContainsAny(f, ",\"\n") {
 			f = "\"" + strings.ReplaceAll(f, "\"", "\"\"") + "\""
 		}

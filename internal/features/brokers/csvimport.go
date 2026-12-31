@@ -13,6 +13,7 @@ import (
 	"norviq-api/internal/features/expenseimport"
 	"norviq-api/internal/features/stocks"
 	"norviq-api/internal/httpx"
+	"norviq-api/internal/platform/csvsafe"
 	"norviq-api/internal/platform/entitlements"
 	"norviq-api/internal/platform/portfolios"
 	"norviq-api/internal/store/brokersdb"
@@ -98,7 +99,7 @@ func parseCSVTable(raw string, locale bool) ([]PreviewItem, []PreviewError, csvT
 			Shares:   parseCSVNumber(fieldAt(fields, sharesIdx), delim, locale),
 			BuyPrice: parseCSVNumber(fieldAt(fields, priceIdx), delim, locale),
 			BuyDate:  trimmedNonEmpty(fieldAt(fields, dateIdx)),
-			Notes:    trimmedNonEmpty(fieldAt(fields, notesIdx)),
+			Notes:    trimmedNonEmpty(csvsafe.UnescapeFormulaCell(fieldAt(fields, notesIdx))),
 		})
 		table.cells = append(table.cells, fields)
 	}

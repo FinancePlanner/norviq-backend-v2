@@ -2,11 +2,13 @@ package mailer
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +74,110 @@ func TestResendSendsHTMLAndHeaders(t *testing.T) {
 	}
 	if _, ok := got["headers"]; ok {
 		t.Errorf("headers present: %v", got)
+	}
+}
+
+func TestResendSendsAttachment(t *testing.T) {
+	var got struct {
+		Attachments []struct {
+			Filename    string `json:"filename"`
+			Content     string `json:"content"`
+			ContentType string `json:"content_type"`
+		} `json:"attachments"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"id":"em_3"}`))
+	}))
+	defer srv.Close()
+	m := New(Settings{APIKey: "key", FromEmail: "from@norviq.org", BaseURL: srv.URL}, slog.New(slog.DiscardHandler))
+	content := []byte{0, 1, 0xfe, 0xff}
+	if err := m.Send(t.Context(), Message{
+		To: "a@b.com", Subject: "S", Body: "B",
+		Attachments: []Attachment{{Filename: "a.xlsx", ContentType: "application/x-test", Content: content}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Attachments) != 1 {
+		t.Fatalf("attachments %v", got.Attachments)
+	}
+	a := got.Attachments[0]
+	if a.Filename != "a.xlsx" || a.ContentType != "application/x-test" || a.Content != base64.StdEncoding.EncodeToString(content) {
+		t.Errorf("attachment %+v", a)
+	}
+}
+
+func TestResendSendsIdempotencyKey(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Values("Idempotency-Key")
+		_, _ = w.Write([]byte(`{"id":"em_4"}`))
+	}))
+	defer srv.Close()
+	m := New(Settings{APIKey: "key", FromEmail: "from@norviq.org", BaseURL: srv.URL}, slog.New(slog.DiscardHandler))
+	if err := m.Send(t.Context(), Message{To: "a@b.com", Subject: "S", Body: "B", IdempotencyKey: "report/1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"report/1"}) {
+		t.Errorf("key %q", got)
+	}
+}
+
+// One key sends one message: the service refuses it a second time, and the
+// message is in the inbox already.
+func TestResendKeyUsedBeforeIsNoFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, answer string
+		fails             bool
+	}{
+		{"other content", "report/1", `{"statusCode":409,"name":"invalid_idempotent_request"}`, false},
+		{"being sent", "report/1", `{"statusCode":409,"name":"concurrent_idempotent_requests"}`, false},
+		{"another conflict", "report/1", `{"statusCode":409,"name":"something_else"}`, true},
+		{"no key", "", `{"statusCode":409,"name":"invalid_idempotent_request"}`, true},
+		{"not JSON", "report/1", `conflict`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			defer srv.Close()
+			m := Resend{APIKey: "k", FromEmail: "f@x.io", BaseURL: srv.URL, Logger: slog.New(slog.DiscardHandler)}
+			if err := m.Send(t.Context(), Message{To: "a@b.com", IdempotencyKey: tc.key}); (err != nil) != tc.fails {
+				t.Errorf("err %v", err)
+			}
+		})
+	}
+}
+
+func TestResendLeavesOutWhatIsNotSet(t *testing.T) {
+	var payload map[string]any
+	var hasKey bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		_, hasKey = r.Header["Idempotency-Key"]
+		_, _ = w.Write([]byte(`{"id":"em_5"}`))
+	}))
+	defer srv.Close()
+	m := New(Settings{APIKey: "key", FromEmail: "from@norviq.org", BaseURL: srv.URL}, slog.New(slog.DiscardHandler))
+	if err := m.Send(t.Context(), Message{To: "a@b.com", Subject: "S", Body: "B"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := payload["attachments"]; ok || hasKey {
+		t.Errorf("attachments or key present: %v, %v", payload, hasKey)
+	}
+}
+
+func TestConsoleLogsOnlyTheNumberOfAttachments(t *testing.T) {
+	var logs bytes.Buffer
+	m := New(Settings{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := m.Send(t.Context(), Message{
+		To: "user@example.com", Attachments: []Attachment{{Filename: "secret-name.xlsx", Content: []byte("secret-content")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs.String(); !strings.Contains(out, "attachments=1") || strings.Contains(out, "secret") {
+		t.Errorf("logs %s", out)
 	}
 }
 

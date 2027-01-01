@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,7 +31,18 @@ type Message struct {
 	// HTMLBody, when set, is sent as the HTML part next to Body.
 	HTMLBody *string
 	// Headers are extra message headers, e.g. List-Unsubscribe.
-	Headers map[string]string
+	Headers     map[string]string
+	Attachments []Attachment
+	// IdempotencyKey, when set, makes sending again within a day a no-op: the
+	// mail service delivers one message per key. At most 256 characters.
+	IdempotencyKey string
+}
+
+// Attachment is a file sent with a message.
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Content     []byte
 }
 
 // Mailer delivers a message or returns an error the caller may surface.
@@ -41,9 +53,10 @@ type Mailer interface {
 // Console logs who a message was for, never its content (codes stay out of logs).
 type Console struct{ Logger *slog.Logger }
 
-// Send logs the redacted recipient and purpose.
+// Send logs the redacted recipient and purpose, and how many files came along.
 func (c Console) Send(_ context.Context, m Message) error {
-	c.Logger.Info("[mailer] recipient=" + RedactEmail(m.To) + " purpose=" + m.purposeOrGeneral() + " challenge_id=" + m.challengeOrNone())
+	c.Logger.Info("[mailer] recipient=" + RedactEmail(m.To) + " purpose=" + m.purposeOrGeneral() + " challenge_id=" + m.challengeOrNone() +
+		" attachments=" + strconv.Itoa(len(m.Attachments)))
 	return nil
 }
 
@@ -62,16 +75,28 @@ type resendPayload struct {
 	Subject string   `json:"subject"`
 	Text    string   `json:"text"`
 	// MailMessage.htmlBody and headers (nil when empty), omitted when absent.
-	HTML    *string           `json:"html,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	HTML        *string            `json:"html,omitempty"`
+	Headers     map[string]string  `json:"headers,omitempty"`
+	Attachments []resendAttachment `json:"attachments,omitempty"`
+}
+
+// resendAttachment has its content in base64, as encoding/json writes bytes.
+type resendAttachment struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+	Content     []byte `json:"content"`
 }
 
 // Send delivers the message; any non-2xx answer is a 503 "Unable to send
 // email right now.", as in Vapor.
 func (r Resend) Send(ctx context.Context, m Message) error {
-	body, err := apijson.Marshal(resendPayload{
+	payload := resendPayload{
 		From: r.FromEmail, To: []string{m.To}, Subject: m.Subject, Text: m.Body, HTML: m.HTMLBody, Headers: m.Headers,
-	})
+	}
+	for _, a := range m.Attachments {
+		payload.Attachments = append(payload.Attachments, resendAttachment(a))
+	}
+	body, err := apijson.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -85,6 +110,9 @@ func (r Resend) Send(ctx context.Context, m Message) error {
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+r.APIKey)
+	if m.IdempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", m.IdempotencyKey)
+	}
 	client := r.Client
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
@@ -95,6 +123,11 @@ func (r Resend) Send(ctx context.Context, m Message) error {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if m.IdempotencyKey != "" && resp.StatusCode == http.StatusConflict && keyUsed(raw) {
+		r.Logger.Info("resend.mail already sent", "recipient", RedactEmail(m.To),
+			"purpose", m.purposeOrGeneral(), "challenge_id", m.challengeOrNone())
+		return nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		r.Logger.Error("resend.mail failed", "status", resp.StatusCode, "recipient", RedactEmail(m.To),
 			"purpose", m.purposeOrGeneral(), "challenge_id", m.challengeOrNone())
@@ -110,6 +143,18 @@ func (r Resend) Send(ctx context.Context, m Message) error {
 	r.Logger.Info("resend.mail sent", "id", id, "recipient", RedactEmail(m.To),
 		"purpose", m.purposeOrGeneral(), "challenge_id", m.challengeOrNone())
 	return nil
+}
+
+// keyUsed reports whether the answer says that a message with the same
+// idempotency key was sent before, with another content, or is being sent now.
+func keyUsed(answer []byte) bool {
+	var decoded struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(answer, &decoded) != nil {
+		return false
+	}
+	return decoded.Name == "invalid_idempotent_request" || decoded.Name == "concurrent_idempotent_requests"
 }
 
 // Settings are Vapor's variable names.

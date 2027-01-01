@@ -43,6 +43,7 @@ type planAPI struct {
 	user   uuid.UUID
 	token  string
 	checks atomic.Int32 // achievement checks for the user
+	box    outbox
 
 	feature goalplanning.Feature
 }
@@ -73,7 +74,7 @@ func newPlanAPIQuoting(t *testing.T, quotes goalplanning.Quoter, rates fx.Rates,
 	a := &planAPI{env: &env{t: t}}
 	a.at(setUpDay)
 	a.feature = goalplanning.Feature{
-		Quotes: quotes, Rates: rates, Now: func() time.Time { return *a.now.Load() },
+		Quotes: quotes, Rates: rates, Now: func() time.Time { return *a.now.Load() }, Mailer: &a.box,
 		ScheduleAchievementCheck: func(user uuid.UUID) {
 			if user == a.user {
 				a.checks.Add(1)

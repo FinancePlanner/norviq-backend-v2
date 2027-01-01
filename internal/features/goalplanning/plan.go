@@ -347,6 +347,7 @@ func (s *service) planFrom(ctx context.Context, b *planBasis, changes []planGoal
 		LeftOut:           leftOut,
 		TypicalMonth:      typicalMonthDTO(typical),
 		YearlyCosts:       costs,
+		yearly:            yearly,
 	}
 	if real.income == nil {
 		out.Needs = append(out.Needs, needIncome)

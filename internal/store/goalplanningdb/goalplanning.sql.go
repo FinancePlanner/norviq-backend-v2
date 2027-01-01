@@ -254,6 +254,22 @@ func (q *Queries) GetOwnedSuggestion(ctx context.Context, arg GetOwnedSuggestion
 	return i, err
 }
 
+const getUserEmailForMail = `-- name: GetUserEmailForMail :one
+SELECT email, email_verified_at FROM users WHERE id = $1
+`
+
+type GetUserEmailForMailRow struct {
+	Email           string
+	EmailVerifiedAt *time.Time
+}
+
+func (q *Queries) GetUserEmailForMail(ctx context.Context, id uuid.UUID) (GetUserEmailForMailRow, error) {
+	row := q.db.QueryRow(ctx, getUserEmailForMail, id)
+	var i GetUserEmailForMailRow
+	err := row.Scan(&i.Email, &i.EmailVerifiedAt)
+	return i, err
+}
+
 const insertAdjustmentDraft = `-- name: InsertAdjustmentDraft :exec
 INSERT INTO financial_goal_adjustment_drafts (id, suggestion_id, user_id, destination, payload, created_at)
 VALUES ($1, $2, $3, $4, $5, $6)

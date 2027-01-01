@@ -10292,6 +10292,44 @@ paths:
         '404': { description: No goal of the caller has one of the ids }
         '409': { description: "`settings.currency` was sent and is not the currency of the plan, which has saved settings or a display currency the user chose. Load the plan again." }
         '422': { description: "A value is out of range, a target date is not in the future, `targetAmount` was sent for a debt, or `confirmIncome` without `monthlyIncome`. Or nothing is saved yet and `settings.currency` is not supported." }
+  /v1/financial-goals/plan/workbook:
+    parameters:
+      - { name: lang, in: query, required: false, description: Language of the file, schema: { type: string, enum: [en, pt-PT], default: en } }
+    get:
+      operationId: downloadMoneyPlanWorkbook
+      tags: [GoalPlanning]
+      summary: The plan as a spreadsheet with live formulas
+      description: >
+        The figures are those of `/v1/financial-goals/plan`. The sheet pays the goal with the nearest date
+        first and counts no interest, so after a change it can differ a little from the plan. Requires
+        `goals:read`. At most 30 a minute.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: The file, content: { application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: { schema: { type: string, format: binary } } } }
+        '401': { description: Unauthorized }
+        '403': { description: Token lacks the required scope }
+        '422': { description: "`lang` is not one of the languages" }
+        '429': { description: Too many requests }
+  /v1/financial-goals/plan/workbook/email:
+    parameters:
+      - { name: lang, in: query, required: false, description: Language of the mail and the file, schema: { type: string, enum: [en, pt-PT], default: en } }
+    post:
+      operationId: emailMoneyPlanWorkbook
+      tags: [GoalPlanning]
+      summary: Send the spreadsheet to the address of the account
+      description: >
+        Takes no body, and sends to no other address. Only for the signed-in user: access and OAuth tokens
+        are refused. At most 5 a day. Asking again within a minute, in the same language, does not send a
+        second mail.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Sent }
+        '401': { description: Unauthorized }
+        '403': { description: Not the session of a signed-in user }
+        '409': { description: The address of the account is not confirmed }
+        '422': { description: "`lang` is not one of the languages" }
+        '429': { description: Too many requests }
+        '503': { description: The mail service refused the message }
   /v1/financial-goals/plan/settings:
     put:
       operationId: saveMoneyPlanSettings

@@ -63,6 +63,8 @@ type Plan struct {
 	LeftOut           []LeftOutGoal `json:"leftOut"`
 	TypicalMonth      *TypicalMonth `json:"typicalMonth"`
 	YearlyCosts       []YearlyCost  `json:"yearlyCosts"`
+
+	yearly []yearlyCost // YearlyCosts in Currency, without those that have no rate
 }
 
 // RealNumber is what is left in an average month. FutureYou and

@@ -137,6 +137,7 @@ type workbookText struct {
 	fixedNote, disclaimer                                                       string
 	monthsUsed, otherPillars, converted, goalsLeftOut, costsLeftOut, sideBySide string
 	parked                                                                      string
+	mailSubject, mailBody                                                       string
 	signAfter                                                                   bool // the currency comes after the number
 }
 
@@ -166,6 +167,11 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		costsLeftOut: "Yearly costs not in the list, because an exchange rate is missing: %d.",
 		sideBySide:   "In Norviq your goals share the money side by side. This sheet pays the nearest date first, so its figures can differ.",
 		parked:       "Parked goals are not in this file.",
+		mailSubject:  "Your goals as a spreadsheet",
+		mailBody: "Hello,\n\nHere is the spreadsheet with your goals that you asked for in Norviq. Change the cream cells to see what " +
+			"another price, date or amount does. What you change stays in the file: it does not change your plan in Norviq.\n\n" +
+			"You did not ask for it? Then someone else may be signed in to your account. Change your password in the settings.\n\n" +
+			"General information, not financial advice.\n\nNorviq\n",
 	},
 	workbookPortuguese: {
 		sheet: "Objetivos", title: "Quanto custam os seus objetivos por mês", subtitle: "Preencha as células creme. O resto calcula-se sozinho.",
@@ -192,7 +198,12 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		costsLeftOut: "Custos anuais fora da lista, por faltar uma taxa de câmbio: %d.",
 		sideBySide:   "No Norviq, os seus objetivos partilham o dinheiro ao mesmo tempo. Esta folha paga primeiro a data mais próxima, por isso os valores podem ser diferentes.",
 		parked:       "Os objetivos em espera não estão neste ficheiro.",
-		signAfter:    true,
+		mailSubject:  "Os seus objetivos numa folha de cálculo",
+		mailBody: "Olá,\n\nAqui está a folha de cálculo com os seus objetivos que pediu no Norviq. Mude as células creme para ver o efeito de " +
+			"outro preço, outra data ou outro valor. O que mudar fica no ficheiro: não altera o seu plano no Norviq.\n\n" +
+			"Não fez este pedido? Então outra pessoa pode ter entrado na sua conta. Mude a palavra-passe nas definições.\n\n" +
+			"Informação geral, não é aconselhamento financeiro.\n\nNorviq\n",
+		signAfter: true,
 	},
 }
 

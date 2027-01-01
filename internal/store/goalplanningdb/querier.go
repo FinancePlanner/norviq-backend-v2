@@ -41,6 +41,7 @@ type Querier interface {
 	// that category and outside Future You. The pillar is compared the way
 	// expenses.ParsePillar reads it: letters and digits only, in any case.
 	GetTypicalBudget(ctx context.Context, arg GetTypicalBudgetParams) (GetTypicalBudgetRow, error)
+	GetUserEmailForMail(ctx context.Context, id uuid.UUID) (GetUserEmailForMailRow, error)
 	InsertAdjustmentDraft(ctx context.Context, arg InsertAdjustmentDraftParams) error
 	InsertAllocation(ctx context.Context, arg InsertAllocationParams) error
 	InsertCategoryLink(ctx context.Context, arg InsertCategoryLinkParams) error

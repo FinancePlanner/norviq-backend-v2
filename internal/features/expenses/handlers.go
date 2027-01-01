@@ -581,12 +581,23 @@ type reportsOverviewResponse struct {
 	CashFlow              []ReportsCashFlowPointResponse  `json:"cashFlow"`
 }
 
+// withinOneMonth is true when both days are given and lie in the same month.
+func withinOneMonth(from, to *time.Time) bool {
+	return from != nil && to != nil && from.Year() == to.Year() && from.Month() == to.Month()
+}
+
+// getReportsOverview counts as a report, except for the days of one month:
+// that is what Today asks for each time it opens.
 func (h *handlers) getReportsOverview(c *echo.Context) error {
-	s, err := h.countReport(c)
+	from, to := queryDay(c, "from"), queryDay(c, "to")
+	session := h.countReport
+	if withinOneMonth(from, to) {
+		session = auth.Require
+	}
+	s, err := session(c)
 	if err != nil {
 		return err
 	}
-	from, to := queryDay(c, "from"), queryDay(c, "to")
 	ctx := c.Request().Context()
 	parts, err := h.overview.PortfolioOverview(ctx, h.d.DB, s.UserID)
 	if err != nil {

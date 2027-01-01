@@ -3,6 +3,7 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -11,16 +12,33 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"norviq-api/internal/platform/cache"
 )
 
 // DefaultFinnhubBaseURL is FinnhubMarketDataProvider's default base URL.
 const DefaultFinnhubBaseURL = "https://finnhub.io/api/v1"
 
+const (
+	finnhubCandlePath = "/stock/candle"
+	// finnhubNoHistoryKey marks that the plan has no price history.
+	finnhubNoHistoryKey = "finnhub:restricted:v1:" + finnhubCandlePath
+	finnhubNoHistoryTTL = 86400
+)
+
+// errFinnhubForbidden is Finnhub's 403: the plan does not cover the resource.
+// A wrong key is a 401.
+var errFinnhubForbidden = errors.New("finnhub: not covered by the plan")
+
 // Finnhub is FinnhubMarketDataProvider.
+//
+// Price history outside the plan is asked for once a day. After an upgrade of
+// the plan, delete finnhubNoHistoryKey or wait a day.
 type Finnhub struct {
 	BaseURL         string
 	APIKey          string
 	DefaultCurrency string
+	Cache           cache.Cache
 	Client          *http.Client
 	Logger          *slog.Logger
 }
@@ -95,13 +113,23 @@ func (f *Finnhub) History(ctx context.Context, rawSymbol string, from, to *time.
 	if from != nil {
 		effectiveFrom = *from
 	}
+	var noHistory bool
+	if f.Cache != nil && f.Cache.Get(ctx, finnhubNoHistoryKey, &noHistory) {
+		currency, currencyKnown := f.quoteCurrency(ctx, symbol)
+		return History{Symbol: symbol, Currency: currency, CurrencyKnown: currencyKnown, Bars: []PriceBar{}}, nil
+	}
 	var payload finnhubCandlePayload
-	fetchErr := f.fetchJSON(ctx, "/stock/candle", [][2]string{
+	fetchErr := f.fetchJSON(ctx, finnhubCandlePath, [][2]string{
 		{"symbol", symbol},
 		{"resolution", "D"},
 		{"from", strconv.FormatInt(effectiveFrom.Unix(), 10)},
 		{"to", strconv.FormatInt(effectiveTo.Unix(), 10)},
 	}, &payload)
+	// The same 403 answers for a foreign symbol alone on a plan that has US
+	// history, so only a US listing says that there is none.
+	if f.Cache != nil && IsUSListing(symbol) && errors.Is(fetchErr, errFinnhubForbidden) {
+		f.Cache.Set(ctx, finnhubNoHistoryKey, true, finnhubNoHistoryTTL)
+	}
 	currency, currencyKnown := f.quoteCurrency(ctx, symbol)
 	if fetchErr != nil {
 		f.logger().Warn("Finnhub history request failed. Falling back to empty history array.", "symbol", symbol, "error", fetchErr)
@@ -276,7 +304,11 @@ func (f *Finnhub) fetchJSON(ctx context.Context, path string, query [][2]string,
 	case http.StatusNotFound:
 		return notFound("Finnhub resource not found for " + path + ".")
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return badGateway("Finnhub rejected the request. Check FINNHUB_API_KEY.")
+		rejected := badGateway("Finnhub rejected the request. Check FINNHUB_API_KEY.")
+		if resp.status == http.StatusForbidden {
+			rejected.Err = errFinnhubForbidden
+		}
+		return rejected
 	case http.StatusTooManyRequests:
 		retryAfter := 30
 		if v, err := strconv.Atoi(resp.header.Get("Retry-After")); err == nil {

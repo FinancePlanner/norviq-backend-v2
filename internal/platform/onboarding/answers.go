@@ -23,8 +23,10 @@ var (
 	answerGoals = []string{
 		// iOS OnboardingGoal
 		"trackEverything", "seeWhereMoneyGoes", "planLongTerm", "saveSpendSmarter", "getSeriousAboutPortfolio", "justLooking",
+		"saveForSomething",
 		// web questionnaire
 		"build_wealth", "track_portfolio", "control_spending", "replace_spreadsheets",
+		"save_for_something",
 	}
 	answerPainPoints = []string{
 		// iOS OnboardingPainPoint
@@ -169,6 +171,9 @@ var goalGuidedStartOrder = map[string][]string{
 	"control_spending":  {StepSetBudget, StepAddHolding, StepSetGoal},
 	// saving toward something: the budget, then what it is for.
 	"saveSpendSmarter": {StepSetBudget, StepSetGoal, StepAddHolding},
+	// saving for one thing: the goal first, then the budget that pays for it.
+	"saveForSomething":   {StepSetGoal, StepSetBudget, StepAddHolding},
+	"save_for_something": {StepSetGoal, StepSetBudget, StepAddHolding},
 	// a long-term target: the goal first.
 	"planLongTerm": {StepSetGoal, StepAddHolding, StepSetBudget},
 	"build_wealth": {StepSetGoal, StepAddHolding, StepSetBudget},

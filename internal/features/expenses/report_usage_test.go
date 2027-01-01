@@ -22,36 +22,43 @@ func reportsUsed(t *testing.T, e *env, userID uuid.UUID) int {
 	return n
 }
 
-// Budget asks for the month summaries and the suggestions each time it opens.
-// Neither uses up the free plan's reports, and both answer when none are left.
+// Budget asks for the month summaries, the year summaries and the suggestions
+// each time it opens. None of them uses up the free plan's reports, and all
+// answer when none are left. The reports overview still counts.
 func TestBudgetDoesNotUseTheFreeReports(t *testing.T) {
-	e := &env{app: testutil.NewApp(t, []server.Feature{Feature{Entitlements: &entitlements.Config{}}}), t: t}
+	e := &env{app: testutil.NewApp(t, []server.Feature{Feature{
+		Entitlements: &entitlements.Config{},
+		Overview:     func(*server.Deps) OverviewSource { return StatisticsOverview{} },
+	}}), t: t}
 	token, userID := e.user()
-	budget := []string{
-		"/v1/reports/expenses",
-		"/v1/reports/expenses?granularity=month&from=2027-01-01&to=2027-01-31",
-		"/v1/reports/suggestions",
+	openBudget := func() {
+		t.Helper()
+		for _, path := range []string{
+			"/v1/reports/expenses",
+			"/v1/reports/expenses?granularity=month&from=2027-01-01&to=2027-01-31",
+			"/v1/reports/expenses?granularity=year",
+			"/v1/reports/suggestions",
+		} {
+			e.do(http.MethodGet, path, token, nil, http.StatusOK)
+		}
 	}
-	for _, path := range budget {
-		e.do(http.MethodGet, path, token, nil, http.StatusOK)
-	}
+	openBudget()
 	if n := reportsUsed(t, e, userID); n != 0 {
 		t.Fatalf("opening Budget used %d reports, want 0", n)
 	}
 
+	e.do(http.MethodGet, "/v1/reports/overview", token, nil, http.StatusOK)
+	if n := reportsUsed(t, e, userID); n != 1 {
+		t.Fatalf("the overview used %d reports, want 1", n)
+	}
+
 	limit := *entitlements.FreeLimits.Limit(entitlements.FeatureReportGenerations)
-	for i := range limit {
-		e.do(http.MethodGet, "/v1/reports/expenses?granularity=year", token, nil, http.StatusOK)
-		if n := reportsUsed(t, e, userID); n != i+1 {
-			t.Fatalf("after %d yearly reports the count is %d", i+1, n)
-		}
+	if _, err := e.app.Deps.DB.Exec(t.Context(),
+		`UPDATE usage_counters SET report_generation_count = $2 WHERE user_id = $1`, userID, limit); err != nil {
+		t.Fatal(err)
 	}
-	if r := e.app.Do(http.MethodGet, "/v1/reports/expenses?granularity=year", token, nil); r.Status < 400 {
-		t.Fatalf("yearly report %d: status %d, want a refusal", limit+1, r.Status)
-	}
-	for _, path := range budget {
-		e.do(http.MethodGet, path, token, nil, http.StatusOK)
-	}
+	e.do(http.MethodGet, "/v1/reports/overview", token, nil, http.StatusForbidden)
+	openBudget()
 	if n := reportsUsed(t, e, userID); n != limit {
 		t.Fatalf("the count is %d, want %d", n, limit)
 	}

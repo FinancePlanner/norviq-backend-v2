@@ -111,7 +111,8 @@ func (h *handler) sendWorkbook(c *echo.Context, userID uuid.UUID, address string
 		return httpx.Abort(http.StatusConflict, "You asked for this file a moment ago. Try again in a minute.")
 	}
 	if err != nil {
-		return err
+		h.d.Logger.Error("goals workbook not sent", "error", err)
+		return httpx.Abort(http.StatusServiceUnavailable, "Unable to send email right now.")
 	}
 	return c.NoContent(http.StatusNoContent)
 }

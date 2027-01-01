@@ -10302,8 +10302,8 @@ paths:
       description: >
         The amounts are those of `/v1/financial-goals/plan`. The sheet pays the goal with the nearest date
         first and counts no interest. So what it says about goals being on time can differ from the plan
-        when the money is shared side by side, or does not cover the fixed amounts. It then has a note
-        that says so. Requires
+        when the money is shared side by side, and in rare cases otherwise, mostly when it does not cover
+        the fixed amounts. The file then has a note. Requires
         `goals:read`. At most 30 a minute.
       security: [{ bearerAuth: [] }]
       responses:
@@ -10321,8 +10321,9 @@ paths:
       summary: Send the spreadsheet to the address of the account
       description: >
         Takes no body, and sends to no other address. Only for the signed-in user: access and OAuth tokens
-        are refused. At most 5 a day. Asking again within a minute, in the same language, does not send a
-        second mail. Mails that the address or `lang` rule out do not count.
+        are refused. At most 5 a day. Asking again within the same minute, in the same language, does not
+        send a second mail, but counts. So does a failure of the mail service. Requests refused for the
+        address or `lang` do not count.
       security: [{ bearerAuth: [] }]
       responses:
         '204': { description: Sent }
@@ -10331,7 +10332,7 @@ paths:
         '409': { description: "The address of the account is not confirmed, or another version of the file was sent less than a minute ago. `reason` says which, and nothing was sent." }
         '422': { description: "`lang` is not one of the languages" }
         '429': { description: Too many requests }
-        '503': { description: The mail service refused the message }
+        '503': { description: The mail service refused the message or cannot be reached }
   /v1/financial-goals/plan/settings:
     put:
       operationId: saveMoneyPlanSettings

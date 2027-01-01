@@ -3,6 +3,7 @@ package goalplanning_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -241,6 +242,8 @@ func TestWorkbookConvertsYearlyCosts(t *testing.T) {
 func TestWorkbookEmailNotSent(t *testing.T) {
 	a, box := mailedPlanAPI(t)
 	box.err = httpx.Abort(http.StatusServiceUnavailable, "Unable to send email right now.")
+	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusServiceUnavailable, "Unable to send email right now.")
+	box.err = errors.New("no route to host")
 	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusServiceUnavailable, "Unable to send email right now.")
 	box.err = mailer.ErrKeyUsed
 	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusConflict, "Try again in a minute.")

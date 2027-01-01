@@ -88,7 +88,7 @@ func (w *openedWorkbook) wantRecalculated() int {
 	}
 	formulas := 0
 	for row := 1; row <= len(rows); row++ {
-		for column := 'A'; column <= 'S'; column++ {
+		for column := 'A'; column <= 'T'; column++ {
 			cell := fmt.Sprintf("%c%d", column, row)
 			formula := w.formula(cell)
 			if formula == "" {
@@ -188,6 +188,17 @@ func TestWorkbookLargeEarlyGoal(t *testing.T) {
 	p := examplePlan()
 	p.Goals[0].TargetAmountInPlanCurrency, p.Goals[1].TargetAmountInPlanCurrency = 20000, 5000
 	openPlan(t, p, nil, workbookEnglish).wantStored(map[string]string{"B5": "1666.67"})
+}
+
+// A goal from before the plan is late, however much money there is.
+func TestWorkbookPassedDateWithEnoughMoney(t *testing.T) {
+	p := examplePlan()
+	p.Goals[0].TargetAmountInPlanCurrency, p.Goals[0].TargetMonth = 300, "2026-12"
+	p.Goals[1].TargetMonth, p.Goals[1].Complete = "2026-11", true
+	p.Goals = append(p.Goals, PlanGoal{Name: "On its way", TargetAmountInPlanCurrency: 900, TargetMonth: "2026-12", fixed: true})
+	w := openPlan(t, p, nil, workbookEnglish)
+	w.wantStored(map[string]string{"B5": "300", "I27": "Late", "I28": "Done", "I29": "Late"})
+	w.wantRecalculated()
 }
 
 func TestWorkbookPassedDate(t *testing.T) {
@@ -503,7 +514,7 @@ func TestWorkbookSaysWhenThePlanHasAnotherAnswer(t *testing.T) {
 		t.Error("the sheet has the same answers")
 	}
 	p.Goals[1].Late = &no
-	if text := openPlan(t, p, nil, workbookEnglish).notes(); !strings.Contains(text, `another answer to "On time?": Renovation.`) {
+	if text := openPlan(t, p, nil, workbookEnglish).notes(); !strings.Contains(text, `another answer to "On time?" for: Renovation.`) {
 		t.Errorf("nothing says it in\n%s", text)
 	}
 }
@@ -572,6 +583,9 @@ func TestWorkbookMatchesThePlan(t *testing.T) {
 	late, other := 0, 0
 	for n := range 5_000 {
 		goals := randomPlan(r)
+		if n%4 == 0 {
+			goals[0].months = 1
+		}
 		need := planNeed(goals, nearestFirst)
 		// Near the need, and well away from the cent the sheet rounds to.
 		available := math.Round(need * (0.3 + r.Float64()))
@@ -579,6 +593,12 @@ func TestWorkbookMatchesThePlan(t *testing.T) {
 			available += 2
 		}
 		in := inputOf(goals, monthNamed("2027-01"), available)
+		// A date that has passed is due in the first month.
+		for i := range goals {
+			if goals[i].months == 1 && r.IntN(2) == 0 {
+				in.goals[i].month -= calendarMonth(1 + r.IntN(30))
+			}
+		}
 		rows := in.goalFigures()
 		f := in.figures(rows)
 		if math.Abs(*f.need-need) > 0.05 {
@@ -592,7 +612,7 @@ func TestWorkbookMatchesThePlan(t *testing.T) {
 		}
 		for i := range goals {
 			want := "On time"
-			if isLate(i) {
+			if isLate(i) || rows[i].passed {
 				want = "Late"
 				late++
 			}

@@ -329,7 +329,7 @@ func (f *workbookFile) sheetXML() string {
 	return out.String()
 }
 
-// bytes is the file. It is stored without compression and without a time, so
+// bytes is the file. It is stored without compression and with a fixed date, so
 // the same sheet is always the same file, whatever made it.
 func (f *workbookFile) bytes() ([]byte, error) {
 	sheet := f.sheetXML() // numbers the styles
@@ -362,6 +362,7 @@ func (f *workbookFile) bytes() ([]byte, error) {
 		size := uint64(len(content))
 		w, err := z.CreateRaw(&zip.FileHeader{
 			Name: part.name, Method: zip.Store, CRC32: crc32.ChecksumIEEE(content), CompressedSize64: size, UncompressedSize64: size,
+			CreatorVersion: 20, ReaderVersion: 20, ModifiedDate: 0x21, // the first day there is
 		})
 		if err != nil {
 			return nil, err

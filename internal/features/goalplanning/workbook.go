@@ -63,6 +63,9 @@ func planWorkbook(p *Plan, costs []yearlyCost, costsLeftOut int, language workbo
 			in.notes = append(in.notes, fmt.Sprintf(t.monthsUsed, used))
 		}
 	}
+	if extra := real.YearlyCostsNotInSpending; extra != nil && *extra >= enoughNoise && in.months == len(real.MonthsUsed) {
+		in.notes = append(in.notes, t.costsAdded)
+	}
 	months := float64(in.months)
 	if real.MonthlyIncome != nil {
 		income := *real.MonthlyIncome * months
@@ -119,7 +122,7 @@ func planWorkbook(p *Plan, costs []yearlyCost, costsLeftOut int, language workbo
 }
 
 // answeredOtherwise is the goals that are late here and on time in the plan, or
-// the other way round. It happens when the money does not cover the fixed
+// the other way round. It happens mostly when the money does not cover the fixed
 // amounts.
 func (in *workbookInput) answeredOtherwise(p *Plan, t *workbookText) []string {
 	rows := in.goalFigures()
@@ -185,7 +188,7 @@ type workbookText struct {
 	fixedNote, disclaimer                                                       string
 	monthsUsed, otherPillars, converted, goalsLeftOut, costsLeftOut, sideBySide string
 	parked                                                                      string
-	rowsNote, otherAnswer, more, fixedError                                     string
+	rowsNote, otherAnswer, more, fixedError, costsAdded                         string
 	mailSubject, mailBody                                                       string
 	signAfter                                                                   bool // the currency comes after the number
 }
@@ -202,21 +205,22 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		startHead: "When the plan starts", firstMonth: "First month (1 to 12)", year: "Year",
 		hint:      "A goal late or short? Change its price, its date, or the extra money above.",
 		costsHead: "Costs that come once a year",
-		goalsHead: "Your goals", goalsNote: "All your money goes to the goal with the nearest date first.",
+		goalsHead: "Your goals", goalsNote: "Fixed amounts come first. The rest goes to the goal with the nearest date.",
 		goal: "Goal", price: "Price", saved: "Saved so far", month: "Month", goalYear: "Year", fixed: "Fixed amount a month",
 		monthly: "A month, on its own", onTimeHead: "On time?", onTime: "On time", late: "Late", done: "Done",
-		monthError: "Write a month from 1 to 12.", yearError: "Write a year like 2029.", amountError: "Write an amount, without a minus.",
+		monthError: "Write a number from 1 to 12.", yearError: "Write a year like 2029.", amountError: "Write an amount, without a minus.",
 		fixedError: "Write an amount above 0, or leave it empty for plain savings.",
-		fixedNote: "Fixed amount: what an invested goal or savings with interest take every month, or what you pay on a debt on top of its minimum payment. " +
+		fixedNote: "Fixed amount: what an invested goal or savings with interest takes every month, or what you pay on a debt on top of its minimum payment. " +
 			"Leave it empty for plain savings. A new price or date does not change it. This sheet counts whole months and no interest, so Norviq can differ a little.",
+		costsAdded:   "What you spent includes yearly costs from the list that were not in your recorded spending.",
 		rowsNote:     "Only the goals in the table count. A row you add yourself has no formulas.",
-		otherAnswer:  "Your money does not cover your fixed amounts. For these goals Norviq therefore has another answer to \"On time?\":",
+		otherAnswer:  "With the figures Norviq put in this file, it has another answer to \"On time?\" for:",
 		more:         "and %d more",
 		disclaimer:   "General information, not financial advice.",
-		monthsUsed:   "Your real number rests on %d of the last 12 months, the ones with spending.",
+		monthsUsed:   "Your spending comes from %d of the last 12 months: the ones Norviq could use.",
 		otherPillars: "Fundamentals also holds the budget groups you added yourself.",
 		converted:    "Amounts in other currencies were converted at the latest exchange rate.",
-		goalsLeftOut: "Not in this file, because a price or an exchange rate is missing or an amount is too large:",
+		goalsLeftOut: "Not in this file, because a market price or an exchange rate is missing or an amount is too large:",
 		costsLeftOut: "Yearly costs not in the list, because an exchange rate is missing: %d.",
 		sideBySide:   "In Norviq your goals share the money side by side. This sheet pays the nearest date first, so its figures can differ.",
 		parked:       "Parked goals are not in this file.",
@@ -232,26 +236,27 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		realHead: "O que tem mesmo", income: "Dinheiro recebido, após impostos", spending: "O que gastou nos mesmos meses",
 		months: "Quantos meses foram", left: "O que sobrou", guess: "O seu palpite, por mês", real: "O que sobra mesmo, por mês",
 		toGuess: "Face ao seu palpite", extra: "Dinheiro extra que vai libertar, por mês",
-		typicalHead: "Um mês típico", takeHome: "Salário líquido", fundamentals: "Essenciais", fun: "Lazer", seemsLeft: "Parece sobrar",
+		typicalHead: "Um mês típico", takeHome: "Salário líquido", fundamentals: "Fundamentais", fun: "Lazer", seemsLeft: "Parece sobrar", //nolint:misspell // Portuguese
 		gap: "Custos anuais e imprevistos", listed: "Dos quais na lista abaixo", unknown: "Por identificar",
 		startHead: "Quando começa o plano", firstMonth: "Primeiro mês (1 a 12)", year: "Ano",
 		hint:      "Um objetivo atrasado? Mude o preço, a data ou o dinheiro extra acima.",
 		costsHead: "Custos que surgem uma vez por ano",
-		goalsHead: "Os seus objetivos", goalsNote: "Todo o dinheiro vai primeiro para o objetivo com a data mais próxima.",
+		goalsHead: "Os seus objetivos", goalsNote: "Primeiro os valores fixos. O resto vai para o objetivo com a data mais próxima.",
 		goal: "Objetivo", price: "Preço", saved: "Já poupado", month: "Mês", goalYear: "Ano", fixed: "Valor fixo por mês",
 		monthly: "Por mês, sozinho", onTimeHead: "A tempo?", onTime: "A tempo", late: "Atrasado", done: "Concluído",
-		monthError: "Escreva um mês de 1 a 12.", yearError: "Escreva um ano como 2029.", amountError: "Escreva um valor, sem sinal menos.",
+		monthError: "Escreva um número de 1 a 12.", yearError: "Escreva um ano como 2029.", amountError: "Escreva um valor, sem sinal menos.",
 		fixedError:  "Escreva um valor acima de 0 ou deixe vazio para poupança simples.",
+		costsAdded:  "O que gastou inclui custos anuais da lista que não estavam nos gastos registados.",
 		rowsNote:    "Só contam os objetivos da tabela. Uma linha que acrescente não tem fórmulas.",
-		otherAnswer: "O seu dinheiro não cobre os valores fixos. Por isso, para estes objetivos o Norviq tem outra resposta a \"A tempo?\":",
+		otherAnswer: "Com os valores que o Norviq pôs neste ficheiro, a resposta dele a \"A tempo?\" é outra para:",
 		more:        "e mais %d",
 		fixedNote: "Valor fixo: o que um objetivo investido ou uma poupança com juros leva todos os meses, ou o que paga numa dívida além da prestação mínima. " +
 			"Deixe vazio para poupança simples. Um novo preço ou uma nova data não o altera. Esta folha conta meses inteiros e não conta juros, por isso o Norviq pode dar valores um pouco diferentes.",
 		disclaimer:   "Informação geral, não é aconselhamento financeiro.",
-		monthsUsed:   "O seu valor real baseia-se em %d dos últimos 12 meses, os que têm gastos registados.",
-		otherPillars: "Os Essenciais incluem também os grupos de orçamento que criou.",
+		monthsUsed:   "Os seus gastos vêm de %d dos últimos 12 meses: os que o Norviq pôde usar.",
+		otherPillars: "Os Fundamentais incluem também os grupos de orçamento que criou.", //nolint:misspell // Portuguese
 		converted:    "Os valores noutras moedas foram convertidos à taxa de câmbio mais recente.",
-		goalsLeftOut: "Fora deste ficheiro, por faltar um preço ou uma taxa de câmbio ou por um valor ser demasiado grande:",
+		goalsLeftOut: "Fora deste ficheiro, por faltar um preço de mercado ou uma taxa de câmbio ou por um valor ser demasiado grande:",
 		costsLeftOut: "Custos anuais fora da lista, por faltar uma taxa de câmbio: %d.",
 		sideBySide:   "No Norviq, os seus objetivos partilham o dinheiro ao mesmo tempo. Esta folha paga primeiro a data mais próxima, por isso os valores podem ser diferentes.",
 		parked:       "Os objetivos em espera não estão neste ficheiro.",
@@ -391,6 +396,7 @@ const coverNoise = 1e-9
 // order ranks the goals: by date, then by row.
 type goalFigures struct {
 	months, total, fixed, need, onTime, order float64
+	passed                                    bool // its date is before the first month
 	goalSums
 }
 
@@ -420,6 +426,7 @@ func (in *workbookInput) goalFigures() []goalFigures {
 	rows := make([]goalFigures, len(in.goals))
 	for i, g := range in.goals {
 		r := &rows[i]
+		r.passed = g.month < in.first
 		r.months = float64(max(1, int(g.month-in.first)+1))
 		r.order = r.months*orderStep + float64(i+1)
 		if g.fixed != nil {
@@ -451,6 +458,8 @@ func (t *workbookText) status(g *workbookGoal, r goalFigures, have *float64) str
 	switch {
 	case r.total == 0 && g.fixed == nil:
 		return t.done
+	case r.passed:
+		return t.late
 	case r.total == 0:
 		return t.onTime
 	case have == nil:
@@ -603,13 +612,22 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 		b.set('H', row, sheetCell{value: results[1], formula: formula(`IF(K#=0,"",IF(ISBLANK(G#),L#/K#,G#))`), style: amount})
 		b.set('I', row, sheetCell{
 			value: results[0], style: cellStyle{lines: linesBottom, bold: true, align: "right"},
-			formula: formula(`IF(K#=0,"",IF(L#=0,IF(ISBLANK(G#),"` + t.done + `","` + t.onTime + `"),IF($D$5="","",IF($D$5+0.005>=R#,"` + t.onTime + `","` + t.late + `"))))`),
+			formula: formula(`IF(K#=0,"",IF(IF(ISBLANK(G#),L#,1)=0,"` + t.done + `",IF(T#<1,"` + t.late + `",IF(L#=0,"` + t.onTime + `",IF($D$5="","",IF($D$5+0.005>=R#,"` + t.onTime + `","` + t.late + `"))))))`),
+		})
+		// The months to its date, below 1 when that has passed.
+		var toDate any = ""
+		if i < len(in.goals) {
+			toDate = float64(in.goals[i].month-in.first) + 1
+		}
+		b.set('T', row, sheetCell{
+			value: toDate, style: working,
+			formula: formula(fmt.Sprintf(`IF(OR(ISBLANK(C#),ISBLANK(F#),ISBLANK($D$%[1]d),ISBLANK($D$%[2]d)),"",(F#-$D$%[2]d)*12+IF(ISBLANK(E#),12,E#)-$D$%[1]d+1)`, rowLists, rowLists+1)),
 		})
 		for column, w := range map[byte]struct {
 			value   float64
 			formula string
 		}{
-			'K': {r.months, fmt.Sprintf(`IF(OR(ISBLANK(C#),ISBLANK(F#),ISBLANK($D$%[1]d),ISBLANK($D$%[2]d)),0,MAX(1,(F#-$D$%[2]d)*12+IF(ISBLANK(E#),12,E#)-$D$%[1]d+1))`, rowLists, rowLists+1)},
+			'K': {r.months, `IF(T#="",0,MAX(1,T#))`},
 			'L': {r.total, `IF(K#=0,0,IF(ISBLANK(G#),MAX(0,C#-D#),G#*K#))`},
 			'M': {r.fixed, `IF(OR(K#=0,ISBLANK(G#)),0,G#)`},
 			'N': {r.due, `SUMIF({S},"<="&S#,{L})`},
@@ -648,7 +666,7 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 			{'G', 'H', 14, false},
 			{'I', 'I', 13, false},
 			{'J', 'J', 2, false},
-			{'K', 'S', 9, true},
+			{'K', 'T', 9, true},
 		},
 		colors: []colorRule{
 			{"F5", `AND($F$5<>"",$F$5<-0.005)`, dxfLate},

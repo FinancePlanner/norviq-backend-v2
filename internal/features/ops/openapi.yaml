@@ -18914,7 +18914,8 @@ components:
         changePercent:
           type: number
           format: double
-      required: [symbol, company, latestPrice, changePercent]
+          description: Day change in percent, so 1.5 is 1.5%. Left out when it is not known.
+      required: [symbol, company, latestPrice]
     StockHistory:
       type: object
       properties:

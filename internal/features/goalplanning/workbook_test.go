@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -536,4 +538,23 @@ func TestWorkbookSameDate(t *testing.T) {
 	w := openPlan(t, p, nil, workbookEnglish)
 	w.wantStored(map[string]string{"B5": "833.33", "I27": "On time", "I28": "Late"})
 	w.wantRecalculated()
+}
+
+// The files people download are what the code writes now.
+func TestTemplateFilesAreCurrent(t *testing.T) {
+	files, err := BlankWorkbooks(TemplateYear)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Errorf("%d files", len(files))
+	}
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Error(err)
+		} else if !bytes.Equal(got, want) {
+			t.Errorf("%s is not what the code writes: run go run ./cmd/goals-template internal/features/goalplanning/testdata, and copy the files to the website", name)
+		}
+	}
 }

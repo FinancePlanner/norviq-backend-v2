@@ -122,6 +122,24 @@ func blankWorkbook(year int, language workbookLanguage) ([]byte, error) {
 	return in.file(workbookTexts[language])
 }
 
+// TemplateYear is the year in the empty spreadsheets of testdata, which anyone
+// can download from the website. To move on to the next year, change it, run
+// cmd/goals-template and copy the files to the website.
+const TemplateYear = 2027
+
+// BlankWorkbooks is the empty spreadsheet in every language, by file name.
+func BlankWorkbooks(year int) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	for language := range workbookTexts {
+		content, err := blankWorkbook(year, language)
+		if err != nil {
+			return nil, err
+		}
+		files["goals-template-"+string(language)+".xlsx"] = content
+	}
+	return files, nil
+}
+
 // workbookText is the sheet in one language.
 type workbookText struct {
 	sheet, title, subtitle                                                      string

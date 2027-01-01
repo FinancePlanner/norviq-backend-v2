@@ -204,10 +204,46 @@ func TestWorkbookEmailLimit(t *testing.T) {
 	}
 }
 
+// What was not sent because of the address or the language costs nothing.
+func TestWorkbookEmailLimitCountsMails(t *testing.T) {
+	a, _ := mailedPlanAPI(t)
+	a.exec(`UPDATE users SET email_verified_at = NULL WHERE id = $1`, a.user)
+	for range 6 {
+		expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusConflict, "")
+		expectStatus(t, a.Do(http.MethodPost, workbookEmailPath+"?lang=fr", a.token, nil), http.StatusUnprocessableEntity, "")
+	}
+	a.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, a.user)
+	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusNoContent, "")
+}
+
+func TestWorkbookIsNoReport(t *testing.T) {
+	a, _ := mailedPlanAPI(t)
+	expectStatus(t, a.Do(http.MethodGet, workbookPath, a.token, nil), http.StatusOK, "")
+	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusNoContent, "")
+	var counted int
+	if err := a.Deps.DB.QueryRow(context.Background(), `SELECT count(*) FROM usage_counters WHERE user_id = $1`, a.user).Scan(&counted); err != nil || counted != 0 {
+		t.Errorf("counted %d, %v", counted, err)
+	}
+}
+
+func TestWorkbookConvertsYearlyCosts(t *testing.T) {
+	a := newPlanAPI(t, "1.25")
+	a.save(map[string]any{"monthlyIncome": 1000, "monthlySpending": 800})
+	if r := a.Do(http.MethodPost, "/v1/yearly-costs", a.token, map[string]any{"name": "Flights", "amount": 100, "currency": "USD", "month": 6}); r.Status > 299 {
+		t.Fatalf("yearly cost: %d %s", r.Status, r.Body)
+	}
+	text := cells(t, a.Do(http.MethodGet, workbookPath, a.token, nil).Body)
+	if !strings.Contains(text, "Flights||6|€80") || !strings.Contains(text, "converted at the latest exchange rate") {
+		t.Errorf("not 80 euros in\n%s", text)
+	}
+}
+
 func TestWorkbookEmailNotSent(t *testing.T) {
 	a, box := mailedPlanAPI(t)
 	box.err = httpx.Abort(http.StatusServiceUnavailable, "Unable to send email right now.")
 	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusServiceUnavailable, "Unable to send email right now.")
+	box.err = mailer.ErrKeyUsed
+	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath, a.token, nil), http.StatusConflict, "Try again in a minute.")
 	box.err = nil
 	expectStatus(t, a.Do(http.MethodPost, workbookEmailPath+"?lang=fr", a.token, nil), http.StatusUnprocessableEntity, "")
 	a.exec(`UPDATE users SET email_verified_at = NULL WHERE id = $1`, a.user)

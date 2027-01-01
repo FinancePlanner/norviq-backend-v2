@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -33,10 +34,15 @@ type Message struct {
 	// Headers are extra message headers, e.g. List-Unsubscribe.
 	Headers     map[string]string
 	Attachments []Attachment
-	// IdempotencyKey, when set, makes sending again within a day a no-op: the
-	// mail service delivers one message per key. At most 256 characters.
+	// IdempotencyKey, when set, makes sending the same message again within a
+	// day a no-op. Another message with the key is ErrKeyUsed. At most 256
+	// characters.
 	IdempotencyKey string
 }
+
+// ErrKeyUsed means that the message was not sent, because another one with its
+// IdempotencyKey was.
+var ErrKeyUsed = errors.New("mailer: the idempotency key was used for another message")
 
 // Attachment is a file sent with a message.
 type Attachment struct {
@@ -124,9 +130,9 @@ func (r Resend) Send(ctx context.Context, m Message) error {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if m.IdempotencyKey != "" && resp.StatusCode == http.StatusConflict && keyUsed(raw) {
-		r.Logger.Info("resend.mail already sent", "recipient", RedactEmail(m.To),
+		r.Logger.Info("resend.mail key used", "recipient", RedactEmail(m.To),
 			"purpose", m.purposeOrGeneral(), "challenge_id", m.challengeOrNone())
-		return nil
+		return ErrKeyUsed
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		r.Logger.Error("resend.mail failed", "status", resp.StatusCode, "recipient", RedactEmail(m.To),
@@ -145,16 +151,14 @@ func (r Resend) Send(ctx context.Context, m Message) error {
 	return nil
 }
 
-// keyUsed reports whether the answer says that a message with the same
-// idempotency key was sent before, with another content, or is being sent now.
+// keyUsed reports whether the answer says that another message was sent with the
+// same idempotency key. The answer to a key whose message is still on its way
+// is a failure like any other: that message may not arrive.
 func keyUsed(answer []byte) bool {
 	var decoded struct {
 		Name string `json:"name"`
 	}
-	if json.Unmarshal(answer, &decoded) != nil {
-		return false
-	}
-	return decoded.Name == "invalid_idempotent_request" || decoded.Name == "concurrent_idempotent_requests"
+	return json.Unmarshal(answer, &decoded) == nil && decoded.Name == "invalid_idempotent_request"
 }
 
 // Settings are Vapor's variable names.

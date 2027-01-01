@@ -380,7 +380,7 @@ func TestWorkbookCurrency(t *testing.T) {
 }
 
 func TestWorkbookTextIsNeverAFormula(t *testing.T) {
-	names := []string{`=HYPERLINK("http://x","y")`, "+1", "-1", "@SUM(A1)", "<b>&amp; \"x\"</b>", "🎸 Guitarra", " spaces ", "two\nlines"}
+	names := []string{`=HYPERLINK("http://x","y")`, "+1", "-1", "@SUM(A1)", "<b>&amp; \"x\"</b>", "🎸 Guitarra", " spaces ", "two\nlines", "_x0041_"}
 	p := examplePlan()
 	p.Goals = nil
 	var costs []yearlyCost
@@ -420,6 +420,91 @@ func TestWorkbookThirtyGoals(t *testing.T) {
 	layout, err = openPlan(t, examplePlan(), nil, workbookEnglish).file.GetPageLayout("Goals")
 	if err != nil || *layout.FitToHeight != 1 || *layout.Size != 9 {
 		t.Errorf("the example does not fit on one A4 page: %+v, %v", layout, err)
+	}
+}
+
+// What reads the file as a stream needs the size of a part before its content.
+func TestWorkbookPartsHaveTheirSizeUpFront(t *testing.T) {
+	content, err := blankWorkbook(2027, workbookEnglish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range z.File {
+		if part.Flags&0x8 != 0 || part.Method != zip.Store {
+			t.Errorf("%s has the flags %x and the method %d", part.Name, part.Flags, part.Method)
+		}
+	}
+}
+
+func TestWorkbookLongNames(t *testing.T) {
+	long := strings.Repeat("é", 40_000)
+	p := examplePlan()
+	p.Goals[0].Name = long
+	for range 30 {
+		p.LeftOut = append(p.LeftOut, LeftOutGoal{Name: long})
+	}
+	w := openPlan(t, p, []yearlyCost{{long, 10, 1}}, workbookEnglish)
+	for _, cell := range []string{"B27", "F18"} {
+		if got := []rune(w.stored(cell)); len(got) != mostCharacters || got[len(got)-1] != '…' {
+			t.Errorf("%s has %d characters", cell, len(got))
+		}
+	}
+	if !strings.Contains(w.notes(), "and 25 more.") {
+		t.Error("nothing says how many goals are left out")
+	}
+	for row := 1; row < 60; row++ {
+		if height, err := w.file.GetRowHeight(w.sheet, row); err != nil || height > 409 {
+			t.Errorf("row %d is %v high, %v", row, height, err)
+		}
+	}
+}
+
+// Without a start or a number of months, nothing is known.
+func TestWorkbookEmptiedCells(t *testing.T) {
+	for cell, empty := range map[string][]string{"D10": {"D13", "D5", "H5", "I28"}, "D18": {"B5", "H5", "H28", "I28"}, "D19": {"B5", "H5", "H28", "I28"}} {
+		w := openPlan(t, examplePlan(), nil, workbookEnglish)
+		if err := w.file.SetCellValue(w.sheet, cell, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range empty {
+			if got := w.calculated(result); got != "" {
+				t.Errorf("without %s, %s is %q", cell, result, got)
+			}
+		}
+	}
+}
+
+func TestWorkbookFixedAmountIsNeverZero(t *testing.T) {
+	w := openPlan(t, examplePlan(), nil, workbookEnglish)
+	rules, err := w.file.GetDataValidations(w.sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if r.Sqref == "G27:G34" {
+			if r.Operator != "greaterThan" || r.Formula1 != "0" {
+				t.Errorf("the rule is %s %s", r.Operator, r.Formula1)
+			}
+			return
+		}
+	}
+	t.Error("no rule for the fixed amounts")
+}
+
+func TestWorkbookSaysWhenThePlanHasAnotherAnswer(t *testing.T) {
+	yes, no := true, false
+	p := examplePlan()
+	p.Goals[0].Late, p.Goals[1].Late = &no, &yes
+	if text := openPlan(t, p, nil, workbookEnglish).notes(); strings.Contains(text, "another answer") {
+		t.Error("the sheet has the same answers")
+	}
+	p.Goals[1].Late = &no
+	if text := openPlan(t, p, nil, workbookEnglish).notes(); !strings.Contains(text, `another answer to "On time?": Renovation.`) {
+		t.Errorf("nothing says it in\n%s", text)
 	}
 }
 

@@ -102,18 +102,48 @@ func planWorkbook(p *Plan, costs []yearlyCost, costsLeftOut int, language workbo
 		for i, g := range p.LeftOut {
 			names[i] = g.Name
 		}
-		in.notes = append(in.notes, t.goalsLeftOut+" "+strings.Join(names, ", ")+".")
+		in.notes = append(in.notes, t.goalsLeftOut+" "+t.list(names)+".")
 	}
 	if costsLeftOut > 0 {
 		in.notes = append(in.notes, fmt.Sprintf(t.costsLeftOut, costsLeftOut))
 	}
 	if p.FundingOrder != string(nearestFirst) {
 		in.notes = append(in.notes, t.sideBySide)
+	} else if names := in.answeredOtherwise(p, t); len(names) > 0 {
+		in.notes = append(in.notes, t.otherAnswer+" "+t.list(names)+".")
 	}
 	if len(p.Parked) > 0 {
 		in.notes = append(in.notes, t.parked)
 	}
 	return in.file(t)
+}
+
+// answeredOtherwise is the goals that are late here and on time in the plan, or
+// the other way round. It happens when the money does not cover the fixed
+// amounts.
+func (in *workbookInput) answeredOtherwise(p *Plan, t *workbookText) []string {
+	rows := in.goalFigures()
+	have := in.figures(rows).have
+	var names []string
+	for i := range p.Goals {
+		if late := p.Goals[i].Late; late != nil && have != nil && *late != (t.status(&in.goals[i], rows[i], have) == t.late) {
+			names = append(names, p.Goals[i].Name)
+		}
+	}
+	return names
+}
+
+// list is the first few names, and how many more there are.
+func (t *workbookText) list(names []string) string {
+	short := make([]string, 0, mostNames+1)
+	for i, name := range names {
+		if i == mostNames {
+			short = append(short, fmt.Sprintf(t.more, len(names)-mostNames))
+			break
+		}
+		short = append(short, shortened(name, nameCharacters))
+	}
+	return strings.Join(short, ", ")
 }
 
 // blankWorkbook is the sheet for someone to fill in, from January of year.
@@ -155,6 +185,7 @@ type workbookText struct {
 	fixedNote, disclaimer                                                       string
 	monthsUsed, otherPillars, converted, goalsLeftOut, costsLeftOut, sideBySide string
 	parked                                                                      string
+	rowsNote, otherAnswer, more, fixedError                                     string
 	mailSubject, mailBody                                                       string
 	signAfter                                                                   bool // the currency comes after the number
 }
@@ -175,8 +206,12 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		goal: "Goal", price: "Price", saved: "Saved so far", month: "Month", goalYear: "Year", fixed: "Fixed amount a month",
 		monthly: "A month, on its own", onTimeHead: "On time?", onTime: "On time", late: "Late", done: "Done",
 		monthError: "Write a month from 1 to 12.", yearError: "Write a year like 2029.", amountError: "Write an amount, without a minus.",
-		fixedNote: "Fixed amount: what an invested goal takes every month, or what you pay on a debt on top of its minimum payment. " +
-			"Leave it empty for plain savings. This sheet counts whole months and no interest, so Norviq can differ a little.",
+		fixedError: "Write an amount above 0, or leave it empty for plain savings.",
+		fixedNote: "Fixed amount: what an invested goal or savings with interest take every month, or what you pay on a debt on top of its minimum payment. " +
+			"Leave it empty for plain savings. A new price or date does not change it. This sheet counts whole months and no interest, so Norviq can differ a little.",
+		rowsNote:     "Only the goals in the table count. A row you add yourself has no formulas.",
+		otherAnswer:  "Your money does not cover your fixed amounts. For these goals Norviq therefore has another answer to \"On time?\":",
+		more:         "and %d more",
 		disclaimer:   "General information, not financial advice.",
 		monthsUsed:   "Your real number rests on %d of the last 12 months, the ones with spending.",
 		otherPillars: "Fundamentals also holds the budget groups you added yourself.",
@@ -206,8 +241,12 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		goal: "Objetivo", price: "Preço", saved: "Já poupado", month: "Mês", goalYear: "Ano", fixed: "Valor fixo por mês",
 		monthly: "Por mês, sozinho", onTimeHead: "A tempo?", onTime: "A tempo", late: "Atrasado", done: "Concluído",
 		monthError: "Escreva um mês de 1 a 12.", yearError: "Escreva um ano como 2029.", amountError: "Escreva um valor, sem sinal menos.",
-		fixedNote: "Valor fixo: o que um objetivo investido leva todos os meses, ou o que paga numa dívida além da prestação mínima. " +
-			"Deixe vazio para poupança simples. Esta folha conta meses inteiros e não conta juros, por isso o Norviq pode dar valores um pouco diferentes.",
+		fixedError:  "Escreva um valor acima de 0 ou deixe vazio para poupança simples.",
+		rowsNote:    "Só contam os objetivos da tabela. Uma linha que acrescente não tem fórmulas.",
+		otherAnswer: "O seu dinheiro não cobre os valores fixos. Por isso, para estes objetivos o Norviq tem outra resposta a \"A tempo?\":",
+		more:        "e mais %d",
+		fixedNote: "Valor fixo: o que um objetivo investido ou uma poupança com juros leva todos os meses, ou o que paga numa dívida além da prestação mínima. " +
+			"Deixe vazio para poupança simples. Um novo preço ou uma nova data não o altera. Esta folha conta meses inteiros e não conta juros, por isso o Norviq pode dar valores um pouco diferentes.",
 		disclaimer:   "Informação geral, não é aconselhamento financeiro.",
 		monthsUsed:   "O seu valor real baseia-se em %d dos últimos 12 meses, os que têm gastos registados.",
 		otherPillars: "Os Essenciais incluem também os grupos de orçamento que criou.",
@@ -269,6 +308,10 @@ const (
 	mostGoalsOnePage = 20
 	// noteCharacters is about what fits on one line across the page.
 	noteCharacters = 115
+	highestRow     = 409 // points, the most a spreadsheet takes
+	// Names in a note.
+	mostNames      = 5
+	nameCharacters = 60
 )
 
 // result is a calculated value as the cell stores it: nothing when it is not
@@ -494,7 +537,7 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 	left(rowMonths, t.months, label, sheetCell{value: float64(in.months), style: inputNumber})
 	left(rowLeft, t.left, label, sheetCell{value: result(f.left), formula: `IF(OR(ISBLANK(D8),ISBLANK(D9)),"",D8-D9)`, style: amount})
 	left(rowGuess, t.guess, label, sheetCell{value: entry(in.guess), style: inputAmount})
-	left(rowReal, t.real, labelBold, sheetCell{value: result(f.real), formula: `IF(D11="","",D11/MAX(1,D10))`, style: amountBold})
+	left(rowReal, t.real, labelBold, sheetCell{value: result(f.real), formula: `IF(OR(D11="",ISBLANK(D10)),"",D11/MAX(1,D10))`, style: amountBold})
 	left(rowToGuess, t.toGuess, label, sheetCell{value: result(f.toGuess), formula: `IF(OR(ISBLANK(D12),D13=""),"",D13-D12)`, style: amount})
 	left(rowExtra, t.extra, label, sheetCell{value: entry(in.extra), style: inputAmount})
 
@@ -566,7 +609,7 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 			value   float64
 			formula string
 		}{
-			'K': {r.months, fmt.Sprintf(`IF(OR(ISBLANK(C#),ISBLANK(F#)),0,MAX(1,(F#-$D$%d)*12+IF(ISBLANK(E#),12,E#)-$D$%d+1))`, rowLists+1, rowLists)},
+			'K': {r.months, fmt.Sprintf(`IF(OR(ISBLANK(C#),ISBLANK(F#),ISBLANK($D$%[1]d),ISBLANK($D$%[2]d)),0,MAX(1,(F#-$D$%[2]d)*12+IF(ISBLANK(E#),12,E#)-$D$%[1]d+1))`, rowLists, rowLists+1)},
 			'L': {r.total, `IF(K#=0,0,IF(ISBLANK(G#),MAX(0,C#-D#),G#*K#))`},
 			'M': {r.fixed, `IF(OR(K#=0,ISBLANK(G#)),0,G#)`},
 			'N': {r.due, `SUMIF({S},"<="&S#,{L})`},
@@ -583,9 +626,9 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 
 	// Notes.
 	row := lastGoal + 2
-	for _, text := range append(append([]string{}, in.notes...), t.fixedNote, t.disclaimer) {
+	for _, text := range append(append([]string{}, in.notes...), t.fixedNote, t.rowsNote, t.disclaimer) {
 		b.span('B', 'I', row, sheetCell{value: text, style: cellStyle{size: 9, color: colorMuted, wrap: true, top: true}})
-		b.heights[row] = float64(2 + 12*(1+len([]rune(text))/noteCharacters))
+		b.heights[row] = math.Min(highestRow, float64(2+12*(1+len([]rune(text))/noteCharacters)))
 		row++
 	}
 	b.set('B', row, sheetCell{value: "norviq.org", style: cellStyle{size: 9, bold: true, color: colorGold}})
@@ -620,9 +663,11 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 			},
 			{area: fmt.Sprintf("%s D%d", goals("F", "F"), rowLists+1), low: 2020, high: 2200, message: t.yearError},
 			{
-				area:    fmt.Sprintf("%s %s D8:D9 D12 D15 I8:I10 I%d:I%d", goals("C", "D"), goals("G", "G"), rowLists, lastCost),
+				area:    fmt.Sprintf("%s D8:D9 D12 D15 I8:I10 I%d:I%d", goals("C", "D"), rowLists, lastCost),
 				message: t.amountError,
 			},
+			// A 0 would say that the goal costs nothing.
+			{area: goals("G", "G"), above: true, message: t.fixedError},
 		},
 	}
 	return file.bytes()

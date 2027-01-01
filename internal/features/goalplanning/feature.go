@@ -98,7 +98,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	if mail == nil {
 		mail = mailer.New(mailer.SettingsFromEnv(), d.Logger)
 	}
-	h := &handler{d: d, svc: svc, ent: ent, mail: mail, achievements: f.ScheduleAchievementCheck}
+	h := &handler{d: d, svc: svc, ent: ent, mail: mail, limitMail: d.Limiter.Limit(5, 24*time.Hour, "ratelimit:goals-workbook-email"), achievements: f.ScheduleAchievementCheck}
 	read := []echo.MiddlewareFunc{d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeGoalsRead)}
 	write := []echo.MiddlewareFunc{d.Auth.Scoped(), auth.Guard(), auth.RequireScope(auth.ScopeGoalsWrite)}
 
@@ -113,7 +113,7 @@ func (f Feature) Register(d *server.Deps, r *server.Routes) error {
 	g.GET("/financial-goals/plan/workbook", h.downloadWorkbook,
 		append(slices.Clone(read), d.Limiter.Limit(30, time.Minute, "ratelimit:goals-workbook"))...)
 	g.POST("/financial-goals/plan/workbook/email", h.emailWorkbook,
-		d.Auth.Scoped(), auth.Guard(), auth.FirstPartyOnly(), d.Limiter.Limit(5, 24*time.Hour, "ratelimit:goals-workbook-email"))
+		d.Auth.Scoped(), auth.Guard(), auth.FirstPartyOnly())
 	g.GET("/financial-goals/:id", h.get, read...)
 	g.GET("/financial-goals/:id/progress", h.progress, read...)
 	g.GET("/financial-goals/:id/contributions", h.listContributions, read...)
@@ -142,6 +142,7 @@ type handler struct {
 	svc          *service
 	ent          Resolver
 	mail         mailer.Mailer
+	limitMail    echo.MiddlewareFunc
 	achievements func(uuid.UUID)
 }
 

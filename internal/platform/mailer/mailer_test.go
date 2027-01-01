@@ -125,16 +125,16 @@ func TestResendSendsIdempotencyKey(t *testing.T) {
 
 // One key sends one message: the service refuses it a second time, and the
 // message is in the inbox already.
-func TestResendKeyUsedBeforeIsNoFailure(t *testing.T) {
+func TestResendKeyUsedForAnotherMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, answer string
-		fails             bool
+		used              bool
 	}{
-		{"other content", "report/1", `{"statusCode":409,"name":"invalid_idempotent_request"}`, false},
+		{"other content", "report/1", `{"statusCode":409,"name":"invalid_idempotent_request"}`, true},
 		{"being sent", "report/1", `{"statusCode":409,"name":"concurrent_idempotent_requests"}`, false},
-		{"another conflict", "report/1", `{"statusCode":409,"name":"something_else"}`, true},
-		{"no key", "", `{"statusCode":409,"name":"invalid_idempotent_request"}`, true},
-		{"not JSON", "report/1", `conflict`, true},
+		{"another conflict", "report/1", `{"statusCode":409,"name":"something_else"}`, false},
+		{"no key", "", `{"statusCode":409,"name":"invalid_idempotent_request"}`, false},
+		{"not JSON", "report/1", `conflict`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -143,7 +143,7 @@ func TestResendKeyUsedBeforeIsNoFailure(t *testing.T) {
 			}))
 			defer srv.Close()
 			m := Resend{APIKey: "k", FromEmail: "f@x.io", BaseURL: srv.URL, Logger: slog.New(slog.DiscardHandler)}
-			if err := m.Send(t.Context(), Message{To: "a@b.com", IdempotencyKey: tc.key}); (err != nil) != tc.fails {
+			if err := m.Send(t.Context(), Message{To: "a@b.com", IdempotencyKey: tc.key}); err == nil || errors.Is(err, ErrKeyUsed) != tc.used {
 				t.Errorf("err %v", err)
 			}
 		})

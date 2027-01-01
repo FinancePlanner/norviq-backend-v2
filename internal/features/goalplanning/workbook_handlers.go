@@ -88,17 +88,29 @@ func (h *handler) emailWorkbook(c *echo.Context) error {
 	if user.EmailVerifiedAt == nil {
 		return httpx.Abort(http.StatusConflict, "Confirm your email address first.")
 	}
-	content, name, err := h.svc.workbook(ctx, s.UserID, acceptLanguage(c), language)
+	// The limit counts only what gets this far.
+	return h.limitMail(func(c *echo.Context) error {
+		return h.sendWorkbook(c, s.UserID, user.Email, language)
+	})(c)
+}
+
+func (h *handler) sendWorkbook(c *echo.Context, userID uuid.UUID, address string, language workbookLanguage) error {
+	ctx := c.Request().Context()
+	content, name, err := h.svc.workbook(ctx, userID, acceptLanguage(c), language)
 	if err != nil {
 		return err
 	}
 	t := workbookTexts[language]
 	window := h.svc.now().Unix() / int64(workbookMailWindow/time.Second)
-	if err := h.mail.Send(ctx, mailer.Message{
-		To: user.Email, Subject: t.mailSubject, Body: t.mailBody, Purpose: "goals_workbook",
+	err = h.mail.Send(ctx, mailer.Message{
+		To: address, Subject: t.mailSubject, Body: t.mailBody, Purpose: "goals_workbook",
 		Attachments:    []mailer.Attachment{{Filename: name, ContentType: workbookType, Content: content}},
-		IdempotencyKey: fmt.Sprintf("goals-workbook/%s/%s/%d", apijson.FormatUUID(s.UserID), language, window),
-	}); err != nil {
+		IdempotencyKey: fmt.Sprintf("goals-workbook/%s/%s/%d", apijson.FormatUUID(userID), language, window),
+	})
+	if errors.Is(err, mailer.ErrKeyUsed) {
+		return httpx.Abort(http.StatusConflict, "You asked for this file a moment ago. Try again in a minute.")
+	}
+	if err != nil {
 		return err
 	}
 	return c.NoContent(http.StatusNoContent)

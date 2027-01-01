@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"hash/crc32"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,15 +134,33 @@ func writeCell(out *strings.Builder, name string, style int, c sheetCell) {
 	switch value := c.value.(type) {
 	case string:
 		if c.formula != "" {
-			fmt.Fprintf(out, `<c r="%s" s="%d" t="str">%s<v>%s</v></c>`, name, style, formula, escapeXML(value))
+			fmt.Fprintf(out, `<c r="%s" s="%d" t="str">%s<v>%s</v></c>`, name, style, formula, cellText(value))
 			return
 		}
-		fmt.Fprintf(out, `<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>`, name, style, escapeXML(value))
+		fmt.Fprintf(out, `<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>`, name, style, cellText(value))
 	case float64:
 		fmt.Fprintf(out, `<c r="%s" s="%d">%s<v>%s</v></c>`, name, style, formula, strconv.FormatFloat(value, 'g', -1, 64))
 	default:
 		fmt.Fprintf(out, `<c r="%s" s="%d"/>`, name, style)
 	}
+}
+
+// spreadsheetEscape is how a spreadsheet writes a character by its number.
+var spreadsheetEscape = regexp.MustCompile(`_(x[0-9A-Fa-f]{4}_)`)
+
+// mostCharacters in a text. A cell holds 32,767.
+const mostCharacters = 1000
+
+func shortened(s string, most int) string {
+	if r := []rune(s); len(r) > most {
+		return string(r[:most-1]) + "…"
+	}
+	return s
+}
+
+// cellText is s as typed, but for its length.
+func cellText(s string) string {
+	return escapeXML(spreadsheetEscape.ReplaceAllString(shortened(s, mostCharacters), "_x005F_$1"))
 }
 
 // escapeXML also replaces the characters XML cannot hold.
@@ -246,10 +266,11 @@ type colorRule struct {
 
 // inputRule limits what can be typed into the cells of area. It is a list when
 // list has something in it, else a whole number from low to high, else, without
-// high, a number from low up.
+// high, a number from low up, or above low.
 type inputRule struct {
 	area, list, message string
 	low, high           int
+	above               bool
 }
 
 // workbookFile is the sheet with all that belongs around it.
@@ -291,7 +312,10 @@ func (f *workbookFile) sheetXML() string {
 		case r.list != "":
 			kind, rule = `type="list"`, `<formula1>"`+r.list+`"</formula1>`
 		case r.high != 0:
-			kind, rule = `type="whole"`, fmt.Sprintf("<formula1>%d</formula1><formula2>%d</formula2>", r.low, r.high)
+			kind = `type="whole"`
+			rule = fmt.Sprintf("<formula1>%d</formula1><formula2>%d</formula2>", r.low, r.high)
+		case r.above:
+			kind = `type="decimal" operator="greaterThan"`
 		}
 		fmt.Fprintf(&out, `<dataValidation %s allowBlank="1" showErrorMessage="1" error="%s" sqref="%s">%s</dataValidation>`,
 			kind, escapeXML(r.message), r.area, rule)
@@ -332,11 +356,17 @@ func (f *workbookFile) bytes() ([]byte, error) {
 		{"xl/styles.xml", f.cells.stylesXML()},
 		{"xl/worksheets/sheet1.xml", sheet},
 	} {
-		w, err := z.CreateHeader(&zip.FileHeader{Name: part.name, Method: zip.Store})
+		// CreateRaw puts the sizes before the content. CreateHeader puts them
+		// after it, which readers of a stream refuse without compression.
+		content := []byte(part.content)
+		size := uint64(len(content))
+		w, err := z.CreateRaw(&zip.FileHeader{
+			Name: part.name, Method: zip.Store, CRC32: crc32.ChecksumIEEE(content), CompressedSize64: size, UncompressedSize64: size,
+		})
 		if err != nil {
 			return nil, err
 		}
-		if _, err := w.Write([]byte(part.content)); err != nil {
+		if _, err := w.Write(content); err != nil {
 			return nil, err
 		}
 	}

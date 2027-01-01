@@ -24,6 +24,9 @@ const (
 	CongressDefaultRecentLimit = 100
 	CongressMinRecentLimit     = 1
 	CongressMaxRecentLimit     = 200
+	// CongressFeedRows is the most rows per chamber our FMP plan returns from
+	// its "latest" lists. It refuses a larger limit, with no rows at all.
+	CongressFeedRows = 25
 
 	institutionalTopHolders = 10
 )
@@ -467,9 +470,10 @@ func (s *Service) RecentCongressTrades(ctx context.Context, limit int) (Congress
 	if s.FMP == nil {
 		return resp, unavailable("Congressional trades require the FMP provider.")
 	}
+	rows := min(limit, CongressFeedRows)
 	sen, hou := s.congressBoth(
-		func() ([]FMPCongressTrade, error) { return s.FMP.LatestSenateTrades(ctx, limit) },
-		func() ([]FMPCongressTrade, error) { return s.FMP.LatestHouseTrades(ctx, limit) })
+		func() ([]FMPCongressTrade, error) { return s.FMP.LatestSenateTrades(ctx, rows) },
+		func() ([]FMPCongressTrade, error) { return s.FMP.LatestHouseTrades(ctx, rows) })
 	if sen.err != nil {
 		return resp, sen.err
 	}

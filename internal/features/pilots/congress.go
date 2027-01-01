@@ -64,7 +64,7 @@ func (DisabledSource) Disclosures(context.Context, SourceIdentity) ([]Disclosure
 
 // CongressFeedLimit is FMPCongressPilotSource.feedLimit: the free plan
 // returns the newest 25 rows per chamber.
-const CongressFeedLimit = 25
+const CongressFeedLimit = marketdata.CongressFeedRows
 
 // CongressFetch reads one chamber's latest feed ("senate" or "house").
 type CongressFetch func(ctx context.Context, chamber string) ([]marketdata.FMPCongressTrade, error)

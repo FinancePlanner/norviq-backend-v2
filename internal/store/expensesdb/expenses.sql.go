@@ -596,26 +596,23 @@ SELECT id, user_id, title, amount, pillar, occurred_on, linked_item_id, created_
 WHERE user_id = $1
   AND ($2::timestamptz IS NULL OR occurred_on >= $2::timestamptz)
   AND ($3::timestamptz IS NULL OR occurred_on <= $3::timestamptz)
-  AND ($4::timestamptz IS NULL OR occurred_on <= $4::timestamptz)
-ORDER BY occurred_on DESC
-LIMIT $5
+ORDER BY occurred_on DESC, COALESCE(created_at, 'epoch'::timestamptz) DESC, id DESC
+LIMIT $4
 `
 
 type ListExpensesPageParams struct {
-	UserID    uuid.UUID
-	FromAt    *time.Time
-	ToAt      *time.Time
-	ThroughAt *time.Time
-	RowLimit  int32
+	UserID   uuid.UUID
+	FromAt   *time.Time
+	ToAt     *time.Time
+	RowLimit int32
 }
 
-// getExpenses: newest first, the cursor already moved to the preceding day.
+// getExpenses: newest first, in the same order as SearchExpenses.
 func (q *Queries) ListExpensesPage(ctx context.Context, arg ListExpensesPageParams) ([]Expense, error) {
 	rows, err := q.db.Query(ctx, listExpensesPage,
 		arg.UserID,
 		arg.FromAt,
 		arg.ToAt,
-		arg.ThroughAt,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -1144,19 +1141,28 @@ WHERE user_id = $1
   AND ($4::uuid IS NULL OR category_id = $4::uuid)
   AND ($5::text IS NULL OR pillar = $5::text)
   AND ($6::timestamptz IS NULL OR occurred_on < $6::timestamptz)
-ORDER BY occurred_on DESC
-LIMIT 1000
+  AND ($7::date IS NULL
+       OR (occurred_on, COALESCE(created_at, 'epoch'::timestamptz), id)
+        < ($7::date, $8::timestamptz, $9::uuid))
+ORDER BY occurred_on DESC, COALESCE(created_at, 'epoch'::timestamptz) DESC, id DESC
+LIMIT $10
 `
 
 type SearchExpensesParams struct {
-	UserID     uuid.UUID
-	FromAt     *time.Time
-	ToAt       *time.Time
-	CategoryID *uuid.UUID
-	Pillar     *string
-	BeforeAt   *time.Time
+	UserID         uuid.UUID
+	FromAt         *time.Time
+	ToAt           *time.Time
+	CategoryID     *uuid.UUID
+	Pillar         *string
+	BeforeAt       *time.Time
+	AfterDay       *time.Time
+	AfterCreatedAt *time.Time
+	AfterID        *uuid.UUID
+	RowLimit       int32
 }
 
+// after_* is the last expense of the page before. before_at is the older cursor,
+// a moment: clients that are already out still send it.
 func (q *Queries) SearchExpenses(ctx context.Context, arg SearchExpensesParams) ([]Expense, error) {
 	rows, err := q.db.Query(ctx, searchExpenses,
 		arg.UserID,
@@ -1165,6 +1171,10 @@ func (q *Queries) SearchExpenses(ctx context.Context, arg SearchExpensesParams) 
 		arg.CategoryID,
 		arg.Pillar,
 		arg.BeforeAt,
+		arg.AfterDay,
+		arg.AfterCreatedAt,
+		arg.AfterID,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

@@ -151,7 +151,7 @@ func (c CSVService) ImportCSV(ctx context.Context, db expensesdb.DBTX, csv strin
 
 // ExportCSV is exportCSV: a UTF-8 BOM CSV of up to 10 000 expenses.
 func (c CSVService) ExportCSV(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, from, to *time.Time) (string, error) {
-	items, _, err := c.Service.GetExpenses(ctx, db, userID, from, to, 10000, nil)
+	items, err := c.Service.GetExpenses(ctx, db, userID, from, to, 10000)
 	if err != nil {
 		return "", err
 	}

@@ -195,6 +195,38 @@ func TestQuoteConditionalGet(t *testing.T) {
 	}
 }
 
+// The day change comes with the price. Without one the field is left out: a
+// zero would read as "the price did not move".
+func TestDetailsDayChange(t *testing.T) {
+	ts := jsonInt(time.Now().Unix())
+	for name, tc := range map[string]struct{ quote, want string }{
+		"up, in percent":                        {`{"c":101.5,"d":1.5,"dp":1.5,"pc":100,"t":` + ts + `}`, `"changePercent":1.5`},
+		"down":                                  {`{"c":98,"d":-2,"dp":-2,"pc":100,"t":` + ts + `}`, `"changePercent":-2`},
+		"did not move":                          {`{"c":100,"d":0,"dp":0,"pc":100,"t":` + ts + `}`, `"changePercent":0`},
+		"unknown":                               {`{"c":100,"d":null,"dp":null,"t":` + ts + `}`, ""},
+		"only the previous close, so no change": {`{"c":null,"d":null,"dp":null,"pc":100,"t":` + ts + `}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The history is refused, as it is by our plan.
+			up := upstream(t, map[string]string{
+				"/quote":          tc.quote,
+				"/stock/profile2": `{"currency":"USD","name":"Apple"}`,
+			})
+			e := newEnv(t, marketdata.Settings{FinnhubAPIKey: "test", FinnhubBaseURL: up.URL}, nil)
+			r := e.app.Do("GET", "/v1/market/details?symbol=AAPL", e.token, nil)
+			if r.Status != 200 || !strings.Contains(string(r.Body), `"latestPrice":`) {
+				t.Fatalf("details %d %s", r.Status, r.Body)
+			}
+			if tc.want == "" && strings.Contains(string(r.Body), "changePercent") {
+				t.Errorf("an unknown change was sent: %s", r.Body)
+			}
+			if !strings.Contains(string(r.Body), tc.want) {
+				t.Errorf("want %s in %s", tc.want, r.Body)
+			}
+		})
+	}
+}
+
 func jsonInt(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)

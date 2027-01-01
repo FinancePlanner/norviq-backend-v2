@@ -3190,11 +3190,6 @@ paths:
           schema:
             type: string
             format: date
-        - { name: q, in: query, required: false, schema: { type: string, maxLength: 200 } }
-        - { name: category_id, in: query, required: false, schema: { type: string, format: uuid } }
-        - { name: pillar, in: query, required: false, schema: { type: string } }
-        - { name: cursor, in: query, required: false, schema: { type: string, format: date-time } }
-        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         '200':
           description: OK
@@ -6038,6 +6033,8 @@ paths:
       operationId: getExpenses
       tags: [Expenses]
       summary: Get expenses
+      description: >-
+        Newest day first; within a day, the expense added last comes first.
       security:
         - bearerAuth: []
       parameters:
@@ -6053,9 +6050,48 @@ paths:
           schema:
             type: string
             format: date
+        - name: category_id
+          in: query
+          required: false
+          description: Only this category. `categoryId` is accepted too.
+          schema:
+            type: string
+            format: uuid
+        - name: pillar
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: Only expenses with this text in the title or the notes.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: >-
+            `X-Next-Cursor` of the previous page, sent back unchanged. A date-time
+            is still accepted and gives the expenses before that moment.
+          schema:
+            type: string
       responses:
         '200':
           description: OK
+          headers:
+            X-Next-Cursor:
+              description: Opaque. Only sent when there are more expenses.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -18914,7 +18950,8 @@ components:
         changePercent:
           type: number
           format: double
-      required: [symbol, company, latestPrice, changePercent]
+          description: Day change in percent, so 1.5 is 1.5%. Left out when it is not known.
+      required: [symbol, company, latestPrice]
     StockHistory:
       type: object
       properties:

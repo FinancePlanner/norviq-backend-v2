@@ -13,10 +13,12 @@ import (
 
 // StockDetailsResponse is GET /v1/market/details.
 type StockDetailsResponse struct {
-	Symbol        string  `json:"symbol"`
-	Company       string  `json:"company"`
-	LatestPrice   float64 `json:"latestPrice"`
-	ChangePercent float64 `json:"changePercent"`
+	Symbol      string  `json:"symbol"`
+	Company     string  `json:"company"`
+	LatestPrice float64 `json:"latestPrice"`
+	// ChangePercent is the day change in percent (1.5 is 1.5%), as the price
+	// provider sent it. Nil means unknown, and the field is left out.
+	ChangePercent *float64 `json:"changePercent,omitempty"`
 }
 
 // QuoteResponse uses Finnhub's single-letter keys, as the Swift CodingKeys do.

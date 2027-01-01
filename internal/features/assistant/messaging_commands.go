@@ -336,7 +336,7 @@ func (m *messenger) budgetReply(ctx context.Context, userID uuid.UUID) (string, 
 func (m *messenger) expensesReply(ctx context.Context, userID uuid.UUID) (string, error) {
 	monthStart := moneyMonthStart(m.h.now())
 	exp := m.h.actions.expenses
-	recent, _, err := exp.GetExpenses(ctx, m.h.d.DB, userID, &monthStart, nil, replyListLimit, nil)
+	recent, err := exp.GetExpenses(ctx, m.h.d.DB, userID, &monthStart, nil, replyListLimit)
 	if err != nil {
 		return "", err
 	}

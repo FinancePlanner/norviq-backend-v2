@@ -217,7 +217,7 @@ func (r *readTools) execute(ctx context.Context, name, arguments string, userID 
 		if n, ok := args.readInt("limit"); ok {
 			limit = n
 		}
-		items, _, err := r.expenses.GetExpenses(ctx, r.db, userID, from, to, clampLimit(limit, 200), nil)
+		items, err := r.expenses.GetExpenses(ctx, r.db, userID, from, to, clampLimit(limit, 200))
 		if err != nil {
 			return "", err
 		}

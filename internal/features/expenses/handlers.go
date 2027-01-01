@@ -100,8 +100,10 @@ func (h *handlers) getExpenses(c *echo.Context) error {
 	limit := max(1, min(httpx.IntOr(httpx.QueryOptionalInt(c, "limit"), 50), 200))
 	f := ExpenseSearchFilters{From: queryDay(c, "from"), To: queryDay(c, "to"), Limit: limit, Query: httpx.QueryString(c, "q")}
 	if raw := httpx.QueryString(c, "cursor"); raw != nil {
-		if t, ok := ParseISOMillis(*raw); ok {
-			f.Cursor = &t
+		if f.After = parseExpenseCursor(*raw); f.After == nil {
+			if t, ok := ParseISOMillis(*raw); ok {
+				f.Before = &t
+			}
 		}
 	}
 	if raw := httpx.QueryString(c, "category_id"); raw != nil {

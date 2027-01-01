@@ -329,7 +329,7 @@ func (h *handlers) details(c *echo.Context) error {
 		Symbol:        q.Symbol,
 		Company:       h.resolveCompanyName(c, q.Symbol),
 		LatestPrice:   q.CurrentPrice,
-		ChangePercent: h.resolveChangePercent(c, q.Symbol, q.CurrentPrice),
+		ChangePercent: q.PercentChange,
 	})
 }
 
@@ -347,26 +347,6 @@ func (h *handlers) resolveCompanyName(c *echo.Context, symbol string) string {
 		return results[0].Name
 	}
 	return symbol
-}
-
-func (h *handlers) resolveChangePercent(c *echo.Context, symbol string, latest float64) float64 {
-	history, err := h.svc.History(ctx(c), symbol, nil, nil)
-	if err != nil {
-		return 0
-	}
-	bars := append([]marketdata.PriceBarResponse(nil), history.Bars...)
-	sort.SliceStable(bars, func(i, j int) bool { return bars[i].Date < bars[j].Date })
-	if len(bars) >= 2 {
-		prev := bars[len(bars)-2].Close
-		if prev == 0 {
-			return 0
-		}
-		return (latest - prev) / prev
-	}
-	if len(bars) == 1 && bars[0].Open != 0 {
-		return (bars[0].Close - bars[0].Open) / bars[0].Open
-	}
-	return 0
 }
 
 func makeStockHistory(resp marketdata.HistoryResponse) []marketdata.StockHistory {

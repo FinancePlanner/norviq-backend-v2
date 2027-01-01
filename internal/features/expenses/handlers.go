@@ -528,6 +528,10 @@ func (h *handlers) deletePlanItem(c *echo.Context) error {
 
 // --- reports ----------------------------------------------------------------
 
+// countReport uses up one of the free plan's monthly reports. The month and
+// year summaries and the suggestions are not counted: Budget asks for them
+// each time it opens (the iPhone for both summaries), and looking at one's
+// own budget is not a report.
 func (h *handlers) countReport(c *echo.Context) (*auth.Session, error) {
 	s, err := auth.Require(c)
 	if err != nil {
@@ -540,17 +544,13 @@ func (h *handlers) countReport(c *echo.Context) (*auth.Session, error) {
 }
 
 func (h *handlers) getExpenseReports(c *echo.Context) error {
-	s, err := h.countReport(c)
+	s, err := auth.Require(c)
 	if err != nil {
 		return err
 	}
 	from, to := queryDay(c, "from"), queryDay(c, "to")
 	ctx := c.Request().Context()
-	granularity := "month"
-	if g := httpx.QueryString(c, "granularity"); g != nil {
-		granularity = *g
-	}
-	if granularity == "year" {
+	if g := httpx.QueryString(c, "granularity"); g != nil && *g == "year" {
 		out, err := h.svc.GetYearlyReports(ctx, h.d.DB, s.UserID, from, to)
 		if err != nil {
 			return err
@@ -645,7 +645,7 @@ func (h *handlers) getReportsOverview(c *echo.Context) error {
 }
 
 func (h *handlers) getSuggestions(c *echo.Context) error {
-	s, err := h.countReport(c)
+	s, err := auth.Require(c)
 	if err != nil {
 		return err
 	}

@@ -15462,7 +15462,7 @@ components:
     OnboardingGoalAnswer:
       type: string
       description: iOS and web option sets; a client treats a value it does not know as no answer.
-      enum: [trackEverything, seeWhereMoneyGoes, planLongTerm, saveSpendSmarter, getSeriousAboutPortfolio, justLooking, build_wealth, track_portfolio, control_spending, replace_spreadsheets]
+      enum: [trackEverything, seeWhereMoneyGoes, planLongTerm, saveSpendSmarter, getSeriousAboutPortfolio, justLooking, build_wealth, track_portfolio, control_spending, replace_spreadsheets, save_for_something, saveForSomething]
     OnboardingPainPointAnswer:
       type: string
       enum: [scattered, mysterySpending, notOnTrack, spreadsheetChore, saveMoreVibe, overweight, forgetExpenses, scattered_accounts, unclear_progress, manual_tracking, budget_blindspots]

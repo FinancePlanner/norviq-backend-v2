@@ -164,6 +164,8 @@ func TestGuidedStartOrderFollowsGoal(t *testing.T) {
 		{"saveSpendSmarter", []string{"set_budget", "set_goal", "add_holding"}},
 		{"planLongTerm", []string{"set_goal", "add_holding", "set_budget"}},
 		{"build_wealth", []string{"set_goal", "add_holding", "set_budget"}},
+		{"saveForSomething", []string{"set_goal", "set_budget", "add_holding"}},
+		{"save_for_something", []string{"set_goal", "set_budget", "add_holding"}},
 		{"getSeriousAboutPortfolio", def},
 		{"track_portfolio", def},
 		{"trackEverything", def},

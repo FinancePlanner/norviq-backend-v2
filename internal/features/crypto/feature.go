@@ -4,11 +4,10 @@
 // DefaultCryptoMarketsService with its "crypto_markets" Redis cache) and
 // CryptoMarketsRefreshJob.
 //
-// Vapor quirk ported as is: CryptoPortfolioItemRequest's CodingKeys name its
-// last key "average_buy_price", but the global backendAPI JSON decoder
-// rewrites snake_case body keys to camelCase before CodingKeys are matched.
-// No JSON body can therefore supply it, and POST/PUT /v1/crypto/portfolio
-// answer 400 keyNotFound for every JSON body (form bodies still work).
+// Vapor answered 400 to every JSON body on POST/PUT /v1/crypto/portfolio: its
+// key rewrite and the DTO's CodingKey could not both match the average price.
+// v2 accepts JSON on POST only; see decodePortfolioEdit and
+// docs/vapor-bugs/portfolio.md.
 package crypto
 
 import (
@@ -444,7 +443,7 @@ func (h *handlers) updatePortfolioItem(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	p, err := decodePortfolioRequest(c)
+	p, err := decodePortfolioEdit(c)
 	if err != nil {
 		return err
 	}

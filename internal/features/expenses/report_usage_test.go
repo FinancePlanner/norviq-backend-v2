@@ -74,6 +74,7 @@ func TestOverviewOfOneMonthDoesNotUseTheFreeReports(t *testing.T) {
 	}}), t: t}
 	token, userID := e.user()
 	const today = "/v1/reports/overview?from=2027-01-01&to=2027-01-15"
+	e.do(http.MethodGet, today, "", nil, http.StatusUnauthorized)
 	for _, path := range []string{
 		today,
 		"/v1/reports/overview?from=2027-01-01&to=2027-01-01",
@@ -89,8 +90,9 @@ func TestOverviewOfOneMonthDoesNotUseTheFreeReports(t *testing.T) {
 		"/v1/reports/overview?from=2027-01-01",
 		"/v1/reports/overview?to=2027-01-15",
 		"/v1/reports/overview?from=2026-12-31&to=2027-01-15",
-		"/v1/reports/overview?from=2026-01-01&to=2027-01-15",
 		"/v1/reports/overview?from=2027-02-01&to=2027-01-15",
+		"/v1/reports/overview?from=2027-01-20&to=2027-01-05",
+		"/v1/reports/overview?from=2026-01-01&to=2027-01-15",
 		"/v1/reports/overview?from=soon&to=2027-01-15",
 	} {
 		e.do(http.MethodGet, path, token, nil, http.StatusOK)

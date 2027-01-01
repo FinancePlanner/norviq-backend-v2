@@ -581,9 +581,11 @@ type reportsOverviewResponse struct {
 	CashFlow              []ReportsCashFlowPointResponse  `json:"cashFlow"`
 }
 
-// withinOneMonth is true when both days are given and lie in the same month.
+// withinOneMonth is true when both days are given, in order, and lie in the
+// same month.
 func withinOneMonth(from, to *time.Time) bool {
-	return from != nil && to != nil && from.Year() == to.Year() && from.Month() == to.Month()
+	return from != nil && to != nil && !to.Before(*from) &&
+		from.Year() == to.Year() && from.Month() == to.Month()
 }
 
 // getReportsOverview counts as a report, except for the days of one month:

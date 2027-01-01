@@ -334,6 +334,16 @@ func (h *handlers) resolveRequestedList(ctx context.Context, raw *string, userID
 	return *id, nil
 }
 
+// editList is the list an update leaves a holding in: the sent one, or, with
+// none (missing, null or blank), the one it is in. Unlike a create, an update
+// never falls back to the default list: that would move the holding.
+func (h *handlers) editList(ctx context.Context, raw *string, holding stocksdb.Stock, userID uuid.UUID) (uuid.UUID, error) {
+	if raw == nil || portfolios.TrimSwift(*raw) == "" {
+		return holding.PortfolioListID, nil
+	}
+	return h.resolveRequestedList(ctx, raw, userID)
+}
+
 // repoCreate is DatabaseStocksRepository.create: a symbol already in the list
 // is merged (shares add, weighted average cost, earliest buy date, notes
 // only when sent, category always), but only with rows whose currency fits.
@@ -595,8 +605,8 @@ func (h *handlers) updateStock(c *echo.Context) error {
 		if err := portfolios.EnsureNotFollowed(ctx, h.db, current.PortfolioListID); err != nil {
 			return err
 		}
-		if target, err := portfolios.ResolvePortfolioListID(ctx, h.db, p.PortfolioListID, userID, true); err == nil {
-			if err := portfolios.EnsureNotFollowed(ctx, h.db, *target); err != nil {
+		if target, err := h.editList(ctx, p.PortfolioListID, *current, userID); err == nil {
+			if err := portfolios.EnsureNotFollowed(ctx, h.db, target); err != nil {
 				return err
 			}
 		}
@@ -646,7 +656,7 @@ func (h *handlers) repoUpdate(ctx context.Context, id uuid.UUID, p StockRequest,
 	if err != nil || stock == nil {
 		return nil, err
 	}
-	listID, err := h.resolveRequestedList(ctx, p.PortfolioListID, userID)
+	listID, err := h.editList(ctx, p.PortfolioListID, *stock, userID)
 	if err != nil {
 		return nil, err
 	}

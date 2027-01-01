@@ -1362,6 +1362,9 @@ paths:
       tags: [Stocks]
       summary: Update a stock holding
       description: >-
+        An update that sends no `portfolioListId` (missing, null or blank)
+        leaves the holding in the portfolio it is in: unlike a create, it does
+        not fall back to the default one. A sent id moves the holding there.
         An update that moves or renames a holding onto a symbol the target
         portfolio already holds merges the two into one. When the target holds
         several rows of the symbol, the holding merges into the oldest whose
@@ -16542,6 +16545,8 @@ components:
         portfolioListId:
           type: string
           format: uuid
+          nullable: true
+          description: The portfolio of the holding. When missing, null or blank, a create uses the default portfolio and an update keeps the holding where it is.
         currency:
           type: string
           nullable: true

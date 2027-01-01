@@ -868,79 +868,69 @@ func encodeMeta(m *ExpenseReceiptMetadata) json.RawMessage {
 	return b
 }
 
-// GetExpenses is getExpenses: newest first, at most limit rows, with a next
-// cursor (the last row's day as an ISO timestamp) when more exist and limit
-// is under 200.
-func (s *Service) GetExpenses(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, from, to *time.Time, limit int, cursor *time.Time) ([]ExpenseResponse, *string, error) {
-	var through *time.Time
-	if cursor != nil {
-		// occurred_on is a DATE column. Move to the preceding calendar day
-		// so timezone conversion cannot re-include the cursor day.
-		through = timePtr(cursor.UTC().AddDate(0, 0, -1))
-	}
-	rowLimit := int32(min(max(limit, 0), 100000) + 1)
+// GetExpenses is getExpenses: newest first, at most limit rows.
+func (s *Service) GetExpenses(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, from, to *time.Time, limit int) ([]ExpenseResponse, error) {
 	rows, err := q(db).ListExpensesPage(ctx, expensesdb.ListExpensesPageParams{
-		UserID: userID, FromAt: from, ToAt: to, ThroughAt: through, RowLimit: rowLimit,
+		UserID: userID, FromAt: from, ToAt: to, RowLimit: int32(min(max(limit, 0), 100000)),
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	const maxLimit = 200
-	if len(rows) > limit && limit < maxLimit {
-		page := rows[:limit]
-		if len(page) == 0 {
-			return mapExpenses(page), nil, nil
-		}
-		next := FormatISOMillis(page[len(page)-1].OccurredOn)
-		return mapExpenses(page), &next, nil
-	}
-	if len(rows) > limit {
-		rows = rows[:limit]
-	}
-	return mapExpenses(rows), nil, nil
+	return mapExpenses(rows), nil
 }
 
-// SearchExpenses is searchExpenses.
+// searchBatch is how many expenses a text search reads at a time.
+const searchBatch = 1000
+
+// SearchExpenses is searchExpenses: newest first, at most f.Limit rows, with the
+// cursor of the next page when there are more.
 func (s *Service) SearchExpenses(ctx context.Context, db expensesdb.DBTX, userID uuid.UUID, f ExpenseSearchFilters) ([]ExpenseResponse, *string, error) {
-	var pillar *string
+	params := expensesdb.SearchExpensesParams{
+		UserID: userID, FromAt: f.From, ToAt: f.To, CategoryID: f.CategoryID, BeforeAt: f.Before,
+		RowLimit: int32(min(max(f.Limit, 0), 100000) + 1),
+	}
 	if f.Pillar != nil {
 		p := string(*f.Pillar)
-		pillar = &p
+		params.Pillar = &p
 	}
-	rows, err := q(db).SearchExpenses(ctx, expensesdb.SearchExpensesParams{
-		UserID: userID, FromAt: f.From, ToAt: f.To, CategoryID: f.CategoryID, Pillar: pillar, BeforeAt: f.Cursor,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
+	needle := ""
 	if f.Query != nil {
-		if search := strings.TrimFunc(*f.Query, unicode.IsSpace); search != "" {
-			needle := strings.ToLower(search)
-			kept := rows[:0]
-			for k := range rows {
-				r := &rows[k]
-				if strings.Contains(strings.ToLower(r.Title), needle) ||
-					(r.Notes != nil && strings.Contains(strings.ToLower(*r.Notes), needle)) {
-					kept = append(kept, *r)
-				}
-			}
-			rows = kept
+		needle = strings.ToLower(strings.TrimFunc(*f.Query, unicode.IsSpace))
+	}
+	if needle != "" {
+		params.RowLimit = searchBatch
+	}
+	var found []expensesdb.Expense
+	for after := f.After; ; {
+		if after != nil {
+			params.AfterDay, params.AfterCreatedAt, params.AfterID = &after.day, &after.createdAt, &after.id
 		}
+		rows, err := q(db).SearchExpenses(ctx, params)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range rows {
+			if needle == "" || matchesText(&rows[i], needle) {
+				found = append(found, rows[i])
+			}
+		}
+		if len(found) > f.Limit || len(rows) < int(params.RowLimit) {
+			break
+		}
+		after = cursorAt(&rows[len(rows)-1])
 	}
-	page := rows
-	if len(page) > f.Limit+1 {
-		page = page[:f.Limit+1]
+	if len(found) <= f.Limit {
+		return mapExpenses(found), nil, nil
 	}
-	visible := page
-	if len(visible) > f.Limit {
-		visible = visible[:f.Limit]
-	}
-	var next *string
-	if len(page) > f.Limit && len(visible) > 0 {
-		v := FormatISOMillis(visible[len(visible)-1].OccurredOn)
-		next = &v
-	}
-	return mapExpenses(visible), next, nil
+	found = found[:f.Limit]
+	next := cursorAt(&found[len(found)-1]).encode()
+	return mapExpenses(found), &next, nil
+}
+
+// matchesText looks for needle, in lower case, in the title and the notes.
+func matchesText(e *expensesdb.Expense, needle string) bool {
+	return strings.Contains(strings.ToLower(e.Title), needle) ||
+		(e.Notes != nil && strings.Contains(strings.ToLower(*e.Notes), needle))
 }
 
 func (s *Service) planItemOwned(ctx context.Context, db expensesdb.DBTX, raw string, userID uuid.UUID) (uuid.UUID, error) {

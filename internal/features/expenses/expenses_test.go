@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -603,6 +605,144 @@ func TestExpensePagingCursor(t *testing.T) {
 	r.JSON(t, &page)
 	if len(page) != 2 || page[0].Title != "E3" || r.Header.Get("X-Next-Cursor") == "" {
 		t.Fatalf("page %+v cursor %q", page, r.Header.Get("X-Next-Cursor"))
+	}
+}
+
+// walkExpenses follows X-Next-Cursor from the first page to the last one and
+// returns the ids in the order they came.
+func (e *env) walkExpenses(token, query string) []string {
+	e.t.Helper()
+	var ids []string
+	cursor := ""
+	for range 50 {
+		path := "/v1/expenses?" + query
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		r := e.do(http.MethodGet, path, token, nil, http.StatusOK)
+		var page []ExpenseResponse
+		r.JSON(e.t, &page)
+		for i := range page {
+			ids = append(ids, page[i].ID)
+		}
+		if cursor = r.Header.Get("X-Next-Cursor"); cursor == "" {
+			return ids
+		}
+	}
+	e.t.Fatalf("%s: no last page", query)
+	return nil
+}
+
+func (e *env) expenseIDs(token, query string) []string {
+	e.t.Helper()
+	var list []ExpenseResponse
+	e.do(http.MethodGet, "/v1/expenses?"+query, token, nil, http.StatusOK).JSON(e.t, &list)
+	ids := make([]string, len(list))
+	for i := range list {
+		ids[i] = list[i].ID
+	}
+	return ids
+}
+
+// A day with more expenses than fit on a page goes on, on the next page.
+func TestExpensePagesKeepEveryExpenseOfADay(t *testing.T) {
+	e := newEnv(t)
+	token, userID := e.user()
+	other, _ := e.user()
+	e.createExpense(other, expense("Not mine", 1, "fun", "2026-02-02"))
+	e.createExpense(token, expense("Day 3", 1, "fun", "2026-02-03"))
+	var day2 []string
+	for n := range 7 {
+		pillar, title := "fun", fmt.Sprintf("Coffee %d", n)
+		if n%2 == 1 {
+			pillar, title = "fundamentals", fmt.Sprintf("Bread %d", n)
+		}
+		day2 = append(day2, e.createExpense(token, expense(title, 1, pillar, "2026-02-02")).ID)
+	}
+	e.createExpense(token, expense("Day 1", 1, "fun", "2026-02-01"))
+	// Old rows can have no creation time, and an import gives many the same one.
+	for _, q := range []string{
+		`UPDATE expenses SET created_at = NULL WHERE user_id = $1 AND title IN ('Coffee 0', 'Bread 1')`,
+		`UPDATE expenses SET created_at = '2026-02-02 10:00:00.123456+00' WHERE user_id = $1 AND title IN ('Coffee 2', 'Bread 3', 'Coffee 4')`,
+	} {
+		if _, err := e.app.Deps.DB.Exec(context.Background(), q, userID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, filter := range []string{
+		"", "from=2026-02-02&to=2026-02-02", "pillar=fun", "q=coffee", "q=bread&pillar=fundamentals",
+	} {
+		all := e.expenseIDs(token, filter+"&limit=200")
+		if len(all) == 0 {
+			t.Fatalf("%q: nothing to page through", filter)
+		}
+		for _, limit := range []int{1, 2, 3, 200} {
+			got := e.walkExpenses(token, fmt.Sprintf("%s&limit=%d", filter, limit))
+			if !slices.Equal(got, all) {
+				t.Errorf("%q limit %d:\n got %v\nwant %v", filter, limit, got, all)
+			}
+		}
+	}
+
+	// The expense added last is the first one of its day.
+	if all := e.expenseIDs(token, "limit=200"); len(all) != 9 || all[1] != day2[6] || all[2] != day2[5] {
+		t.Errorf("order %v, want day 2 to start with %s, %s", all, day2[6], day2[5])
+	}
+}
+
+// The cursor is a place in the list, so it still works when its expense is gone.
+func TestExpenseCursorSurvivesItsExpense(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.user()
+	for n := range 4 {
+		e.createExpense(token, expense(fmt.Sprintf("E%d", n), 1, "fun", "2026-02-02"))
+	}
+	all := e.expenseIDs(token, "")
+	r := e.do(http.MethodGet, "/v1/expenses?limit=2", token, nil, http.StatusOK)
+	e.do(http.MethodDelete, "/v1/expenses/"+all[1], token, nil, http.StatusNoContent)
+	rest := e.expenseIDs(token, "cursor="+url.QueryEscape(r.Header.Get("X-Next-Cursor")))
+	if !slices.Equal(rest, all[2:]) {
+		t.Fatalf("got %v, want %v", rest, all[2:])
+	}
+}
+
+// Website versions already running send a date: everything before that moment,
+// where an expense counts from the start of its day.
+func TestExpenseDateCursorStillWorks(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.user()
+	for d := 1; d <= 3; d++ {
+		e.createExpense(token, expense(fmt.Sprintf("E%d", d), 1, "fun", fmt.Sprintf("2026-02-0%d", d)))
+	}
+	all := e.expenseIDs(token, "")
+	for cursor, want := range map[string][]string{
+		"2026-02-02T00:00:00.000Z": all[2:],
+		"2026-02-02T00:00:00Z":     all[2:],
+		"2026-02-02T00:00:00.001Z": all[1:],
+		"not a cursor":             all,
+	} {
+		if got := e.expenseIDs(token, "cursor="+url.QueryEscape(cursor)); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", cursor, got, want)
+		}
+	}
+}
+
+// A text search reads on until the page is full, however old the matches are.
+func TestExpenseSearchFindsOldExpenses(t *testing.T) {
+	e := newEnv(t)
+	token, userID := e.user()
+	e.createExpense(token, expense("Piano", 900, "fun", "2020-01-05"))
+	e.createExpense(token, expense("Piano stool", 90, "fun", "2020-01-04"))
+	if _, err := e.app.Deps.DB.Exec(context.Background(), `INSERT INTO expenses (id, user_id, title, amount, pillar, occurred_on, created_at)
+		SELECT gen_random_uuid(), $1, 'Coffee', 1, 'fun', date '2026-01-01' - n % 90, now() FROM generate_series(1, 2100) n`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.walkExpenses(token, "q=piano&limit=1"); len(got) != 2 {
+		t.Fatalf("found %d of 2", len(got))
+	}
+	if got := e.walkExpenses(token, "limit=200"); len(got) != 2102 {
+		t.Fatalf("walked %d of 2102", len(got))
 	}
 }
 

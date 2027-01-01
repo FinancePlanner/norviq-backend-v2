@@ -83,16 +83,17 @@ WHERE id = $1;
 DELETE FROM budget_plan_items WHERE id = $1;
 
 -- name: ListExpensesPage :many
--- getExpenses: newest first, the cursor already moved to the preceding day.
+-- getExpenses: newest first, in the same order as SearchExpenses.
 SELECT * FROM expenses
 WHERE user_id = sqlc.arg(user_id)
   AND (sqlc.narg(from_at)::timestamptz IS NULL OR occurred_on >= sqlc.narg(from_at)::timestamptz)
   AND (sqlc.narg(to_at)::timestamptz IS NULL OR occurred_on <= sqlc.narg(to_at)::timestamptz)
-  AND (sqlc.narg(through_at)::timestamptz IS NULL OR occurred_on <= sqlc.narg(through_at)::timestamptz)
-ORDER BY occurred_on DESC
+ORDER BY occurred_on DESC, COALESCE(created_at, 'epoch'::timestamptz) DESC, id DESC
 LIMIT sqlc.arg(row_limit);
 
 -- name: SearchExpenses :many
+-- after_* is the last expense of the page before. before_at is the older cursor,
+-- a moment: clients that are already out still send it.
 SELECT * FROM expenses
 WHERE user_id = sqlc.arg(user_id)
   AND (sqlc.narg(from_at)::timestamptz IS NULL OR occurred_on >= sqlc.narg(from_at)::timestamptz)
@@ -100,8 +101,11 @@ WHERE user_id = sqlc.arg(user_id)
   AND (sqlc.narg(category_id)::uuid IS NULL OR category_id = sqlc.narg(category_id)::uuid)
   AND (sqlc.narg(pillar)::text IS NULL OR pillar = sqlc.narg(pillar)::text)
   AND (sqlc.narg(before_at)::timestamptz IS NULL OR occurred_on < sqlc.narg(before_at)::timestamptz)
-ORDER BY occurred_on DESC
-LIMIT 1000;
+  AND (sqlc.narg(after_day)::date IS NULL
+       OR (occurred_on, COALESCE(created_at, 'epoch'::timestamptz), id)
+        < (sqlc.narg(after_day)::date, sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY occurred_on DESC, COALESCE(created_at, 'epoch'::timestamptz) DESC, id DESC
+LIMIT sqlc.arg(row_limit);
 
 -- name: ListExpensesRange :many
 SELECT * FROM expenses

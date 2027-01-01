@@ -213,7 +213,7 @@ func (s *actionServices) updateExpense(ctx context.Context, userID uuid.UUID, ar
 	if !ok {
 		return errorPayload("invalid id"), nil
 	}
-	items, _, err := s.expenses.GetExpenses(ctx, s.db, userID, nil, nil, 10000, nil)
+	items, err := s.expenses.GetExpenses(ctx, s.db, userID, nil, nil, 10000)
 	if err != nil {
 		return "", err
 	}

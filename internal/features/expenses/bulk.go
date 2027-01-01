@@ -116,7 +116,7 @@ func (b BulkImporter) ExistingDedupKeys(ctx context.Context, db expensesdb.DBTX,
 		from = timePtr(r.From.Add(-24 * time.Hour))
 		to = timePtr(r.To.Add(24 * time.Hour))
 	}
-	items, _, err := b.Service.GetExpenses(ctx, db, userID, from, to, 10000, nil)
+	items, err := b.Service.GetExpenses(ctx, db, userID, from, to, 10000)
 	if err != nil {
 		return nil, err
 	}

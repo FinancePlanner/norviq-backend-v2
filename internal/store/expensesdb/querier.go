@@ -35,7 +35,7 @@ type Querier interface {
 	// (expenses_user_id_external_id_key).
 	ListExpenseExternalIDs(ctx context.Context, arg ListExpenseExternalIDsParams) ([]*string, error)
 	ListExpensesInMonth(ctx context.Context, arg ListExpensesInMonthParams) ([]Expense, error)
-	// getExpenses: newest first, the cursor already moved to the preceding day.
+	// getExpenses: newest first, in the same order as SearchExpenses.
 	ListExpensesPage(ctx context.Context, arg ListExpensesPageParams) ([]Expense, error)
 	ListExpensesRange(ctx context.Context, arg ListExpensesRangeParams) ([]Expense, error)
 	ListPlanItemsByUser(ctx context.Context, userID uuid.UUID) ([]BudgetPlanItem, error)
@@ -64,6 +64,8 @@ type Querier interface {
 	// and then fewer than 10 vote. tax_id is already normalised by
 	// receipts.normalizeTaxID; the stored value gets the same treatment here.
 	ReceiptHistoryByTaxID(ctx context.Context, arg ReceiptHistoryByTaxIDParams) ([]ReceiptHistoryByTaxIDRow, error)
+	// after_* is the last expense of the page before. before_at is the older cursor,
+	// a moment: clients that are already out still send it.
 	SearchExpenses(ctx context.Context, arg SearchExpensesParams) ([]Expense, error)
 	SetHouseholdDefaultShare(ctx context.Context, arg SetHouseholdDefaultShareParams) error
 	SetSnapshotRevision(ctx context.Context, arg SetSnapshotRevisionParams) error

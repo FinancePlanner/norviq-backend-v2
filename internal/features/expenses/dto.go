@@ -171,7 +171,9 @@ type ExpenseSearchFilters struct {
 	CategoryID *uuid.UUID
 	Pillar     *BudgetPillar
 	Limit      int
-	Cursor     *time.Time
+	// After is the place the page before ended; Before is the older date cursor.
+	After  *expenseCursor
+	Before *time.Time
 }
 
 // ExpenseCategoryRequest is StockPlanShared.ExpenseCategoryRequest.

@@ -141,12 +141,9 @@ func (s PortfolioStore) Remove(ctx context.Context, id, userID uuid.UUID) error 
 	return s.Q.DeletePortfolioItem(ctx, item.ID)
 }
 
-// decodePortfolioRequest is `req.content.decode(CryptoPortfolioItemRequest)`.
-// JSON goes through swiftjson, where the "average_buy_price" CodingKey can
-// never match (the backendAPI key rewrite turns it into averageBuyPrice
-// first), so every JSON body is a 400 keyNotFound once symbol, name and
-// quantity check out. URL-encoded and multipart forms read the keys as
-// sent, so only they can create or update an item, as in Vapor.
+// decodePortfolioRequest is `req.content.decode(CryptoPortfolioItemRequest)`
+// for a JSON, URL-encoded or multipart body. Forms read the keys as sent, so
+// theirs is "average_buy_price" only.
 func decodePortfolioRequest(c *echo.Context) (PortfolioItemRequest, error) {
 	var p PortfolioItemRequest
 	raw := strings.TrimSpace(c.Request().Header.Get(echo.HeaderContentType))

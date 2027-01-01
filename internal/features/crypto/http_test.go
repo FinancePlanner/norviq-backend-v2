@@ -3,6 +3,7 @@ package crypto
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -160,14 +161,7 @@ func TestPortfolioCRUD(t *testing.T) {
 	tok := a.Token(a.proUser())
 	form := "application/x-www-form-urlencoded"
 
-	// Vapor bug ported: the JSON CodingKey "average_buy_price" can never match.
-	s, b := a.send(http.MethodPost, "/v1/crypto/portfolio", tok, "application/json",
-		`{"symbol":"btc","name":"Bitcoin","quantity":1,"averageBuyPrice":100,"average_buy_price":100}`)
-	if s != 400 || !strings.Contains(b, "average_buy_price") {
-		t.Fatalf("json post: %d %s", s, b)
-	}
-
-	s, b = a.send(http.MethodPost, "/v1/crypto/portfolio", tok, form, "symbol=+btc+&name=+Bitcoin+&quantity=1&average_buy_price=100")
+	s, b := a.send(http.MethodPost, "/v1/crypto/portfolio", tok, form, "symbol=+btc+&name=+Bitcoin+&quantity=1&average_buy_price=100")
 	if s != 201 || !strings.Contains(b, `"symbol":"BTC"`) || !strings.Contains(b, `"name":"Bitcoin"`) {
 		t.Fatalf("create: %d %s", s, b)
 	}
@@ -221,6 +215,87 @@ func TestPortfolioCRUD(t *testing.T) {
 	}
 	if s, _ = a.send(http.MethodDelete, "/v1/crypto/portfolio/"+id, tok, "", ""); s != 404 {
 		t.Fatalf("delete again: %d", s)
+	}
+}
+
+// The JSON bodies the clients send: iOS spells the price as the shared DTO's
+// CodingKey does (CryptoEndpoints.swift, JSONSerialization of Doubles), web
+// and the OpenAPI document spell it in camelCase.
+func TestPortfolioAcceptsJSON(t *testing.T) {
+	const jsonType = "application/json"
+	for client, price := range map[string]string{"ios": "average_buy_price", "web": "averageBuyPrice"} {
+		t.Run(client, func(t *testing.T) {
+			a := newCryptoApp(t)
+			tok := a.Token(a.proUser())
+			body := func(symbol, name, quantity, avg string) string {
+				return `{"name":"` + name + `","` + price + `":` + avg + `,"symbol":"` + symbol + `","quantity":` + quantity + `}`
+			}
+			item := func(status int, b string) PortfolioItemResponse {
+				t.Helper()
+				var it PortfolioItemResponse
+				if err := json.Unmarshal([]byte(b), &it); err != nil {
+					t.Fatalf("%d %s: %v", status, b, err)
+				}
+				return it
+			}
+
+			s, b := a.send(http.MethodPost, "/v1/crypto/portfolio", tok, jsonType, body(" btc ", " Bitcoin ", "0.12345678", "64250.5"))
+			created := item(s, b)
+			if s != http.StatusCreated || created.Symbol != "BTC" || created.Name != "Bitcoin" ||
+				created.Quantity != 0.12345678 || created.AverageBuyPrice != 64250.5 {
+				t.Fatalf("create: %d %s", s, b)
+			}
+			// CryptoPortfolioItemResponse on iOS has no CodingKeys, and its
+			// dates are optional strings.
+			for _, key := range []string{`"id":"`, `"averageBuyPrice":64250.5`, `"createdAt":"`, `"updatedAt":"`} {
+				if !strings.Contains(b, key) {
+					t.Errorf("response lacks %s: %s", key, b)
+				}
+			}
+
+			s, b = a.send(http.MethodPut, "/v1/crypto/portfolio/"+created.ID, tok, jsonType+"; charset=utf-8", body("eth", "Ether", "2", "10"))
+			updated := item(s, b)
+			if s != http.StatusOK || updated.ID != created.ID || updated.Symbol != "ETH" || updated.Quantity != 2 || updated.AverageBuyPrice != 10 {
+				t.Fatalf("update: %d %s", s, b)
+			}
+
+			// A second buy merges into the weighted average, as a form's does.
+			s, b = a.send(http.MethodPost, "/v1/crypto/portfolio", tok, jsonType, body("ETH", "Ether", "2", "20"))
+			merged := item(s, b)
+			if s != http.StatusCreated || merged.ID != created.ID || merged.Quantity != 4 || merged.AverageBuyPrice != 15 {
+				t.Fatalf("merge: %d %s", s, b)
+			}
+		})
+	}
+}
+
+// JSON is held to the form's rules: every field present, numbers numeric.
+func TestPortfolioJSONValidation(t *testing.T) {
+	a := newCryptoApp(t)
+	tok := a.Token(a.proUser())
+	cases := []struct {
+		name, body string
+		status     int
+		reason     string
+	}{
+		{"no symbol", `{"name":"B","quantity":1,"average_buy_price":1}`, 400, "No such key 'symbol'"},
+		{"no name", `{"symbol":"BTC","quantity":1,"average_buy_price":1}`, 400, "No such key 'name'"},
+		{"no quantity", `{"symbol":"BTC","name":"B","average_buy_price":1}`, 400, "No such key 'quantity'"},
+		{"no price", `{"symbol":"BTC","name":"B","quantity":1}`, 400, "No such key 'averageBuyPrice'"},
+		{"null price", `{"symbol":"BTC","name":"B","quantity":1,"average_buy_price":null}`, 400, "averageBuyPrice"},
+		{"quantity is text", `{"symbol":"BTC","name":"B","quantity":"x","average_buy_price":1}`, 400, "Value was not of type 'Double' at path 'quantity'"},
+		{"price is text", `{"symbol":"BTC","name":"B","quantity":1,"average_buy_price":"1"}`, 400, "Value was not of type 'Double' at path 'averageBuyPrice'"},
+		{"not JSON", `{"symbol":`, 400, "The given data was not valid JSON"},
+		{"empty", ``, 422, ""},
+	}
+	for _, c := range cases {
+		s, b := a.send(http.MethodPost, "/v1/crypto/portfolio", tok, "application/json", c.body)
+		if s != c.status || !strings.Contains(b, c.reason) {
+			t.Errorf("%s: %d %s", c.name, s, b)
+		}
+	}
+	if r := a.Do(http.MethodGet, "/v1/crypto/portfolio", tok, nil); string(r.Body) != "[]" {
+		t.Errorf("a rejected body was stored: %s", r.Body)
 	}
 }
 

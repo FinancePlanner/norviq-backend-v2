@@ -285,6 +285,23 @@ func comparisonMetrics(m marketdata.StockAnalysisMetricsResponse) map[string]flo
 	return out
 }
 
+// forecastPERange is the range of P/E the projected prices are worked out
+// with: a tenth around the P/E on expected earnings. Vapor took the trailing
+// P/E for the high end. After a weak year that one is far higher, and it is
+// no measure for years in which the earnings have grown. It stands in only
+// where there is no expected one.
+func forecastPERange(forward, trailing *float64) (low, high float64) {
+	pe := 20.0
+	for _, v := range []*float64{forward, trailing} {
+		if v != nil && *v > 0 {
+			pe = *v
+			break
+		}
+	}
+	low = math.Max(pe*0.9, 8)
+	return low, math.Max(pe*1.1, low+1)
+}
+
 // makeProjectionScenarios is StockServiceImpl.makeProjectionScenarios, except
 // that without revenue, a price or a share count it returns no scenario. Vapor
 // assumed revenue was 22% of market value and projected prices from that.
@@ -305,8 +322,7 @@ func makeProjectionScenarios(m marketdata.StockAnalysisMetricsResponse) []StockI
 	trailingRevenue := first.Revenue / revenueDenominator
 	trailingNetIncome := first.NetIncome / incomeDenominator
 
-	peLowBase := math.Max(deref(m.ForwardPE, 20)*0.9, 8)
-	peHighBase := math.Max(deref(m.TtmPE, peLowBase)*1.05, peLowBase+1)
+	peLowBase, peHighBase := forecastPERange(m.ForwardPE, m.TtmPE)
 	terminalGrowthRate := deref(m.TerminalGrowthRate, 0.025)
 	terminalMargin := math.Max(deref(m.TerminalMargin, 0.22), 0.08)
 	baseNetMargin := math.Max(deref(m.NetMargin, first.NetMargin), 0.05)

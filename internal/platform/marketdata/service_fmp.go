@@ -241,9 +241,20 @@ func (s *Service) AnalystEstimates(ctx context.Context, rawSymbol, rawPeriod str
 	if err != nil {
 		return nil, err
 	}
+	asked, err := s.NormalizeFMPResultLimit(ptr(analystEstimateYears), nil)
+	if err != nil {
+		return nil, err
+	}
 	key := "market:analyst-estimates:fmp:" + symbol + ":" + period
-	return payloadCached(ctx, s, key, "analyst-estimates",
+	paged := page != nil && *page > 0
+	if paged {
+		key += ":page:" + strconv.Itoa(*page) // the stored row holds the first page
+	}
+	rows, err := payloadCached(ctx, s, key, "analyst-estimates",
 		func() (*payloadRow, error) {
+			if paged {
+				return nil, nil
+			}
 			r, err := s.Q.GetAnalystEstimatesCache(ctx, marketdatadb.GetAnalystEstimatesCacheParams{Provider: fmpProviderName, Symbol: symbol, Period: period})
 			return loadRow(r, err, func(r marketdatadb.GetAnalystEstimatesCacheRow) payloadRow { return payloadRow(r) })
 		},
@@ -257,11 +268,18 @@ func (s *Service) AnalystEstimates(ctx context.Context, rawSymbol, rawPeriod str
 			return nil
 		},
 		func(f *FMP) ([]AnalystEstimatesResponse, error) {
-			return f.AnalystEstimates(ctx, symbol, period, page, limit)
+			return f.AnalystEstimates(ctx, symbol, period, page, asked)
 		},
 		func(payload string) error {
+			if paged {
+				return nil
+			}
 			return s.Q.UpsertAnalystEstimatesCache(ctx, marketdatadb.UpsertAnalystEstimatesCacheParams{ID: uuid.New(), Provider: fmpProviderName, Symbol: symbol, Period: period, Payload: payload})
 		})
+	if err == nil && limit != nil && len(rows) > *limit {
+		rows = rows[:*limit]
+	}
+	return rows, err
 }
 
 // Ratios is ratios (period default "FY", limit 5).

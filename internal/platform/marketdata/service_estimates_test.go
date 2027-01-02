@@ -7,6 +7,7 @@ import (
 )
 
 func TestExpectedYears(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	at := func(dates ...string) []AnalystEstimatesResponse {
 		rows := make([]AnalystEstimatesResponse, 0, len(dates))
 		for _, d := range dates {
@@ -24,11 +25,13 @@ func TestExpectedYears(t *testing.T) {
 		"the same year a few days later": {at("2026-01-31", "2027-01-31"), "2026-01-25", []string{"2027-01-31"}},
 		"the current year is missing":    {at("2028-01-25", "2029-01-25"), "2026-01-25", nil},
 		"a year in between is missing":   {at("2027-01-25", "2029-01-25"), "2026-01-25", []string{"2027-01-25"}},
+		"ended, not reported yet":        {at("2026-01-25", "2027-01-25"), "2025-01-26", []string{"2026-01-25", "2027-01-25"}},
+		"not reported for long":          {at("2024-12-31", "2025-12-31"), "2023-12-31", nil},
 		"no estimates":                   {nil, "2026-01-25", nil},
 		"no date":                        {at("2027-01-25"), "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := expectedYears(tc.rows, tc.reported)
+			got := expectedYears(tc.rows, tc.reported, now)
 			if len(got) != len(tc.want) {
 				t.Fatalf("got %+v, want %v", got, tc.want)
 			}
@@ -50,11 +53,13 @@ func TestGrowthFromALossIsNone(t *testing.T) {
 	}
 }
 
-// analysisFixture is a company that made 216 billion in its last year and is
-// expected to make 424 in the current one and 729 in the next.
+// analysisFixture is a made-up company in early January 2027: its year ends
+// in that month, with 200 billion in the last reported year, 400 expected of
+// the current one and 700 of the next.
 func analysisFixture(t *testing.T) *fixture {
 	t.Helper()
 	fx := newFixture(t, true, true)
+	fx.svc.Now = func() time.Time { return time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC) }
 	fx.stub.on("/quote", 200, map[string]any{"c": 135.0, "d": 1.5, "dp": 1.1, "h": 136, "l": 133, "o": 134, "pc": 133.5, "t": float64(time.Now().Unix())})
 	fx.stub.on("/stock/profile2", 200, map[string]any{"currency": "USD", "shareOutstanding": 24000.0})
 	fx.stub.on("/stock/metric", 200, map[string]any{"symbol": "AAPL", "metric": map[string]any{"peTTM": 14.5, "forwardPE": 14.0}})
@@ -65,14 +70,14 @@ func analysisFixture(t *testing.T) *fixture {
 	})
 	fx.stub.on("/stable/balance-sheet-statement", 200, []map[string]any{{"symbol": "AAPL", "date": "2026-01-25"}})
 	fx.stub.on("/stable/income-statement", 200, []map[string]any{
-		{"symbol": "AAPL", "date": "2026-01-25", "reportedCurrency": "USD", "revenue": 216e9},
+		{"symbol": "AAPL", "date": "2026-01-25", "reportedCurrency": "USD", "revenue": 200e9},
 	})
 	fx.stub.on("/stable/analyst-estimates", 200, []map[string]any{
-		{"symbol": "AAPL", "date": "2031-01-25", "revenueAvg": 978e9, "epsAvg": 20.95},
-		{"symbol": "AAPL", "date": "2030-01-25", "revenueAvg": 1018e9, "epsAvg": 25.79},
-		{"symbol": "AAPL", "date": "2029-01-25", "revenueAvg": 926e9, "epsAvg": 21.70},
-		{"symbol": "AAPL", "date": "2028-01-25", "revenueAvg": 729e9, "epsAvg": 16.51},
-		{"symbol": "AAPL", "date": "2027-01-25", "revenueAvg": 424e9, "epsAvg": 9.64},
+		{"symbol": "AAPL", "date": "2031-01-25", "revenueAvg": 950e9, "epsAvg": 21.0},
+		{"symbol": "AAPL", "date": "2030-01-25", "revenueAvg": 1000e9, "epsAvg": 26.0},
+		{"symbol": "AAPL", "date": "2029-01-25", "revenueAvg": 900e9, "epsAvg": 22.0},
+		{"symbol": "AAPL", "date": "2028-01-25", "revenueAvg": 700e9, "epsAvg": 17.0},
+		{"symbol": "AAPL", "date": "2027-01-25", "revenueAvg": 400e9, "epsAvg": 10.0},
 	})
 	return fx
 }
@@ -87,11 +92,11 @@ func TestAnalysisTakesWhatIsExpectedFromEstimates(t *testing.T) {
 		got  *float64
 		want float64
 	}{
-		"current year's revenue growth": {got.CurrentYearExpectedRevenueGrowth, 424.0/216 - 1},
-		"next year's revenue growth":    {got.NextYearRevenueGrowth, 729.0/424 - 1},
-		"next year's EPS growth":        {got.NextYearEPSGrowth, 16.51/9.64 - 1},
-		"two-year forward P/E":          {got.TwoYearForwardPE, 14 * 9.64 / 16.51},
-		"two-year revenue stack":        {got.TwoYearStackExpectedRevenueGrowth, 729.0/216 - 1},
+		"current year's revenue growth": {got.CurrentYearExpectedRevenueGrowth, 1},
+		"next year's revenue growth":    {got.NextYearRevenueGrowth, 0.75},
+		"next year's EPS growth":        {got.NextYearEPSGrowth, 0.7},
+		"two-year forward P/E":          {got.TwoYearForwardPE, 14 / 1.7},
+		"two-year revenue stack":        {got.TwoYearStackExpectedRevenueGrowth, 2.5},
 		"last year's revenue growth":    {got.LastYearRevenueGrowth, 1.14},
 	} {
 		if v.got == nil {
@@ -101,11 +106,15 @@ func TestAnalysisTakesWhatIsExpectedFromEstimates(t *testing.T) {
 		}
 	}
 
+	if got.TwoYearStackExpectedEPSGrowth != nil {
+		t.Errorf("a stack of reported and estimated EPS: %v", *got.TwoYearStackExpectedEPSGrowth)
+	}
+
 	if got.BaseYear == nil || *got.BaseYear != 2027 {
 		t.Errorf("base year %v, want 2027", got.BaseYear)
 	}
 	// The fifth year has no estimate: it grows at the terminal rate at least.
-	want := []float64{729e9, 926e9, 1018e9, 978e9, 978e9 * 1.025}
+	want := []float64{700e9, 900e9, 1000e9, 950e9, 950e9 * 1.025}
 	if len(got.YearlyProjections) != len(want) {
 		t.Fatalf("%d projections, want %d", len(got.YearlyProjections), len(want))
 	}
@@ -115,8 +124,8 @@ func TestAnalysisTakesWhatIsExpectedFromEstimates(t *testing.T) {
 		}
 	}
 	// Worked out apart from this code.
-	if got.DCFBasePrice == nil || !near(*got.DCFBasePrice, 152, 1) {
-		t.Errorf("fair value %v, want about 152", got.DCFBasePrice)
+	if got.DCFBasePrice == nil || !near(*got.DCFBasePrice, 147.185, 0.01) {
+		t.Errorf("fair value %v, want about 147.19", got.DCFBasePrice)
 	}
 	if got.DCFBearPrice == nil || got.DCFBullPrice == nil || *got.DCFBearPrice >= *got.DCFBasePrice || *got.DCFBullPrice <= *got.DCFBasePrice {
 		t.Errorf("range %v to %v around %v", got.DCFBearPrice, got.DCFBullPrice, got.DCFBasePrice)
@@ -136,8 +145,8 @@ func TestAnalysisTakesWhatIsExpectedFromEstimates(t *testing.T) {
 func TestAnalysisWithoutEstimatesExpectsNothing(t *testing.T) {
 	for name, body := range map[string]any{
 		"none":                  []map[string]any{},
-		"only the far years":    []map[string]any{{"date": "2031-01-25", "revenueAvg": 978e9}, {"date": "2030-01-25", "revenueAvg": 1018e9}},
-		"only the current year": []map[string]any{{"date": "2027-01-25", "revenueAvg": 424e9, "epsAvg": 9.64}},
+		"only the far years":    []map[string]any{{"symbol": "AAPL", "date": "2031-01-25", "revenueAvg": 950e9}, {"symbol": "AAPL", "date": "2030-01-25", "revenueAvg": 1000e9}},
+		"only the current year": []map[string]any{{"symbol": "AAPL", "date": "2027-01-25", "revenueAvg": 400e9, "epsAvg": 10.0}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := analysisFixture(t)
@@ -156,6 +165,10 @@ func TestAnalysisWithoutEstimatesExpectsNothing(t *testing.T) {
 					t.Errorf("%s: %v", field, *v)
 				}
 			}
+			// The row was read: the current year is known, the next is not.
+			if known := got.CurrentYearExpectedRevenueGrowth != nil; known != (name == "only the current year") {
+				t.Errorf("current year's growth %v", got.CurrentYearExpectedRevenueGrowth)
+			}
 			if len(got.YearlyProjections) != 0 {
 				t.Errorf("projections %+v", got.YearlyProjections)
 			}
@@ -170,7 +183,7 @@ func TestAnalysisWithoutEstimatesExpectsNothing(t *testing.T) {
 func TestAnalysisDoesNotMixCurrencies(t *testing.T) {
 	fx := analysisFixture(t)
 	fx.stub.on("/stable/income-statement", 200, []map[string]any{
-		{"symbol": "AAPL", "date": "2026-01-25", "reportedCurrency": "TWD", "revenue": 216e9},
+		{"symbol": "AAPL", "date": "2026-01-25", "reportedCurrency": "TWD", "revenue": 200e9},
 	})
 	got, err := fx.svc.Analysis(context.Background(), "AAPL", AnalysisParams{})
 	if err != nil {
@@ -178,8 +191,70 @@ func TestAnalysisDoesNotMixCurrencies(t *testing.T) {
 	}
 	// Price times shares, over the P/E and the margin.
 	base := 135.0 * 24e9 / 14.5 / 0.625
-	if len(got.YearlyProjections) != 5 || !near(got.YearlyProjections[0].Revenue/1e9, base*729/424/1e9, 1e-6) {
-		t.Errorf("projections %+v, want the first at %v", got.YearlyProjections, base*729/424)
+	if got.DCFBasePrice != nil {
+		t.Errorf("fair value %v from two currencies", *got.DCFBasePrice)
+	}
+	if len(got.YearlyProjections) != 5 || !near(got.YearlyProjections[0].Revenue/1e9, base*1.75/1e9, 1e-6) {
+		t.Errorf("projections %+v, want the first at %v", got.YearlyProjections, base*1.75)
+	}
+}
+
+// In June the current year ends within eight months: it is the first year
+// ahead, and the projections start from the reported one.
+func TestProjectionsStartFromTheYearEndNearestToNow(t *testing.T) {
+	fx := analysisFixture(t)
+	fx.svc.Now = func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+	got, err := fx.svc.Analysis(context.Background(), "AAPL", AnalysisParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BaseYear == nil || *got.BaseYear != 2026 || len(got.YearlyProjections) != 5 ||
+		got.YearlyProjections[0].Year != 2027 || !near(got.YearlyProjections[0].Revenue/1e9, 400, 1e-6) ||
+		!near(got.YearlyProjections[4].Revenue/1e9, 950, 1e-6) {
+		t.Errorf("base %v, projections %+v", got.BaseYear, got.YearlyProjections)
+	}
+	if got.DCFBasePrice == nil || !near(*got.DCFBasePrice, 134.541, 0.01) {
+		t.Errorf("fair value %v, want about 134.54", got.DCFBasePrice)
+	}
+	if got.NextYearRevenueGrowth == nil || !near(*got.NextYearRevenueGrowth, 0.75, 1e-9) {
+		t.Errorf("next year's growth %v", got.NextYearRevenueGrowth)
+	}
+}
+
+func TestGrowthAheadStaysFinite(t *testing.T) {
+	year := func(revenue, eps float64) AnalystEstimatesResponse {
+		return AnalystEstimatesResponse{RevenueAvg: &revenue, EpsAvg: &eps}
+	}
+	got := growthAhead([]AnalystEstimatesResponse{year(100, 10), year(105, -4), year(110, 2), year(1, 2)})
+	want := []expectedGrowth{{0.05, -0.9}, {110.0/105 - 1, 110.0/105 - 1}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range got {
+		if !near(got[i].revenue, want[i].revenue, 1e-9) || !near(got[i].netIncome, want[i].netIncome, 1e-9) {
+			t.Errorf("year %d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// A fund has no statements: the answer "none" is kept like any other.
+func TestAnalysisAsksOnceForStatementsThatDoNotExist(t *testing.T) {
+	fx := analysisFixture(t)
+	fx.stub.on("/stable/balance-sheet-statement", 200, []map[string]any{})
+	fx.stub.on("/stable/income-statement", 200, []map[string]any{})
+	for range 2 {
+		got, err := fx.svc.Analysis(context.Background(), "AAPL", AnalysisParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.YearlyProjections) != 0 || got.DCFBasePrice != nil {
+			t.Errorf("projections without a reported year: %+v", got.YearlyProjections)
+		}
+	}
+	for _, path := range []string{"/stable/income-statement", "/stable/balance-sheet-statement"} {
+		if n := fx.stub.count(path); n != 1 {
+			t.Errorf("%s asked %d times, want 1", path, n)
+		}
 	}
 }
 
@@ -196,5 +271,14 @@ func TestAnalystEstimatesKeepAllYearsForTheNextCaller(t *testing.T) {
 	}
 	if n := fx.stub.count("/stable/analyst-estimates"); n != 1 {
 		t.Errorf("asked %d times, want 1", n)
+	}
+	// Another page is another answer, and does not replace the first.
+	fx.stub.on("/stable/analyst-estimates", 200, []map[string]any{{"symbol": "AAPL", "date": "2020-01-25"}})
+	if second, err := fx.svc.AnalystEstimates(context.Background(), "AAPL", "annual", ptr(1), nil); err != nil || len(second) != 1 {
+		t.Fatalf("second page: %d rows, %v", len(second), err)
+	}
+	fx.cache.RemoveAll()
+	if again, err := fx.svc.AnalystEstimates(context.Background(), "AAPL", "annual", nil, nil); err != nil || len(again) != 5 {
+		t.Fatalf("first page after the second: %d rows, %v", len(again), err)
 	}
 }

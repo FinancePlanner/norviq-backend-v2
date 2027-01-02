@@ -107,7 +107,8 @@ func CalculateDCFPrice(projections []YearlyProjectionResponse, sharesOutstanding
 //
 // What is expected comes from analysts' estimates. Vapor took the growth of
 // years already reported for it. A stock without estimates gets no growth of
-// the next year, no projections and no fair value.
+// the next year, no projections and no fair value. There is no two-year stack
+// of the EPS: reported and estimated EPS leave out different costs.
 func (s *Service) Analysis(ctx context.Context, rawSymbol string, params AnalysisParams) (StockAnalysisMetricsResponse, error) {
 	symbol, err := normalizeSymbol(rawSymbol)
 	if err != nil {
@@ -184,9 +185,9 @@ func (s *Service) Analysis(ctx context.Context, rawSymbol string, params Analysi
 		profile      *CompanyProfileResponse
 		balanceSheet *BalanceSheetStatementResponse
 		income       *IncomeStatementResponse
-		estimates    []AnalystEstimatesResponse
+		expected     []AnalystEstimatesResponse
 	)
-	wg.Add(5)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		if q, err := s.Quote(ctx, symbol); err == nil {
@@ -205,25 +206,25 @@ func (s *Service) Analysis(ctx context.Context, rawSymbol string, params Analysi
 	}()
 	go func() {
 		defer wg.Done()
-		income = latestAnnual(ctx, s, "income", symbol, s.IncomeStatement)
-	}()
-	go func() {
-		defer wg.Done()
+		if latestGrowth == nil {
+			return
+		}
 		rows, err := s.AnalystEstimates(ctx, symbol, "annual", nil, nil)
 		if err != nil {
 			s.logger().Warn("market.analysis analystEstimates failed", "symbol", symbol, "error", err)
 			return
 		}
-		estimates = rows
+		if expected = expectedYears(rows, latestGrowth.Date, s.now()); len(expected) == 0 {
+			return
+		}
+		if income = latestAnnual(ctx, s, "income", symbol, s.IncomeStatement); income != nil && income.Date != latestGrowth.Date {
+			income = nil // not the year the estimates follow
+		}
 	}()
 	wg.Wait()
 
-	var expected []AnalystEstimatesResponse
-	if latestGrowth != nil {
-		expected = expectedYears(estimates, latestGrowth.Date)
-	}
 	var currentYearRevenueGrowth, nextYearRevenueGrowth, nextYearEPSGrowth *float64
-	if len(expected) > 0 && income != nil && income.Date == latestGrowth.Date {
+	if len(expected) > 0 && income != nil {
 		currentYearRevenueGrowth = growthFrom(income.Revenue, expected[0].RevenueAvg)
 	}
 	if len(expected) > 1 {
@@ -258,28 +259,25 @@ func (s *Service) Analysis(ctx context.Context, rawSymbol string, params Analysi
 	terminalMargin := orDefault(params.TerminalMargin, 0.22)
 	fcfMarginAssumption := orDefault(params.FCFMarginAssumption, 1.0)
 
-	// The projections start from the revenue expected of the current year. The
-	// estimates are in the currency of the company's reports: where the share
-	// trades in another, they start from the revenue worked out from the price.
-	ahead := growthAhead(expected)
-	baseYear, baseRevenue := s.now().Year(), 0.0
-	if len(ahead) > 0 && income != nil && income.ReportedCurrency != nil && currentQuote != nil {
-		if end, ok := fiscalYearEnd(expected[0].Date); ok {
-			baseYear = end.Year()
-		}
-		baseRevenue = ttmRevenue
-		if strings.EqualFold(*income.ReportedCurrency, currentQuote.Currency) {
-			baseRevenue = *expected[0].RevenueAvg
-		}
+	// Estimates are in the currency of the company's reports. Where the share
+	// trades in another, their growth is applied to the trailing revenue, and
+	// there is no fair value: the debt is in the currency of the reports too.
+	base, projected := newProjectionBase(income, expected, s.now())
+	sameCurrency := income != nil && income.ReportedCurrency != nil && currentQuote != nil &&
+		strings.EqualFold(*income.ReportedCurrency, currentQuote.Currency)
+	if !projected {
+		base.year = s.now().Year()
+	} else if !sameCurrency {
+		base.revenue = ttmRevenue
 	}
 
 	build := func(shift float64) []YearlyProjectionResponse {
 		projections := make([]YearlyProjectionResponse, 0, 5)
-		currentRev := baseRevenue
+		currentRev := base.revenue
 		for i := 1; i <= 5; i++ {
 			var revGrowth, niGrowth float64
-			if i <= len(ahead) {
-				revGrowth, niGrowth = ahead[i-1].revenue+shift, ahead[i-1].netIncome+shift
+			if i <= len(base.ahead) {
+				revGrowth, niGrowth = base.ahead[i-1].revenue+shift, base.ahead[i-1].netIncome+shift
 			} else {
 				last := projections[len(projections)-1]
 				revGrowth = math.Max(last.RevenueGrowth-0.03, terminalGrowthRate)
@@ -296,7 +294,7 @@ func (s *Service) Analysis(ctx context.Context, rawSymbol string, params Analysi
 				actualEPS = actualNetInc / *sharesOutstanding
 			}
 			projections = append(projections, YearlyProjectionResponse{
-				Year: baseYear + i, Revenue: currentRev, RevenueGrowth: revGrowth,
+				Year: base.year + i, Revenue: currentRev, RevenueGrowth: revGrowth,
 				NetIncome: actualNetInc, NetIncomeGrowth: niGrowth, NetMargin: target,
 				EPS: actualEPS, FCF: ptr(fcf), FCFMargin: ptr(target * fcfMarginAssumption),
 			})
@@ -321,7 +319,6 @@ func (s *Service) Analysis(ctx context.Context, rawSymbol string, params Analysi
 		LastYearEPSGrowth:                     growthField(priorGrowth, eps),
 		TtmVsNTMEPSGrowth:                     delta(currentYearEPSGrowth, ttmEPSGrowth),
 		CurrentQuarterEPSGrowthVsPreviousYear: metricPercent("epsGrowthQuarterlyYoy", basic),
-		TwoYearStackExpectedEPSGrowth:         stackedGrowth(currentYearEPSGrowth, nextYearEPSGrowth),
 		LastYearRevenueGrowth:                 growthField(priorGrowth, rev),
 		TtmVsNTMRevenueGrowth:                 delta(currentYearRevenueGrowth, ttmRevenueGrowth),
 		CurrentQuarterRevenueGrowthVsPreviousYear: metricPercent("revenueGrowthQuarterlyYoy", basic),
@@ -329,18 +326,19 @@ func (s *Service) Analysis(ctx context.Context, rawSymbol string, params Analysi
 		CurrentPrice:                              currentPrice,
 		MarketCap:                                 marketCap,
 		SharesOutstanding:                         sharesOutstanding,
-		BaseYear:                                  ptr(baseYear),
+		BaseYear:                                  ptr(base.year),
 		WACC:                                      ptr(wacc),
 		TerminalGrowthRate:                        ptr(terminalGrowthRate),
 		TerminalMargin:                            ptr(terminalMargin),
 		NetDebt:                                   ptr(netDebt),
 	}
-	if baseRevenue > 0 {
-		base := build(0)
-		resp.YearlyProjections = base
-		resp.DCFBasePrice = CalculateDCFPrice(base, sharesOutstanding, wacc, terminalGrowthRate, netDebt)
-		resp.DCFBearPrice = CalculateDCFPrice(build(-0.03), sharesOutstanding, wacc, terminalGrowthRate, netDebt)
-		resp.DCFBullPrice = CalculateDCFPrice(build(0.03), sharesOutstanding, wacc, terminalGrowthRate, netDebt)
+	if projected && base.revenue > 0 {
+		resp.YearlyProjections = build(0)
+		if sameCurrency {
+			resp.DCFBasePrice = CalculateDCFPrice(resp.YearlyProjections, sharesOutstanding, wacc, terminalGrowthRate, netDebt)
+			resp.DCFBearPrice = CalculateDCFPrice(build(-0.03), sharesOutstanding, wacc, terminalGrowthRate, netDebt)
+			resp.DCFBullPrice = CalculateDCFPrice(build(0.03), sharesOutstanding, wacc, terminalGrowthRate, netDebt)
+		}
 	}
 	return resp, nil
 }

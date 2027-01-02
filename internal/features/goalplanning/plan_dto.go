@@ -63,6 +63,8 @@ type Plan struct {
 	LeftOut           []LeftOutGoal `json:"leftOut"`
 	TypicalMonth      *TypicalMonth `json:"typicalMonth"`
 	YearlyCosts       []YearlyCost  `json:"yearlyCosts"`
+
+	yearly []yearlyCost // YearlyCosts in Currency, without those that have no rate
 }
 
 // RealNumber is what is left in an average month. FutureYou and
@@ -119,6 +121,8 @@ type PlanGoal struct {
 	HighestPrice               *float64  `json:"highestPrice"`
 	EarliestMonth              *string   `json:"earliestMonth"`
 	Debt                       *PlanDebt `json:"debt,omitempty"`
+
+	fixed bool // it takes MonthlyNeed every month, before the other goals
 }
 
 // PlanDebt is what clearing a debt by its date costs, next to paying only the
@@ -317,6 +321,7 @@ func (g *plannedGoal) dto() PlanGoal {
 		TargetMonth: g.targetMonth.String(), MonthsLeft: g.goal.months, DatePassed: g.datePassed,
 		Complete: g.goal.complete(), MonthlyNeed: g.goal.monthlyNeed(),
 		IsEstimate: goalKind(g.row.Kind) == kindInvest, UnpricedSymbols: orEmpty(g.unpriced),
+		fixed: g.goal.demand().fixed,
 	}
 	if out.Complete {
 		late := false

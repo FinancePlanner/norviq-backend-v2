@@ -261,3 +261,6 @@ VALUES ($1, $2, $3, $4, $5, $6);
 SELECT * FROM financial_goal_adjustment_drafts
 WHERE suggestion_id = ANY(sqlc.arg(suggestion_ids)::uuid[])
 ORDER BY created_at DESC;
+
+-- name: GetUserEmailForMail :one
+SELECT email, email_verified_at FROM users WHERE id = $1;

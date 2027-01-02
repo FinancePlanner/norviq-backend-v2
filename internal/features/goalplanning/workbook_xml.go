@@ -258,10 +258,11 @@ type sheetColumn struct {
 	hidden      bool
 }
 
-// colorRule colors the cells of area in which formula is true.
+// colorRule colors the cells of area that compare with value. Not a formula: Numbers shows a
+// warning in place of the color.
 type colorRule struct {
-	area, formula string
-	dxf           int
+	area, operator, value string
+	dxf                   int
 }
 
 // inputRule limits what can be typed into the cells of area. It is a list when
@@ -302,8 +303,8 @@ func (f *workbookFile) sheetXML() string {
 	}
 	out.WriteString("</mergeCells>")
 	for i, c := range f.colors {
-		fmt.Fprintf(&out, `<conditionalFormatting sqref="%s"><cfRule type="expression" dxfId="%d" priority="%d"><formula>%s</formula></cfRule></conditionalFormatting>`,
-			c.area, c.dxf, i+1, escapeXML(c.formula))
+		fmt.Fprintf(&out, `<conditionalFormatting sqref="%s"><cfRule type="cellIs" operator="%s" dxfId="%d" priority="%d"><formula>%s</formula></cfRule></conditionalFormatting>`,
+			c.area, c.operator, c.dxf, i+1, escapeXML(c.value))
 	}
 	fmt.Fprintf(&out, `<dataValidations count="%d">`, len(f.inputs))
 	for _, r := range f.inputs {

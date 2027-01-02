@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -158,8 +159,8 @@ func TestWorkbookExample(t *testing.T) {
 		"I11": "764", "I12": "250", "I13": "158.33", "I14": "91.67",
 		"D18": "1", "D19": "2027",
 		"B5": "694.44", "D5": "514", "F5": "-180.44", "H5": "0.74",
-		"B27": "Holiday", "H27": "416.67", "I27": "On time",
-		"B28": "Renovation", "H28": "555.56", "I28": "Late",
+		"B28": "Holiday", "H28": "416.67", "I28": "On time",
+		"B29": "Renovation", "H29": "555.56", "I29": "Late",
 	})
 	// What changes when the user types.
 	change := func(cell string, v any) {
@@ -169,17 +170,17 @@ func TestWorkbookExample(t *testing.T) {
 		}
 	}
 	change("D15", 201) // extra money
-	if got := w.calculated("I28"); got != "On time" {
+	if got := w.calculated("I29"); got != "On time" {
 		t.Errorf("with 201 more, the renovation is %q", got)
 	}
 	change("D15", nil)
-	change("C28", 10000) // a cheaper renovation
+	change("C29", 10000) // a cheaper renovation
 	if got := w.calculated("B5"); !strings.HasPrefix(got, "416.66") {
 		t.Errorf("with a renovation of 10,000, the need is %s", got)
 	}
 	// A year without a month is its December.
-	change("E28", nil)
-	if got := w.calculated("K28"); got != "36" {
+	change("E29", nil)
+	if got := w.calculated("K29"); got != "36" {
 		t.Errorf("without a month, %s months are left", got)
 	}
 }
@@ -190,6 +191,45 @@ func TestWorkbookLargeEarlyGoal(t *testing.T) {
 	openPlan(t, p, nil, workbookEnglish).wantStored(map[string]string{"B5": "1666.67"})
 }
 
+// Each column of the yearly costs says what goes in it, also in the empty file.
+func TestWorkbookYearlyCostHeadings(t *testing.T) {
+	content, err := blankWorkbook(2027, workbookPortuguese)
+	openWorkbook(t, content, err).wantStored(map[string]string{"F18": "Custo", "H18": "Mês", "I18": "Por ano", "F19": ""})
+	w := openPlan(t, examplePlan(), exampleCosts(), workbookEnglish)
+	w.wantStored(map[string]string{"F18": "Cost", "H18": "Month", "I18": "A year", "F19": "Car insurance", "H19": "3", "I19": "620"})
+	w.wantRecalculated()
+}
+
+// A note about the spending needs a spending to be about.
+func TestWorkbookSpendingNotes(t *testing.T) {
+	notes := []string{"Your spending comes from 4 of the last 12 months", "What you spent includes yearly costs"}
+	p := examplePlan()
+	p.RealNumber.MonthsUsed, p.RealNumber.YearlyCostsNotInSpending = p.RealNumber.MonthsUsed[8:], number(51.67)
+	for _, note := range notes {
+		if got := openPlan(t, p, exampleCosts(), workbookEnglish).notes(); !strings.Contains(got, note) {
+			t.Errorf("no note %q in %q", note, got)
+		}
+	}
+	p.RealNumber.MonthlyIncome, p.RealNumber.Amount = nil, nil
+	w := openPlan(t, p, exampleCosts(), workbookEnglish)
+	w.wantStored(map[string]string{"D9": ""})
+	for _, note := range notes {
+		if got := w.notes(); strings.Contains(got, note) {
+			t.Errorf("note %q without a spending", note)
+		}
+	}
+}
+
+// The first month itself has not passed.
+func TestWorkbookDueInTheFirstMonth(t *testing.T) {
+	p := examplePlan()
+	p.Goals = p.Goals[:1]
+	p.Goals[0].TargetAmountInPlanCurrency, p.Goals[0].TargetMonth = 300, "2027-01"
+	w := openPlan(t, p, nil, workbookEnglish)
+	w.wantStored(map[string]string{"H28": "300", "I28": "On time"})
+	w.wantRecalculated()
+}
+
 // A goal from before the plan is late, however much money there is.
 func TestWorkbookPassedDateWithEnoughMoney(t *testing.T) {
 	p := examplePlan()
@@ -197,7 +237,7 @@ func TestWorkbookPassedDateWithEnoughMoney(t *testing.T) {
 	p.Goals[1].TargetMonth, p.Goals[1].Complete = "2026-11", true
 	p.Goals = append(p.Goals, PlanGoal{Name: "On its way", TargetAmountInPlanCurrency: 900, TargetMonth: "2026-12", fixed: true})
 	w := openPlan(t, p, nil, workbookEnglish)
-	w.wantStored(map[string]string{"B5": "300", "I27": "Late", "I28": "Done", "I29": "Late"})
+	w.wantStored(map[string]string{"B5": "300", "I28": "Late", "I29": "Done", "I30": "Late"})
 	w.wantRecalculated()
 }
 
@@ -206,7 +246,7 @@ func TestWorkbookPassedDate(t *testing.T) {
 	p.Goals = p.Goals[:1]
 	p.Goals[0].TargetMonth = "2026-05"
 	w := openPlan(t, p, nil, workbookEnglish)
-	w.wantStored(map[string]string{"B5": "5000", "H27": "5000", "K27": "1", "I27": "Late"})
+	w.wantStored(map[string]string{"B5": "5000", "H28": "5000", "K28": "1", "I28": "Late"})
 	w.wantRecalculated()
 }
 
@@ -265,7 +305,7 @@ func TestWorkbookStoresResultsAsNumbers(t *testing.T) {
 		t.Fatal(err)
 	}
 	sheet := partOf(t, content, "xl/worksheets/sheet1.xml")
-	for _, cell := range []string{"B5", "D5", "F5", "H5", "D13", "H27"} {
+	for _, cell := range []string{"B5", "D5", "F5", "H5", "D13", "H28"} {
 		_, after, ok := strings.Cut(sheet, `<c r="`+cell+`"`)
 		tag, _, _ := strings.Cut(after, ">")
 		if !ok || strings.Contains(tag, "t=") {
@@ -295,18 +335,18 @@ func partOf(t *testing.T, content []byte, name string) string {
 func TestWorkbookUnknownFigures(t *testing.T) {
 	cases := workbookCases()
 	openPlan(t, cases["no income"], nil, workbookEnglish).wantStored(map[string]string{
-		"D8": "", "D9": "", "D11": "", "D13": "", "D14": "", "D5": "", "F5": "", "H5": "", "B5": "694.44", "I12": "", "I14": "", "I27": "",
+		"D8": "", "D9": "", "D11": "", "D13": "", "D14": "", "D5": "", "F5": "", "H5": "", "B5": "694.44", "I12": "", "I14": "", "I28": "",
 	})
 	// Income alone is not money left.
 	openPlan(t, cases["no spending"], nil, workbookEnglish).wantStored(map[string]string{"D8": "39120", "D9": "", "D13": "", "D5": ""})
 	openPlan(t, cases["below zero"], nil, workbookEnglish).wantStored(map[string]string{
-		"D13": "-120.55", "D5": "-120.55", "H5": "0", "I27": "Late", "I28": "Late",
+		"D13": "-120.55", "D5": "-120.55", "H5": "0", "I28": "Late", "I29": "Late",
 	})
 	openPlan(t, cases["no budget"], nil, workbookEnglish).wantStored(map[string]string{"I8": "", "I9": "", "I10": "", "I11": "", "I12": ""})
 	openPlan(t, cases["no goals"], nil, workbookEnglish).wantStored(map[string]string{"B5": "", "D5": "514", "F5": "", "H5": ""})
-	openPlan(t, cases["complete"], nil, workbookEnglish).wantStored(map[string]string{"D27": "5000", "H27": "0", "I27": "Done"})
+	openPlan(t, cases["complete"], nil, workbookEnglish).wantStored(map[string]string{"D28": "5000", "H28": "0", "I28": "Done"})
 	openPlan(t, cases["fixed amounts"], nil, workbookEnglish).wantStored(map[string]string{
-		"G27": "160.07", "H27": "160.07", "I27": "On time", "G28": "", "G29": "0", "H29": "0", "I29": "On time",
+		"G28": "160.07", "H28": "160.07", "I28": "On time", "G29": "", "G30": "0", "H30": "0", "I30": "On time",
 	})
 }
 
@@ -366,11 +406,11 @@ func TestWorkbookCurrency(t *testing.T) {
 		language   workbookLanguage
 		want, have string
 	}{
-		{"EUR", workbookEnglish, `"€"#,##0;-"€"#,##0`, "€694"},
-		{"EUR", workbookPortuguese, `#,##0\ "€";-#,##0\ "€"`, "694 €"},
-		{"USD", workbookEnglish, `"$"#,##0;-"$"#,##0`, "$694"},
-		{"CHF", workbookEnglish, `"CHF "#,##0;-"CHF "#,##0`, "CHF 694"},
-		{"CHF", workbookPortuguese, `#,##0\ "CHF";-#,##0\ "CHF"`, "694 CHF"},
+		{"EUR", workbookEnglish, `"€"#,##0`, "€694"},
+		{"EUR", workbookPortuguese, `#,##0\ "€"`, "694 €"},
+		{"USD", workbookEnglish, `"$"#,##0`, "$694"},
+		{"CHF", workbookEnglish, `"CHF "#,##0`, "CHF 694"},
+		{"CHF", workbookPortuguese, `#,##0\ "CHF"`, "694 CHF"},
 	} {
 		t.Run(tc.currency+" "+string(tc.language), func(t *testing.T) {
 			p := examplePlan()
@@ -403,9 +443,9 @@ func TestWorkbookTextIsNeverAFormula(t *testing.T) {
 	// A character that a file cannot hold does not break it.
 	p.Goals = append(p.Goals, PlanGoal{Name: "bell\a", TargetAmountInPlanCurrency: 100, TargetMonth: "2028-01"})
 	w := openPlan(t, p, costs, workbookEnglish)
-	first := 27 + len(costs) + 1 - fewestCosts
+	first := 28 + len(costs) + 1 - fewestCosts
 	for i, name := range names {
-		for _, cell := range []string{fmt.Sprintf("B%d", first+i), fmt.Sprintf("F%d", 18+i)} {
+		for _, cell := range []string{fmt.Sprintf("B%d", first+i), fmt.Sprintf("F%d", firstCost+i)} {
 			if got := w.stored(cell); got != name || w.formula(cell) != "" {
 				t.Errorf("%s is %q with the formula %q, want the text %q", cell, got, w.formula(cell), name)
 			}
@@ -420,7 +460,7 @@ func TestWorkbookTextIsNeverAFormula(t *testing.T) {
 func TestWorkbookThirtyGoals(t *testing.T) {
 	p := workbookCases()["thirty goals"]
 	w := openPlan(t, p, nil, workbookEnglish)
-	w.wantStored(map[string]string{"B27": "Goal 1", "B56": "Goal 30", "B57": "", "B58": ""})
+	w.wantStored(map[string]string{"B28": "Goal 1", "B57": "Goal 30", "B58": "", "B59": ""})
 	layout, err := w.file.GetPageLayout(w.sheet)
 	if err != nil {
 		t.Fatal(err)
@@ -459,7 +499,7 @@ func TestWorkbookLongNames(t *testing.T) {
 		p.LeftOut = append(p.LeftOut, LeftOutGoal{Name: long})
 	}
 	w := openPlan(t, p, []yearlyCost{{long, 10, 1}}, workbookEnglish)
-	for _, cell := range []string{"B27", "F18"} {
+	for _, cell := range []string{"B28", "F19"} {
 		if got := []rune(w.stored(cell)); len(got) != mostCharacters || got[len(got)-1] != '…' {
 			t.Errorf("%s has %d characters", cell, len(got))
 		}
@@ -476,7 +516,7 @@ func TestWorkbookLongNames(t *testing.T) {
 
 // Without a start or a number of months, nothing is known.
 func TestWorkbookEmptiedCells(t *testing.T) {
-	for cell, empty := range map[string][]string{"D10": {"D13", "D5", "H5", "I28"}, "D18": {"B5", "H5", "H28", "I28"}, "D19": {"B5", "H5", "H28", "I28"}} {
+	for cell, empty := range map[string][]string{"D10": {"D13", "D5", "H5", "I29"}, "D18": {"B5", "H5", "H29", "I29"}, "D19": {"B5", "H5", "H29", "I29"}} {
 		w := openPlan(t, examplePlan(), nil, workbookEnglish)
 		if err := w.file.SetCellValue(w.sheet, cell, nil); err != nil {
 			t.Fatal(err)
@@ -489,6 +529,32 @@ func TestWorkbookEmptiedCells(t *testing.T) {
 	}
 }
 
+// Numbers shows a warning, and no color, for a rule that is a formula.
+func TestWorkbookColorsCompareTheCellItself(t *testing.T) {
+	w := openPlan(t, examplePlan(), nil, workbookPortuguese)
+	formats, err := w.file.GetConditionalFormats(w.sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for area, rules := range formats {
+		for _, r := range rules {
+			got[area] = append(got[area], strings.Join([]string{r.Type, r.Criteria, r.Value}, " "))
+		}
+		slices.Sort(got[area])
+	}
+	want := map[string][]string{
+		"F5":      {"cell less than -0.005", "cell greater than or equal to -0.005"},
+		"I28:I35": {`cell equal to "Atrasado"`, `cell equal to "A tempo"`, `cell equal to "Concluído"`},
+	}
+	for area := range want {
+		slices.Sort(want[area])
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the rules are %v, want %v", got, want)
+	}
+}
+
 func TestWorkbookFixedAmountIsNeverZero(t *testing.T) {
 	w := openPlan(t, examplePlan(), nil, workbookEnglish)
 	rules, err := w.file.GetDataValidations(w.sheet)
@@ -496,7 +562,7 @@ func TestWorkbookFixedAmountIsNeverZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range rules {
-		if r.Sqref == "G27:G34" {
+		if r.Sqref == "G28:G35" {
 			if r.Operator != "greaterThan" || r.Formula1 != "0" {
 				t.Errorf("the rule is %s %s", r.Operator, r.Formula1)
 			}
@@ -504,6 +570,34 @@ func TestWorkbookFixedAmountIsNeverZero(t *testing.T) {
 		}
 	}
 	t.Error("no rule for the fixed amounts")
+}
+
+// The sum and the input rules cover every yearly cost, and not the row of headings.
+func TestWorkbookYearlyCostRanges(t *testing.T) {
+	var costs []yearlyCost
+	for i := range 9 {
+		costs = append(costs, yearlyCost{fmt.Sprintf("Cost %d", i+1), 120, 1})
+	}
+	w := openPlan(t, examplePlan(), costs, workbookEnglish)
+	if w.stored("H18") != "Month" || w.stored("F19") != "Cost 1" || w.stored("F27") != "Cost 9" {
+		t.Fatalf("the costs are not in rows 19 to 27: %q, %q, %q", w.stored("H18"), w.stored("F19"), w.stored("F27"))
+	}
+	if got := w.formula("I13"); !strings.Contains(got, "SUM(I19:I28)") {
+		t.Errorf("the sum is %s", got)
+	}
+	rules, err := w.file.GetDataValidations(w.sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var areas []string
+	for _, r := range rules {
+		areas = append(areas, strings.Fields(r.Sqref)...)
+	}
+	for _, area := range []string{"H19:H28", "I19:I28"} {
+		if !slices.Contains(areas, area) {
+			t.Errorf("no rule for %s in %v", area, areas)
+		}
+	}
 }
 
 func TestWorkbookSaysWhenThePlanHasAnotherAnswer(t *testing.T) {
@@ -534,12 +628,12 @@ func TestBlankWorkbook(t *testing.T) {
 		content, err := blankWorkbook(2027, language)
 		w := openWorkbook(t, content, err)
 		w.wantRecalculated()
-		w.wantStored(map[string]string{"B5": "", "D5": "", "F5": "", "H5": "", "D8": "", "D10": "12", "D13": "", "I11": "", "D18": "1", "D19": "2027", "B27": "", "I27": ""})
+		w.wantStored(map[string]string{"B5": "", "D5": "", "F5": "", "H5": "", "D8": "", "D10": "12", "D13": "", "I11": "", "D18": "1", "D19": "2027", "B28": "", "I28": ""})
 		if strings.ContainsAny(partOf(t, content, "xl/styles.xml"), "€$") {
 			t.Error("the empty file has a currency")
 		}
 		// Filled in by hand, it gives the example.
-		for cell, v := range map[string]any{"D8": 39120, "D9": 32952, "C27": 5000, "F27": 2027, "C28": 20000, "F28": 2029} {
+		for cell, v := range map[string]any{"D8": 39120, "D9": 32952, "C28": 5000, "F28": 2027, "C29": 20000, "F29": 2029} {
 			if err := w.file.SetCellValue(w.sheet, cell, v); err != nil {
 				t.Fatal(err)
 			}
@@ -612,7 +706,7 @@ func TestWorkbookMatchesThePlan(t *testing.T) {
 		}
 		for i := range goals {
 			want := "On time"
-			if isLate(i) || rows[i].passed {
+			if isLate(i) || in.goals[i].month < in.first {
 				want = "Late"
 				late++
 			}
@@ -641,7 +735,7 @@ func TestWorkbookSameDate(t *testing.T) {
 		{Name: "Second", TargetAmountInPlanCurrency: 5000, TargetMonth: "2027-12"},
 	}
 	w := openPlan(t, p, nil, workbookEnglish)
-	w.wantStored(map[string]string{"B5": "833.33", "I27": "On time", "I28": "Late"})
+	w.wantStored(map[string]string{"B5": "833.33", "I28": "On time", "I29": "Late"})
 	w.wantRecalculated()
 }
 

@@ -406,11 +406,11 @@ func TestWorkbookCurrency(t *testing.T) {
 		language   workbookLanguage
 		want, have string
 	}{
-		{"EUR", workbookEnglish, `"€"#,##0;-"€"#,##0`, "€694"},
-		{"EUR", workbookPortuguese, `#,##0\ "€";-#,##0\ "€"`, "694 €"},
-		{"USD", workbookEnglish, `"$"#,##0;-"$"#,##0`, "$694"},
-		{"CHF", workbookEnglish, `"CHF "#,##0;-"CHF "#,##0`, "CHF 694"},
-		{"CHF", workbookPortuguese, `#,##0\ "CHF";-#,##0\ "CHF"`, "694 CHF"},
+		{"EUR", workbookEnglish, `"€"#,##0`, "€694"},
+		{"EUR", workbookPortuguese, `#,##0\ "€"`, "694 €"},
+		{"USD", workbookEnglish, `"$"#,##0`, "$694"},
+		{"CHF", workbookEnglish, `"CHF "#,##0`, "CHF 694"},
+		{"CHF", workbookPortuguese, `#,##0\ "CHF"`, "694 CHF"},
 	} {
 		t.Run(tc.currency+" "+string(tc.language), func(t *testing.T) {
 			p := examplePlan()
@@ -526,6 +526,32 @@ func TestWorkbookEmptiedCells(t *testing.T) {
 				t.Errorf("without %s, %s is %q", cell, result, got)
 			}
 		}
+	}
+}
+
+// Numbers shows a warning, and no color, for a rule that is a formula.
+func TestWorkbookColorsCompareTheCellItself(t *testing.T) {
+	w := openPlan(t, examplePlan(), nil, workbookPortuguese)
+	formats, err := w.file.GetConditionalFormats(w.sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for area, rules := range formats {
+		for _, r := range rules {
+			got[area] = append(got[area], strings.Join([]string{r.Type, r.Criteria, r.Value}, " "))
+		}
+		slices.Sort(got[area])
+	}
+	want := map[string][]string{
+		"F5":      {"cell less than -0.005", "cell greater than or equal to -0.005"},
+		"I28:I35": {`cell equal to "Atrasado"`, `cell equal to "A tempo"`, `cell equal to "Concluído"`},
+	}
+	for area := range want {
+		slices.Sort(want[area])
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the rules are %v, want %v", got, want)
 	}
 }
 

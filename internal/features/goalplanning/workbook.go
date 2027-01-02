@@ -272,7 +272,8 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 	},
 }
 
-// moneyFormat is a number format for whole amounts of currency.
+// moneyFormat is a number format for whole amounts of currency. It leaves the minus to the
+// program: with a part of its own for it, Numbers shows two.
 func moneyFormat(currency string, signAfter bool) string {
 	sign, known := map[string]string{"EUR": "€", "USD": "$", "GBP": "£", "JPY": "¥", "BRL": "R$", "INR": "₹"}[currency]
 	format := "#,##0"
@@ -287,7 +288,7 @@ func moneyFormat(currency string, signAfter bool) string {
 	default:
 		format = `"` + currency + ` "` + format
 	}
-	return format + ";-" + format
+	return format
 }
 
 // Where things are. Rows below the yearly costs move with their number.
@@ -662,7 +663,6 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 	}
 	b.set('B', row, sheetCell{value: "norviq.org", style: cellStyle{size: 9, bold: true, color: colorGold}})
 
-	status := fmt.Sprintf("I%d", firstGoal)
 	statuses := fmt.Sprintf("I%d:I%d", firstGoal, lastGoal)
 	goals := func(first, last string) string { return fmt.Sprintf("%s%d:%s%d", first, firstGoal, last, lastGoal) }
 	file := workbookFile{
@@ -680,10 +680,11 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 			{'K', 'T', 9, true},
 		},
 		colors: []colorRule{
-			{"F5", `AND($F$5<>"",$F$5<-0.005)`, dxfLate},
-			{"F5", `AND($F$5<>"",$F$5>=-0.005)`, dxfGood},
-			{statuses, status + `="` + t.late + `"`, dxfLate},
-			{statuses, `OR(` + status + `="` + t.onTime + `",` + status + `="` + t.done + `")`, dxfGood},
+			{"F5", "lessThan", "-0.005", dxfLate},
+			{"F5", "greaterThanOrEqual", "-0.005", dxfGood},
+			{statuses, "equal", `"` + t.late + `"`, dxfLate},
+			{statuses, "equal", `"` + t.onTime + `"`, dxfGood},
+			{statuses, "equal", `"` + t.done + `"`, dxfGood},
 		},
 		inputs: []inputRule{
 			{

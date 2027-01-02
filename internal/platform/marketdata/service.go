@@ -89,7 +89,7 @@ func NewFromSettings(s Settings, q marketdatadb.Querier, rdb redis.UniversalClie
 	var provider Provider = Disabled{}
 	switch SelectProvider(s.MarketProvider, strings.TrimSpace(s.FinnhubAPIKey) != "", strings.TrimSpace(s.IBKRAPIBaseURL) != "") {
 	case KindFinnhub:
-		provider = &Finnhub{BaseURL: baseURLOr(s.FinnhubBaseURL, DefaultFinnhubBaseURL), APIKey: strings.TrimSpace(s.FinnhubAPIKey), DefaultCurrency: s.providerCurrency(), Client: client, Logger: logger}
+		provider = &Finnhub{BaseURL: baseURLOr(s.FinnhubBaseURL, DefaultFinnhubBaseURL), APIKey: strings.TrimSpace(s.FinnhubAPIKey), DefaultCurrency: s.providerCurrency(), Cache: redisCache, Client: client, Logger: logger}
 	case KindIBKR:
 		provider = &IBKR{BaseURL: strings.TrimSpace(s.IBKRAPIBaseURL), DefaultCurrency: s.providerCurrency(), Client: client}
 	case KindDisabled:

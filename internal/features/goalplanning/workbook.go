@@ -59,12 +59,6 @@ func planWorkbook(p *Plan, costs []yearlyCost, costsLeftOut int, language workbo
 	real := &p.RealNumber
 	if used := len(real.MonthsUsed); used > 0 && real.SpendingSource != nil && *real.SpendingSource == sourceRecorded {
 		in.months = used
-		if used < 12 {
-			in.notes = append(in.notes, fmt.Sprintf(t.monthsUsed, used))
-		}
-	}
-	if extra := real.YearlyCostsNotInSpending; extra != nil && *extra >= enoughNoise && in.months == len(real.MonthsUsed) {
-		in.notes = append(in.notes, t.costsAdded)
 	}
 	months := float64(in.months)
 	if real.MonthlyIncome != nil {
@@ -74,6 +68,15 @@ func planWorkbook(p *Plan, costs []yearlyCost, costsLeftOut int, language workbo
 			// With the yearly costs that are not in the spending.
 			spending := (*real.MonthlyIncome - *real.Amount) * months
 			in.spending = &spending
+		}
+	}
+	// Without an income the cell of the spending is empty, and there is nothing to say about it.
+	if used := len(real.MonthsUsed); in.spending != nil && in.months == used {
+		if used < 12 {
+			in.notes = append(in.notes, fmt.Sprintf(t.monthsUsed, used))
+		}
+		if extra := real.YearlyCostsNotInSpending; extra != nil && *extra >= enoughNoise {
+			in.notes = append(in.notes, t.costsAdded)
 		}
 	}
 	if m := p.TypicalMonth; m != nil {
@@ -180,7 +183,7 @@ type workbookText struct {
 	realHead, income, spending, months, left, guess, real, toGuess, extra       string
 	typicalHead, takeHome, fundamentals, fun, seemsLeft, gap, listed, unknown   string
 	startHead, firstMonth, year, hint                                           string
-	costsHead                                                                   string
+	costsHead, cost, yearly                                                     string
 	goalsHead, goalsNote                                                        string
 	goal, price, saved, month, goalYear, fixed, monthly, onTimeHead             string
 	onTime, late, done                                                          string
@@ -204,7 +207,7 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		gap: "Yearly and unplanned costs", listed: "Of which listed below", unknown: "Not found yet",
 		startHead: "When the plan starts", firstMonth: "First month (1 to 12)", year: "Year",
 		hint:      "A goal late or short? Change its price, its date, or the extra money above.",
-		costsHead: "Costs that come once a year",
+		costsHead: "Costs that come once a year", cost: "Cost", yearly: "A year",
 		goalsHead: "Your goals", goalsNote: "Fixed amounts come first. The rest goes to the goal with the nearest date.",
 		goal: "Goal", price: "Price", saved: "Saved so far", month: "Month", goalYear: "Year", fixed: "Fixed amount a month",
 		monthly: "A month, on its own", onTimeHead: "On time?", onTime: "On time", late: "Late", done: "Done",
@@ -240,7 +243,7 @@ var workbookTexts = map[workbookLanguage]*workbookText{
 		gap: "Custos anuais e imprevistos", listed: "Dos quais na lista abaixo", unknown: "Por identificar",
 		startHead: "Quando começa o plano", firstMonth: "Primeiro mês (1 a 12)", year: "Ano",
 		hint:      "Um objetivo atrasado? Mude o preço, a data ou o dinheiro extra acima.",
-		costsHead: "Custos que surgem uma vez por ano",
+		costsHead: "Custos que surgem uma vez por ano", cost: "Custo", yearly: "Por ano",
 		goalsHead: "Os seus objetivos", goalsNote: "Primeiro os valores fixos. O resto vai para o objetivo com a data mais próxima.",
 		goal: "Objetivo", price: "Preço", saved: "Já poupado", month: "Mês", goalYear: "Ano", fixed: "Valor fixo por mês",
 		monthly: "Por mês, sozinho", onTimeHead: "A tempo?", onTime: "A tempo", late: "Atrasado", done: "Concluído",
@@ -305,7 +308,8 @@ const (
 	rowGap       = 12
 	rowListed    = 13
 	rowUnknown   = 14
-	rowLists     = 18 // the first row of the start and of the yearly costs
+	rowLists     = 18 // the first row of the start, and the headings of the yearly costs
+	firstCost    = rowLists + 1
 
 	fewestCosts = 5
 	fewestGoals = 8
@@ -490,7 +494,7 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 	var (
 		costRows  = max(fewestCosts, len(in.costs)+1)
 		goalRows  = max(fewestGoals, len(in.goals)+2)
-		lastCost  = rowLists + costRows - 1
+		lastCost  = firstCost + costRows - 1
 		goalsHead = lastCost + 2
 		firstGoal = goalsHead + 3
 		lastGoal  = firstGoal + goalRows - 1
@@ -555,7 +559,7 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 	right(rowFun, t.fun, label, sheetCell{value: entry(in.fun), style: inputAmount})
 	right(rowSeemsLeft, t.seemsLeft, label, sheetCell{value: result(f.seemsLeft), formula: `IF(ISBLANK(I8),"",I8-I9-I10)`, style: amount})
 	right(rowGap, t.gap, labelBold, sheetCell{value: result(f.gap), formula: `IF(OR(I11="",D13=""),"",MAX(0,I11-D13))`, style: amountBold})
-	right(rowListed, t.listed, label, sheetCell{value: f.listed, formula: fmt.Sprintf("SUM(I%d:I%d)/12", rowLists, lastCost), style: amount})
+	right(rowListed, t.listed, label, sheetCell{value: f.listed, formula: fmt.Sprintf("SUM(I%d:I%d)/12", firstCost, lastCost), style: amount})
 	right(rowUnknown, t.unknown, label, sheetCell{value: result(f.unknown), formula: `IF(I12="","",MAX(0,I12-I13))`, style: amount})
 	b.heights[rowExtra+1] = 10
 
@@ -565,14 +569,22 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 	left(rowLists, t.firstMonth, label, sheetCell{value: float64(start.Month()), style: inputNumber})
 	left(rowLists+1, t.year, label, sheetCell{value: float64(start.Year()), style: inputNumber})
 	b.span('B', 'D', rowLists+3, sheetCell{value: t.hint, style: small})
+	heading := func(align string) cellStyle {
+		style := columnHead
+		style.align = align
+		return style
+	}
+	b.span('F', 'G', rowLists, sheetCell{value: t.cost, style: heading("")})
+	b.set('H', rowLists, sheetCell{value: t.month, style: heading("center")})
+	b.set('I', rowLists, sheetCell{value: t.yearly, style: heading("right")})
 	for i := range costRows {
 		name, month, cost := sheetCell{style: inputText}, sheetCell{style: inputNumber}, sheetCell{style: inputAmount}
 		if i < len(in.costs) {
 			name.value, month.value, cost.value = in.costs[i].name, float64(in.costs[i].month), entry(&in.costs[i].amount)
 		}
-		b.span('F', 'G', rowLists+i, name)
-		b.set('H', rowLists+i, month)
-		b.set('I', rowLists+i, cost)
+		b.span('F', 'G', firstCost+i, name)
+		b.set('H', firstCost+i, month)
+		b.set('I', firstCost+i, cost)
 	}
 	b.heights[lastCost+1] = 10
 
@@ -582,9 +594,8 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 	b.set('B', goalsHead+1, sheetCell{value: t.goalsNote, style: small})
 	b.heights[goalsHead+2] = 28
 	for i, text := range []string{t.goal, t.price, t.saved, t.month, t.goalYear, t.fixed, t.monthly, t.onTimeHead} {
-		style := columnHead
-		style.align = []string{"", "right", "right", "center", "center", "right", "right", "right"}[i]
-		b.set('B'+byte(i), goalsHead+2, sheetCell{value: text, style: style})
+		align := []string{"", "right", "right", "center", "center", "right", "right", "right"}[i]
+		b.set('B'+byte(i), goalsHead+2, sheetCell{value: text, style: heading(align)})
 	}
 	for i := range goalRows {
 		row := firstGoal + i
@@ -676,12 +687,12 @@ func (in *workbookInput) file(t *workbookText) ([]byte, error) {
 		},
 		inputs: []inputRule{
 			{
-				area: fmt.Sprintf("%s H%d:H%d D%d D%d", goals("E", "E"), rowLists, lastCost, rowLists, rowMonths),
+				area: fmt.Sprintf("%s H%d:H%d D%d D%d", goals("E", "E"), firstCost, lastCost, rowLists, rowMonths),
 				list: "1,2,3,4,5,6,7,8,9,10,11,12", message: t.monthError,
 			},
 			{area: fmt.Sprintf("%s D%d", goals("F", "F"), rowLists+1), low: 2020, high: 2200, message: t.yearError},
 			{
-				area:    fmt.Sprintf("%s D8:D9 D12 D15 I8:I10 I%d:I%d", goals("C", "D"), rowLists, lastCost),
+				area:    fmt.Sprintf("%s D8:D9 D12 D15 I8:I10 I%d:I%d", goals("C", "D"), firstCost, lastCost),
 				message: t.amountError,
 			},
 			// A 0 would say that the goal costs nothing.
